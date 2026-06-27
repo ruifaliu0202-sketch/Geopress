@@ -799,6 +799,7 @@ func (h *WorkspaceHandler) Register(router gin.IRouter, auth gin.HandlerFunc) {
 	protected.POST("/campaigns", h.CreateCampaign)
 	protected.POST("/campaigns/plan-drafts", h.CreateCampaignPlanDraft)
 	protected.PUT("/campaigns/:campaignId", h.UpdateCampaign)
+	protected.POST("/campaigns/:campaignId/plan-confirmations", h.CreateCampaignPlanConfirmation)
 	protected.GET("/campaigns/:campaignId/topics", h.ListCampaignTopics)
 	protected.POST("/campaigns/:campaignId/topics", h.CreateCampaignTopic)
 	protected.GET("/campaigns/:campaignId/calendar-items", h.ListCampaignCalendarItems)
@@ -4148,6 +4149,12 @@ func (h *WorkspaceHandler) saveCampaignCalendarItem(ctx context.Context, item mo
 	dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	return h.db.SaveCampaignCalendarItem(dbCtx, item)
+}
+
+func (h *WorkspaceHandler) saveCampaignPlanConfirmation(ctx context.Context, topics []model.CampaignTopic, items []model.CampaignCalendarItem) error {
+	dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return h.db.SaveCampaignPlanConfirmation(dbCtx, topics, items)
 }
 
 func (h *WorkspaceHandler) updateUserSubscription(ctx context.Context, user model.User) error {

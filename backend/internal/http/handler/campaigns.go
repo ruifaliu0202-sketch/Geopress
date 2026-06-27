@@ -136,6 +136,45 @@ type campaignPlanDraftRequest struct {
 	Attribution campaignAttributionRequest `json:"attribution"`
 }
 
+type campaignPlanTopicLinkRequest struct {
+	ClientID string `json:"clientId"`
+	TopicID  string `json:"topicId"`
+}
+
+type campaignPlanConfirmationSourceDraftRequest struct {
+	CampaignID string         `json:"campaignId"`
+	Theme      string         `json:"theme"`
+	Provenance map[string]any `json:"provenance"`
+}
+
+type campaignPlanConfirmationRequest struct {
+	DraftTopics        []model.CampaignPlanDraftTopic             `json:"draftTopics"`
+	DraftCalendarItems []model.CampaignPlanDraftCalendarItem      `json:"draftCalendarItems"`
+	TopicLinks         []campaignPlanTopicLinkRequest             `json:"topicLinks"`
+	Attribution        campaignAttributionRequest                 `json:"attribution"`
+	Metadata           map[string]any                             `json:"metadata"`
+	SourceDraft        campaignPlanConfirmationSourceDraftRequest `json:"sourceDraft"`
+}
+
+type campaignPlanConfirmationBuildResult struct {
+	topics                   []model.CampaignTopic
+	calendarItems            []model.CampaignCalendarItem
+	topicIDByClientID        map[string]string
+	calendarItemIDByClientID map[string]string
+	linkedTopicCount         int
+	attribution              model.CampaignAttributionMetadata
+	metadata                 map[string]any
+}
+
+type campaignPlanConfirmationBuildError struct {
+	status  int
+	message string
+}
+
+func (err campaignPlanConfirmationBuildError) Error() string {
+	return err.message
+}
+
 type enrollCampaignContentRequest struct {
 	TopicID              string                     `json:"topicId"`
 	ContentID            string                     `json:"contentId"`
@@ -626,6 +665,67 @@ func (h *WorkspaceHandler) CreateCampaignPlanDraft(c *gin.Context) {
 		Metadata:    metadata,
 	}
 	c.JSON(http.StatusOK, response)
+}
+
+func (h *WorkspaceHandler) CreateCampaignPlanConfirmation(c *gin.Context) {
+	workspaceID, ok := h.authorizedWorkspaceID(c)
+	if !ok {
+		return
+	}
+	userID := middleware.CurrentUserID(c)
+	campaignID := strings.TrimSpace(c.Param("campaignId"))
+	if campaignID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "campaignId is required"})
+		return
+	}
+
+	var req campaignPlanConfirmationRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
+		return
+	}
+
+	h.mu.RLock()
+	campaign, found := h.campaignByID(workspaceID, campaignID)
+	if !found {
+		h.mu.RUnlock()
+		c.JSON(http.StatusNotFound, gin.H{"error": "campaign not found"})
+		return
+	}
+	topicsSnapshot := append([]model.CampaignTopic(nil), h.campaignTopics...)
+	accountsSnapshot := append([]model.MediaAccount(nil), h.accounts...)
+	h.mu.RUnlock()
+
+	now := time.Now().UTC()
+	result, buildErr := buildCampaignPlanConfirmation(workspaceID, userID, campaign, topicsSnapshot, accountsSnapshot, req, now)
+	if buildErr != nil {
+		c.JSON(buildErr.status, gin.H{"error": buildErr.message})
+		return
+	}
+
+	// 确认阶段只落地选题和日历骨架；内容、发布计划、任务和计费日志必须由后续显式流程创建。
+	if err := h.saveCampaignPlanConfirmation(c.Request.Context(), result.topics, result.calendarItems); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "campaign plan confirmation was not persisted"})
+		return
+	}
+
+	h.mu.Lock()
+	h.campaignTopics = append(h.campaignTopics, result.topics...)
+	h.campaignCalendarItems = append(h.campaignCalendarItems, result.calendarItems...)
+	h.mu.Unlock()
+
+	c.JSON(http.StatusCreated, model.CampaignPlanConfirmationResponse{
+		CampaignID:               campaignID,
+		Topics:                   result.topics,
+		CalendarItems:            result.calendarItems,
+		TopicIDByClientID:        result.topicIDByClientID,
+		CalendarItemIDByClientID: result.calendarItemIDByClientID,
+		CreatedTopicCount:        len(result.topics),
+		LinkedTopicCount:         result.linkedTopicCount,
+		CreatedCalendarItemCount: len(result.calendarItems),
+		Attribution:              result.attribution,
+		Metadata:                 result.metadata,
+	})
 }
 
 func (h *WorkspaceHandler) EnrollCampaignContent(c *gin.Context) {
@@ -1125,6 +1225,326 @@ func mapCampaignPlanDraftRows(
 		})
 	}
 	return topics, calendarItems
+}
+
+func buildCampaignPlanConfirmation(
+	workspaceID string,
+	userID string,
+	campaign model.Campaign,
+	existingTopics []model.CampaignTopic,
+	accounts []model.MediaAccount,
+	req campaignPlanConfirmationRequest,
+	now time.Time,
+) (campaignPlanConfirmationBuildResult, *campaignPlanConfirmationBuildError) {
+	const contractVersion = "campaign-plan-confirmation.v1"
+	const maxDraftTopics = 6
+	const maxDraftCalendarItems = 18
+
+	emptyResult := campaignPlanConfirmationBuildResult{}
+	if len(req.DraftCalendarItems) == 0 {
+		return emptyResult, campaignPlanConfirmationError(http.StatusBadRequest, "draftCalendarItems is required")
+	}
+	if len(req.DraftTopics) > maxDraftTopics {
+		return emptyResult, campaignPlanConfirmationError(http.StatusBadRequest, "draftTopics exceeds limit")
+	}
+	if len(req.DraftCalendarItems) > maxDraftCalendarItems {
+		return emptyResult, campaignPlanConfirmationError(http.StatusBadRequest, "draftCalendarItems exceeds limit")
+	}
+
+	attribution := normalizeCampaignAttribution(req.Attribution, "campaign_plan_confirmation", "plan_confirmation", contractVersion)
+	responseMetadata := campaignPlanConfirmationResponseMetadata(req.Metadata, attribution, req, campaign.ID, userID, now)
+	result := campaignPlanConfirmationBuildResult{
+		topics:                   make([]model.CampaignTopic, 0, len(req.DraftTopics)),
+		calendarItems:            make([]model.CampaignCalendarItem, 0, len(req.DraftCalendarItems)),
+		topicIDByClientID:        map[string]string{},
+		calendarItemIDByClientID: map[string]string{},
+		attribution:              attribution,
+		metadata:                 responseMetadata,
+	}
+
+	draftTopicClientIDs := map[string]bool{}
+	for index, draftTopic := range req.DraftTopics {
+		clientID := strings.TrimSpace(draftTopic.ClientID)
+		if clientID == "" {
+			return emptyResult, campaignPlanConfirmationError(http.StatusBadRequest, "draftTopics.clientId is required")
+		}
+		if draftTopicClientIDs[clientID] {
+			return emptyResult, campaignPlanConfirmationError(http.StatusBadRequest, "draftTopics.clientId must be unique")
+		}
+		draftTopicClientIDs[clientID] = true
+
+		title := strings.TrimSpace(draftTopic.Title)
+		if title == "" {
+			return emptyResult, campaignPlanConfirmationError(http.StatusBadRequest, "draftTopics.title is required")
+		}
+		status := draftTopic.Status
+		if status == "" {
+			status = model.CampaignTopicIdea
+		}
+		if status != model.CampaignTopicIdea && status != model.CampaignTopicPlanned {
+			return emptyResult, campaignPlanConfirmationError(http.StatusBadRequest, "draftTopics.status is invalid")
+		}
+
+		topicID := fmt.Sprintf("ct_%d_%d", now.UnixNano(), index+1)
+		result.topicIDByClientID[clientID] = topicID
+		result.topics = append(result.topics, model.CampaignTopic{
+			ID:             topicID,
+			WorkspaceID:    workspaceID,
+			CampaignID:     campaign.ID,
+			Title:          title,
+			Brief:          strings.TrimSpace(draftTopic.Brief),
+			ContentType:    defaultString(strings.TrimSpace(draftTopic.ContentType), "article"),
+			TargetAudience: strings.TrimSpace(draftTopic.TargetAudience),
+			FunnelStage:    strings.TrimSpace(draftTopic.FunnelStage),
+			Keywords:       uniqueStrings(cleanKeywords(draftTopic.Keywords)),
+			Status:         status,
+			ContentID:      "",
+			Metadata: campaignPlanConfirmationTopicMetadata(
+				req.Metadata,
+				draftTopic.Metadata,
+				attribution,
+				draftTopic.AccountScope,
+				clientID,
+				now,
+			),
+			CreatedAt: now,
+			UpdatedAt: now,
+		})
+	}
+
+	linkClientIDs := map[string]bool{}
+	for _, link := range req.TopicLinks {
+		clientID := strings.TrimSpace(link.ClientID)
+		if clientID == "" {
+			return emptyResult, campaignPlanConfirmationError(http.StatusBadRequest, "topicLinks.clientId is required")
+		}
+		if linkClientIDs[clientID] {
+			return emptyResult, campaignPlanConfirmationError(http.StatusBadRequest, "topicLinks.clientId must be unique")
+		}
+		if draftTopicClientIDs[clientID] {
+			return emptyResult, campaignPlanConfirmationError(http.StatusBadRequest, "topicLinks.clientId cannot duplicate draftTopics.clientId")
+		}
+		topicID := strings.TrimSpace(link.TopicID)
+		if topicID == "" {
+			return emptyResult, campaignPlanConfirmationError(http.StatusBadRequest, "topicLinks.topicId is required")
+		}
+		if !campaignTopicReferenceExists(existingTopics, workspaceID, campaign.ID, topicID) {
+			return emptyResult, campaignPlanConfirmationError(http.StatusNotFound, "campaign topic not found")
+		}
+		linkClientIDs[clientID] = true
+		result.topicIDByClientID[clientID] = topicID
+		result.linkedTopicCount++
+	}
+
+	draftCalendarClientIDs := map[string]bool{}
+	for index, draftItem := range req.DraftCalendarItems {
+		clientID := strings.TrimSpace(draftItem.ClientID)
+		if clientID == "" {
+			return emptyResult, campaignPlanConfirmationError(http.StatusBadRequest, "draftCalendarItems.clientId is required")
+		}
+		if draftCalendarClientIDs[clientID] {
+			return emptyResult, campaignPlanConfirmationError(http.StatusBadRequest, "draftCalendarItems.clientId must be unique")
+		}
+		draftCalendarClientIDs[clientID] = true
+
+		topicClientID := strings.TrimSpace(draftItem.TopicClientID)
+		if topicClientID == "" {
+			return emptyResult, campaignPlanConfirmationError(http.StatusBadRequest, "draftCalendarItems.topicClientId is required")
+		}
+		topicID, ok := result.topicIDByClientID[topicClientID]
+		if !ok {
+			return emptyResult, campaignPlanConfirmationError(http.StatusBadRequest, "draftCalendarItems.topicClientId is invalid")
+		}
+		title := strings.TrimSpace(draftItem.Title)
+		if title == "" {
+			return emptyResult, campaignPlanConfirmationError(http.StatusBadRequest, "draftCalendarItems.title is required")
+		}
+		status := draftItem.Status
+		if status == "" {
+			status = model.CampaignCalendarPlanned
+		}
+		if status != model.CampaignCalendarPlanned {
+			return emptyResult, campaignPlanConfirmationError(http.StatusBadRequest, "draftCalendarItems.status is invalid")
+		}
+		if !validCampaignCalendarWindow(draftItem.PublishWindowStartAt, draftItem.PublishWindowEndAt) {
+			return emptyResult, campaignPlanConfirmationError(http.StatusBadRequest, "publishWindowEndAt must be after publishWindowStartAt")
+		}
+		publishWindowStartAt := utcTimePtr(draftItem.PublishWindowStartAt)
+		publishWindowEndAt := utcTimePtr(draftItem.PublishWindowEndAt)
+		if campaign.StartAt != nil && publishWindowStartAt != nil && publishWindowStartAt.Before(campaign.StartAt.UTC()) {
+			return emptyResult, campaignPlanConfirmationError(http.StatusBadRequest, "publishWindowStartAt is outside campaign window")
+		}
+		if campaign.EndAt != nil && publishWindowEndAt != nil && publishWindowEndAt.After(campaign.EndAt.UTC()) {
+			return emptyResult, campaignPlanConfirmationError(http.StatusBadRequest, "publishWindowEndAt is outside campaign window")
+		}
+
+		mediaAccountID := strings.TrimSpace(draftItem.MediaAccountID)
+		if mediaAccountID != "" {
+			if !hasMediaAccount(accounts, workspaceID, mediaAccountID) {
+				return emptyResult, campaignPlanConfirmationError(http.StatusNotFound, "media account not found")
+			}
+			if len(campaign.MediaAccountIDs) > 0 && !containsString(campaign.MediaAccountIDs, mediaAccountID) {
+				return emptyResult, campaignPlanConfirmationError(http.StatusBadRequest, "mediaAccountId is outside campaign scope")
+			}
+		}
+		channel := strings.TrimSpace(draftItem.Channel)
+		if channel != "" && len(campaign.Channels) > 0 && !containsString(campaign.Channels, channel) {
+			return emptyResult, campaignPlanConfirmationError(http.StatusBadRequest, "channel is outside campaign scope")
+		}
+
+		itemID := fmt.Sprintf("cci_%d_%d", now.UnixNano(), index+1)
+		result.calendarItemIDByClientID[clientID] = itemID
+		result.calendarItems = append(result.calendarItems, model.CampaignCalendarItem{
+			ID:                   itemID,
+			WorkspaceID:          workspaceID,
+			CampaignID:           campaign.ID,
+			TopicID:              topicID,
+			ContentID:            "",
+			PublishScheduleID:    "",
+			PublishJobID:         "",
+			MediaAccountID:       mediaAccountID,
+			AssignedUserID:       "",
+			Title:                title,
+			Brief:                strings.TrimSpace(draftItem.Brief),
+			ContentType:          defaultString(strings.TrimSpace(draftItem.ContentType), "article"),
+			Channel:              channel,
+			PublishWindowStartAt: publishWindowStartAt,
+			PublishWindowEndAt:   publishWindowEndAt,
+			Status:               model.CampaignCalendarPlanned,
+			DependencyItemIDs:    []string{},
+			ApprovalRequired:     draftItem.ApprovalRequired,
+			ApprovalStatus:       defaultApprovalStatus(draftItem.ApprovalRequired, draftItem.ApprovalStatus),
+			Metadata: campaignPlanConfirmationCalendarMetadata(
+				req.Metadata,
+				draftItem.Metadata,
+				attribution,
+				clientID,
+				topicClientID,
+				topicID,
+				linkClientIDs[topicClientID],
+				now,
+			),
+			CreatedAt: now,
+			UpdatedAt: now,
+		})
+	}
+
+	return result, nil
+}
+
+func campaignPlanConfirmationError(status int, message string) *campaignPlanConfirmationBuildError {
+	return &campaignPlanConfirmationBuildError{status: status, message: message}
+}
+
+func campaignTopicReferenceExists(topics []model.CampaignTopic, workspaceID, campaignID, topicID string) bool {
+	for _, topic := range topics {
+		if topic.WorkspaceID == workspaceID && topic.CampaignID == campaignID && topic.ID == topicID {
+			return true
+		}
+	}
+	return false
+}
+
+func campaignPlanConfirmationResponseMetadata(
+	metadata map[string]any,
+	attribution model.CampaignAttributionMetadata,
+	req campaignPlanConfirmationRequest,
+	campaignID string,
+	userID string,
+	now time.Time,
+) map[string]any {
+	result := campaignMetadataWithAttribution(metadata, attribution)
+	result["confirmation"] = map[string]any{
+		"source":                 "campaign-plan-confirmation.v1",
+		"campaignId":             campaignID,
+		"confirmedByUserId":      userID,
+		"confirmedAt":            now.Format(time.RFC3339Nano),
+		"draftTopicClientIds":    campaignPlanDraftTopicClientIDs(req.DraftTopics),
+		"draftCalendarClientIds": campaignPlanDraftCalendarClientIDs(req.DraftCalendarItems),
+		"sourceDraftCampaignId":  strings.TrimSpace(req.SourceDraft.CampaignID),
+		"sourceDraftTheme":       strings.TrimSpace(req.SourceDraft.Theme),
+	}
+	return result
+}
+
+func campaignPlanConfirmationTopicMetadata(
+	requestMetadata map[string]any,
+	rowMetadata map[string]any,
+	attribution model.CampaignAttributionMetadata,
+	accountScope model.CampaignAccountScope,
+	draftTopicClientID string,
+	now time.Time,
+) map[string]any {
+	metadata := campaignPlanConfirmationRowMetadata(requestMetadata, rowMetadata, attribution)
+	metadata["accountScope"] = map[string]any{
+		"mediaAccountIds": append([]string{}, accountScope.MediaAccountIDs...),
+		"channels":        append([]string{}, accountScope.Channels...),
+	}
+	metadata["confirmation"] = map[string]any{
+		"source":             "campaign-plan-confirmation.v1",
+		"confirmedAt":        now.Format(time.RFC3339Nano),
+		"draftTopicClientId": draftTopicClientID,
+		"createdFromDraft":   true,
+	}
+	return metadata
+}
+
+func campaignPlanConfirmationCalendarMetadata(
+	requestMetadata map[string]any,
+	rowMetadata map[string]any,
+	attribution model.CampaignAttributionMetadata,
+	draftCalendarClientID string,
+	draftTopicClientID string,
+	topicID string,
+	linkedTopic bool,
+	now time.Time,
+) map[string]any {
+	metadata := campaignPlanConfirmationRowMetadata(requestMetadata, rowMetadata, attribution)
+	confirmation := map[string]any{
+		"source":                "campaign-plan-confirmation.v1",
+		"confirmedAt":           now.Format(time.RFC3339Nano),
+		"draftTopicClientId":    draftTopicClientID,
+		"draftCalendarClientId": draftCalendarClientID,
+		"createdFromDraft":      !linkedTopic,
+	}
+	if linkedTopic {
+		confirmation["linkedTopicId"] = topicID
+	}
+	metadata["confirmation"] = confirmation
+	return metadata
+}
+
+func campaignPlanConfirmationRowMetadata(
+	requestMetadata map[string]any,
+	rowMetadata map[string]any,
+	attribution model.CampaignAttributionMetadata,
+) map[string]any {
+	metadata := mergeAnyMaps(nonNilMap(requestMetadata), nonNilMap(rowMetadata))
+	delete(metadata, "attribution")
+	delete(metadata, "confirmation")
+	return campaignMetadataWithAttribution(metadata, attribution)
+}
+
+func campaignPlanDraftTopicClientIDs(topics []model.CampaignPlanDraftTopic) []string {
+	clientIDs := make([]string, 0, len(topics))
+	for _, topic := range topics {
+		clientID := strings.TrimSpace(topic.ClientID)
+		if clientID != "" {
+			clientIDs = append(clientIDs, clientID)
+		}
+	}
+	return clientIDs
+}
+
+func campaignPlanDraftCalendarClientIDs(items []model.CampaignPlanDraftCalendarItem) []string {
+	clientIDs := make([]string, 0, len(items))
+	for _, item := range items {
+		clientID := strings.TrimSpace(item.ClientID)
+		if clientID != "" {
+			clientIDs = append(clientIDs, clientID)
+		}
+	}
+	return clientIDs
 }
 
 func buildPreviewCampaignPlanRows(

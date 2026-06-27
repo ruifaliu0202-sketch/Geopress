@@ -9,6 +9,10 @@ import (
 	"geopress/backend/internal/model"
 )
 
+type campaignSQLExecutor interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
 func (db *DB) loadCampaigns(ctx context.Context) ([]model.Campaign, error) {
 	rows, err := db.conn.QueryContext(ctx, `
 		SELECT
@@ -432,7 +436,14 @@ func (db *DB) SaveCampaignTopic(ctx context.Context, item model.CampaignTopic) e
 	if db == nil || db.conn == nil {
 		return nil
 	}
+	return saveCampaignTopicExec(ctx, db.conn, item)
+}
 
+func saveCampaignTopicTx(ctx context.Context, tx *sql.Tx, item model.CampaignTopic) error {
+	return saveCampaignTopicExec(ctx, tx, item)
+}
+
+func saveCampaignTopicExec(ctx context.Context, exec campaignSQLExecutor, item model.CampaignTopic) error {
 	metadata, err := json.Marshal(defaultJSONMap(item.Metadata))
 	if err != nil {
 		return err
@@ -446,7 +457,7 @@ func (db *DB) SaveCampaignTopic(ctx context.Context, item model.CampaignTopic) e
 		updatedAt = time.Now().UTC()
 	}
 
-	_, err = db.conn.ExecContext(ctx, `
+	_, err = exec.ExecContext(ctx, `
 		INSERT INTO campaign_topics (
 			id,
 			workspace_id,
@@ -497,7 +508,14 @@ func (db *DB) SaveCampaignCalendarItem(ctx context.Context, item model.CampaignC
 	if db == nil || db.conn == nil {
 		return nil
 	}
+	return saveCampaignCalendarItemExec(ctx, db.conn, item)
+}
 
+func saveCampaignCalendarItemTx(ctx context.Context, tx *sql.Tx, item model.CampaignCalendarItem) error {
+	return saveCampaignCalendarItemExec(ctx, tx, item)
+}
+
+func saveCampaignCalendarItemExec(ctx context.Context, exec campaignSQLExecutor, item model.CampaignCalendarItem) error {
 	metadata, err := json.Marshal(defaultJSONMap(item.Metadata))
 	if err != nil {
 		return err
@@ -511,7 +529,7 @@ func (db *DB) SaveCampaignCalendarItem(ctx context.Context, item model.CampaignC
 		updatedAt = time.Now().UTC()
 	}
 
-	_, err = db.conn.ExecContext(ctx, `
+	_, err = exec.ExecContext(ctx, `
 		INSERT INTO campaign_calendar_items (
 			id,
 			workspace_id,
@@ -580,6 +598,32 @@ func (db *DB) SaveCampaignCalendarItem(ctx context.Context, item model.CampaignC
 		updatedAt,
 	)
 	return err
+}
+
+func (db *DB) SaveCampaignPlanConfirmation(ctx context.Context, topics []model.CampaignTopic, items []model.CampaignCalendarItem) error {
+	if db == nil || db.conn == nil {
+		return nil
+	}
+
+	tx, err := db.conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	for _, topic := range topics {
+		if err := saveCampaignTopicTx(ctx, tx, topic); err != nil {
+			return err
+		}
+	}
+	for _, item := range items {
+		if err := saveCampaignCalendarItemTx(ctx, tx, item); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (db *DB) SaveCampaignMetric(ctx context.Context, item model.CampaignMetric) error {

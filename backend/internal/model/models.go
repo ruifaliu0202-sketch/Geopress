@@ -795,6 +795,19 @@ type CampaignPlanDraftResponse struct {
 	Metadata           map[string]any                  `json:"metadata"`
 }
 
+type CampaignPlanConfirmationResponse struct {
+	CampaignID               string                      `json:"campaignId"`
+	Topics                   []CampaignTopic             `json:"topics"`
+	CalendarItems            []CampaignCalendarItem      `json:"calendarItems"`
+	TopicIDByClientID        map[string]string           `json:"topicIdByClientId"`
+	CalendarItemIDByClientID map[string]string           `json:"calendarItemIdByClientId"`
+	CreatedTopicCount        int                         `json:"createdTopicCount"`
+	LinkedTopicCount         int                         `json:"linkedTopicCount"`
+	CreatedCalendarItemCount int                         `json:"createdCalendarItemCount"`
+	Attribution              CampaignAttributionMetadata `json:"attribution"`
+	Metadata                 map[string]any              `json:"metadata"`
+}
+
 type CampaignContentEnrollmentResponse struct {
 	CalendarItem CampaignCalendarItem        `json:"calendarItem"`
 	Attribution  CampaignAttributionMetadata `json:"attribution"`

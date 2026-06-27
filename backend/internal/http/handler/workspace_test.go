@@ -763,6 +763,278 @@ func TestCampaignPlanDraftProviderFailuresReturnSafe502WithoutSideEffects(t *tes
 	}
 }
 
+func TestCampaignPlanConfirmationCreatesTopicsAndCalendarItemsWithoutSideEffects(t *testing.T) {
+	router, handler := testWorkspaceRouterWithHandler()
+	addMediaAccountForCampaignPlanTest(handler, "acc_plan_toutiao")
+	campaign := createCampaignWithPlanScopeForTest(t, router, "确认草案战役", []string{"xiaohongshu", "toutiao"}, []string{"acc_xhs_personal", "acc_plan_toutiao"}, "2026-07-01T00:00:00Z", "2026-07-31T23:59:59Z")
+	before := campaignPlanDraftSideEffectsSnapshot(handler, "usr_demo")
+
+	body := bytes.NewBufferString(fmt.Sprintf(`{
+		"draftTopics": [
+			{
+				"clientId": "topic_1",
+				"title": " 独立顾问夏季服务升级 ",
+				"brief": "围绕咨询产品做预热",
+				"contentType": "",
+				"targetAudience": "独立顾问",
+				"funnelStage": "awareness",
+				"keywords": ["服务升级", " 服务升级 ", "咨询"],
+				"status": "planned",
+				"accountScope": {"mediaAccountIds": ["acc_xhs_personal"], "channels": ["xiaohongshu"]},
+				"metadata": {"rowKind": "topic", "confirmation": {"source": "caller"}}
+			},
+			{
+				"clientId": "topic_2",
+				"title": "多平台复盘",
+				"brief": "复盘渠道反馈",
+				"contentType": "article",
+				"status": "idea"
+			}
+		],
+		"draftCalendarItems": [
+			{
+				"clientId": "calendar_1",
+				"topicClientId": "topic_1",
+				"title": "小红书预热长文",
+				"brief": "第一篇预热",
+				"contentType": "article",
+				"channel": "xiaohongshu",
+				"mediaAccountId": "acc_xhs_personal",
+				"publishWindowStartAt": "2026-07-05T09:00:00+08:00",
+				"publishWindowEndAt": "2026-07-05T12:00:00+08:00",
+				"status": "planned",
+				"approvalRequired": true,
+				"approvalStatus": "",
+				"contentId": "cnt_should_ignore",
+				"publishScheduleId": "sch_should_ignore",
+				"publishJobId": "job_should_ignore",
+				"metadata": {"rowKind": "calendar", "attribution": {"requestId": "caller"}}
+			},
+			{
+				"clientId": "calendar_2",
+				"topicClientId": "topic_1",
+				"title": "头条复盘长文",
+				"brief": "第二篇复盘",
+				"contentType": "article",
+				"channel": "toutiao",
+				"mediaAccountId": "acc_plan_toutiao",
+				"publishWindowStartAt": "2026-07-08T01:00:00Z",
+				"publishWindowEndAt": "2026-07-08T03:00:00Z",
+				"status": "planned",
+				"approvalRequired": false
+			}
+		],
+		"metadata": {"requestKind": "confirm_test", "attribution": {"requestId": "evil"}, "confirmation": {"source": "evil"}},
+		"attribution": {
+			"source": "operator",
+			"entryPoint": "test_confirmation",
+			"requestId": "confirm_req_1",
+			"skillPackageVersionId": "spv_growth_v1",
+			"knowledgeBaseIds": ["kb_personal"],
+			"operatorNotes": "确认草案"
+		},
+		"sourceDraft": {"campaignId": %q, "theme": "夏季服务升级", "provenance": {"mode": "preview"}}
+	}`, campaign.ID))
+	req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/campaigns/%s/plan-confirmations", campaign.ID), body)
+	setWorkspaceJSONHeaders(req)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want %d, body = %s", rec.Code, http.StatusCreated, rec.Body.String())
+	}
+
+	var response model.CampaignPlanConfirmationResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatalf("unmarshal confirmation: %v", err)
+	}
+	if response.CampaignID != campaign.ID || response.Topics == nil || response.CalendarItems == nil || response.TopicIDByClientID == nil || response.CalendarItemIDByClientID == nil {
+		t.Fatalf("unexpected response identity or nil collections: %#v", response)
+	}
+	if response.CreatedTopicCount != 2 || response.LinkedTopicCount != 0 || response.CreatedCalendarItemCount != 2 || len(response.Topics) != 2 || len(response.CalendarItems) != 2 {
+		t.Fatalf("unexpected created counts: %#v", response)
+	}
+	if response.TopicIDByClientID["topic_1"] == "" || response.TopicIDByClientID["topic_2"] == "" || response.CalendarItemIDByClientID["calendar_1"] == "" || response.CalendarItemIDByClientID["calendar_2"] == "" {
+		t.Fatalf("client id maps missing durable ids: %#v", response)
+	}
+	if response.Attribution.RequestID != "confirm_req_1" {
+		t.Fatalf("unexpected attribution: %#v", response.Attribution)
+	}
+	responseConfirmation, ok := response.Metadata["confirmation"].(map[string]any)
+	if !ok || responseConfirmation["source"] != "campaign-plan-confirmation.v1" || response.Metadata["attribution"] == nil {
+		t.Fatalf("response metadata not stamped: %#v", response.Metadata)
+	}
+
+	for _, topic := range response.Topics {
+		if topic.WorkspaceID != "wks_personal" || topic.CampaignID != campaign.ID || topic.ContentID != "" {
+			t.Fatalf("unexpected topic identity/linkage: %#v", topic)
+		}
+		if topic.Metadata["attribution"] == nil || topic.Metadata["confirmation"] == nil {
+			t.Fatalf("topic metadata missing handler markers: %#v", topic.Metadata)
+		}
+		confirmation := topic.Metadata["confirmation"].(map[string]any)
+		if confirmation["source"] != "campaign-plan-confirmation.v1" {
+			t.Fatalf("caller confirmation metadata overwrote handler marker: %#v", topic.Metadata)
+		}
+	}
+	if response.Topics[0].ContentType != "article" || len(response.Topics[0].Keywords) != 2 {
+		t.Fatalf("topic normalization failed: %#v", response.Topics[0])
+	}
+
+	itemByClientID := map[string]model.CampaignCalendarItem{}
+	for clientID, itemID := range response.CalendarItemIDByClientID {
+		for _, item := range response.CalendarItems {
+			if item.ID == itemID {
+				itemByClientID[clientID] = item
+			}
+		}
+	}
+	first := itemByClientID["calendar_1"]
+	if first.TopicID != response.TopicIDByClientID["topic_1"] || first.MediaAccountID != "acc_xhs_personal" || first.Channel != "xiaohongshu" || first.ContentType != "article" {
+		t.Fatalf("first calendar row was not preserved: %#v", first)
+	}
+	if first.ContentID != "" || first.PublishScheduleID != "" || first.PublishJobID != "" || first.AssignedUserID != "" || len(first.DependencyItemIDs) != 0 {
+		t.Fatalf("confirmation created forbidden links: %#v", first)
+	}
+	if first.ApprovalStatus != "pending" || first.Status != model.CampaignCalendarPlanned {
+		t.Fatalf("approval/status normalization failed: %#v", first)
+	}
+	firstStart := time.Date(2026, 7, 5, 1, 0, 0, 0, time.UTC)
+	firstEnd := time.Date(2026, 7, 5, 4, 0, 0, 0, time.UTC)
+	if first.PublishWindowStartAt == nil || !first.PublishWindowStartAt.Equal(firstStart) || first.PublishWindowEndAt == nil || !first.PublishWindowEndAt.Equal(firstEnd) {
+		t.Fatalf("publish window was not normalized/preserved: %#v", first)
+	}
+	second := itemByClientID["calendar_2"]
+	if second.TopicID != response.TopicIDByClientID["topic_1"] || second.MediaAccountID != "acc_plan_toutiao" || second.Channel != "toutiao" || second.ApprovalStatus != "not_required" {
+		t.Fatalf("second calendar row was not preserved: %#v", second)
+	}
+	if second.PublishWindowStartAt == nil || !second.PublishWindowStartAt.Equal(time.Date(2026, 7, 8, 1, 0, 0, 0, time.UTC)) {
+		t.Fatalf("second window was not preserved: %#v", second)
+	}
+	if first.Metadata["attribution"] == nil || first.Metadata["confirmation"] == nil {
+		t.Fatalf("calendar metadata missing handler markers: %#v", first.Metadata)
+	}
+	firstConfirmation := first.Metadata["confirmation"].(map[string]any)
+	if firstConfirmation["draftCalendarClientId"] != "calendar_1" || firstConfirmation["draftTopicClientId"] != "topic_1" {
+		t.Fatalf("calendar confirmation metadata missing draft ids: %#v", first.Metadata)
+	}
+
+	after := campaignPlanDraftSideEffectsSnapshot(handler, "usr_demo")
+	assertCampaignPlanConfirmationSideEffects(t, before, after, 2, 2)
+	handler.mu.RLock()
+	confirmedCampaign, _ := handler.campaignByID("wks_personal", campaign.ID)
+	handler.mu.RUnlock()
+	if confirmedCampaign.Status != model.CampaignDraft {
+		t.Fatalf("confirmation should not transition campaign status: %#v", confirmedCampaign)
+	}
+}
+
+func TestCampaignPlanConfirmationSupportsSameCampaignTopicLinks(t *testing.T) {
+	router, handler := testWorkspaceRouterWithHandler()
+	campaign := createCampaignForTest(t, router, "确认链接选题战役")
+	topic := createCampaignTopicForTest(t, router, campaign.ID, "既有选题")
+	before := campaignPlanDraftSideEffectsSnapshot(handler, "usr_demo")
+
+	body := bytes.NewBufferString(fmt.Sprintf(`{
+		"draftTopics": [],
+		"topicLinks": [{"clientId": "topic_existing", "topicId": %q}],
+		"draftCalendarItems": [
+			{
+				"clientId": "calendar_linked",
+				"topicClientId": "topic_existing",
+				"title": "沿用既有选题的计划",
+				"contentType": "article",
+				"status": "planned"
+			}
+		],
+		"attribution": {"requestId": "confirm_link_req"}
+	}`, topic.ID))
+	req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/campaigns/%s/plan-confirmations", campaign.ID), body)
+	setWorkspaceJSONHeaders(req)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want %d, body = %s", rec.Code, http.StatusCreated, rec.Body.String())
+	}
+
+	var response model.CampaignPlanConfirmationResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatalf("unmarshal confirmation: %v", err)
+	}
+	if len(response.Topics) != 0 || response.CreatedTopicCount != 0 || response.LinkedTopicCount != 1 {
+		t.Fatalf("linked topic should not create duplicate topics: %#v", response)
+	}
+	if response.TopicIDByClientID["topic_existing"] != topic.ID {
+		t.Fatalf("linked topic map mismatch: %#v", response.TopicIDByClientID)
+	}
+	if len(response.CalendarItems) != 1 || response.CalendarItems[0].TopicID != topic.ID {
+		t.Fatalf("calendar item did not resolve linked topic: %#v", response.CalendarItems)
+	}
+	confirmation := response.CalendarItems[0].Metadata["confirmation"].(map[string]any)
+	if confirmation["linkedTopicId"] != topic.ID || confirmation["createdFromDraft"] != false {
+		t.Fatalf("linked confirmation metadata missing: %#v", response.CalendarItems[0].Metadata)
+	}
+	after := campaignPlanDraftSideEffectsSnapshot(handler, "usr_demo")
+	assertCampaignPlanConfirmationSideEffects(t, before, after, 0, 1)
+}
+
+func TestCampaignPlanConfirmationRejectsInvalidInputsAndReferencesWithoutSideEffects(t *testing.T) {
+	router, handler := testWorkspaceRouterWithHandler()
+	addMediaAccountForCampaignPlanTest(handler, "acc_plan_allowed")
+	addMediaAccountForCampaignPlanTest(handler, "acc_plan_outside")
+	campaign := createCampaignWithPlanScopeForTest(t, router, "确认校验战役", []string{"xiaohongshu"}, []string{"acc_plan_allowed"}, "2026-07-01T00:00:00Z", "2026-07-31T23:59:59Z")
+	linkedTopic := createCampaignTopicForTest(t, router, campaign.ID, "可链接选题")
+	otherCampaign := createCampaignForTest(t, router, "其他战役")
+	otherTopic := createCampaignTopicForTest(t, router, otherCampaign.ID, "其他战役选题")
+
+	validBody := `{
+		"draftTopics": [{"clientId": "topic_1", "title": "有效选题", "status": "idea"}],
+		"draftCalendarItems": [{"clientId": "calendar_1", "topicClientId": "topic_1", "title": "有效计划", "channel": "xiaohongshu", "mediaAccountId": "acc_plan_allowed", "publishWindowStartAt": "2026-07-02T00:00:00Z", "publishWindowEndAt": "2026-07-02T01:00:00Z", "status": "planned"}]
+	}`
+	cases := []struct {
+		name           string
+		campaignID     string
+		body           string
+		expectedStatus int
+	}{
+		{name: "unknown campaign", campaignID: "cmp_missing", body: validBody, expectedStatus: http.StatusNotFound},
+		{name: "empty calendar rows", campaignID: campaign.ID, body: `{"draftTopics":[{"clientId":"topic_1","title":"有效选题"}],"draftCalendarItems":[]}`, expectedStatus: http.StatusBadRequest},
+		{name: "empty topics without link", campaignID: campaign.ID, body: `{"draftTopics":[],"draftCalendarItems":[{"clientId":"calendar_1","topicClientId":"topic_missing","title":"计划"}]}`, expectedStatus: http.StatusBadRequest},
+		{name: "duplicate topic client id", campaignID: campaign.ID, body: `{"draftTopics":[{"clientId":"topic_1","title":"A"},{"clientId":"topic_1","title":"B"}],"draftCalendarItems":[{"clientId":"calendar_1","topicClientId":"topic_1","title":"计划"}]}`, expectedStatus: http.StatusBadRequest},
+		{name: "duplicate calendar client id", campaignID: campaign.ID, body: `{"draftTopics":[{"clientId":"topic_1","title":"A"}],"draftCalendarItems":[{"clientId":"calendar_1","topicClientId":"topic_1","title":"计划 A"},{"clientId":"calendar_1","topicClientId":"topic_1","title":"计划 B"}]}`, expectedStatus: http.StatusBadRequest},
+		{name: "duplicate topic link client id", campaignID: campaign.ID, body: fmt.Sprintf(`{"draftTopics":[],"topicLinks":[{"clientId":"topic_existing","topicId":%q},{"clientId":"topic_existing","topicId":%q}],"draftCalendarItems":[{"clientId":"calendar_1","topicClientId":"topic_existing","title":"计划"}]}`, linkedTopic.ID, linkedTopic.ID), expectedStatus: http.StatusBadRequest},
+		{name: "topic link client collision", campaignID: campaign.ID, body: fmt.Sprintf(`{"draftTopics":[{"clientId":"topic_1","title":"A"}],"topicLinks":[{"clientId":"topic_1","topicId":%q}],"draftCalendarItems":[{"clientId":"calendar_1","topicClientId":"topic_1","title":"计划"}]}`, linkedTopic.ID), expectedStatus: http.StatusBadRequest},
+		{name: "unknown topic client id", campaignID: campaign.ID, body: `{"draftTopics":[{"clientId":"topic_1","title":"A"}],"draftCalendarItems":[{"clientId":"calendar_1","topicClientId":"topic_missing","title":"计划"}]}`, expectedStatus: http.StatusBadRequest},
+		{name: "linked topic unknown", campaignID: campaign.ID, body: `{"draftTopics":[],"topicLinks":[{"clientId":"topic_existing","topicId":"ct_missing"}],"draftCalendarItems":[{"clientId":"calendar_1","topicClientId":"topic_existing","title":"计划"}]}`, expectedStatus: http.StatusNotFound},
+		{name: "linked topic cross campaign", campaignID: campaign.ID, body: fmt.Sprintf(`{"draftTopics":[],"topicLinks":[{"clientId":"topic_existing","topicId":%q}],"draftCalendarItems":[{"clientId":"calendar_1","topicClientId":"topic_existing","title":"计划"}]}`, otherTopic.ID), expectedStatus: http.StatusNotFound},
+		{name: "invalid topic status", campaignID: campaign.ID, body: `{"draftTopics":[{"clientId":"topic_1","title":"A","status":"published"}],"draftCalendarItems":[{"clientId":"calendar_1","topicClientId":"topic_1","title":"计划"}]}`, expectedStatus: http.StatusBadRequest},
+		{name: "invalid calendar status", campaignID: campaign.ID, body: `{"draftTopics":[{"clientId":"topic_1","title":"A"}],"draftCalendarItems":[{"clientId":"calendar_1","topicClientId":"topic_1","title":"计划","status":"scheduled"}]}`, expectedStatus: http.StatusBadRequest},
+		{name: "invalid publish window", campaignID: campaign.ID, body: `{"draftTopics":[{"clientId":"topic_1","title":"A"}],"draftCalendarItems":[{"clientId":"calendar_1","topicClientId":"topic_1","title":"计划","publishWindowStartAt":"2026-07-03T00:00:00Z","publishWindowEndAt":"2026-07-02T00:00:00Z"}]}`, expectedStatus: http.StatusBadRequest},
+		{name: "window before campaign", campaignID: campaign.ID, body: `{"draftTopics":[{"clientId":"topic_1","title":"A"}],"draftCalendarItems":[{"clientId":"calendar_1","topicClientId":"topic_1","title":"计划","publishWindowStartAt":"2026-06-30T23:59:59Z"}]}`, expectedStatus: http.StatusBadRequest},
+		{name: "window after campaign", campaignID: campaign.ID, body: `{"draftTopics":[{"clientId":"topic_1","title":"A"}],"draftCalendarItems":[{"clientId":"calendar_1","topicClientId":"topic_1","title":"计划","publishWindowEndAt":"2026-08-01T00:00:00Z"}]}`, expectedStatus: http.StatusBadRequest},
+		{name: "unknown media account", campaignID: campaign.ID, body: `{"draftTopics":[{"clientId":"topic_1","title":"A"}],"draftCalendarItems":[{"clientId":"calendar_1","topicClientId":"topic_1","title":"计划","mediaAccountId":"acc_missing"}]}`, expectedStatus: http.StatusNotFound},
+		{name: "cross workspace media account", campaignID: campaign.ID, body: `{"draftTopics":[{"clientId":"topic_1","title":"A"}],"draftCalendarItems":[{"clientId":"calendar_1","topicClientId":"topic_1","title":"计划","mediaAccountId":"acc_xhs_acme"}]}`, expectedStatus: http.StatusNotFound},
+		{name: "media account outside campaign scope", campaignID: campaign.ID, body: `{"draftTopics":[{"clientId":"topic_1","title":"A"}],"draftCalendarItems":[{"clientId":"calendar_1","topicClientId":"topic_1","title":"计划","mediaAccountId":"acc_plan_outside"}]}`, expectedStatus: http.StatusBadRequest},
+		{name: "channel outside campaign scope", campaignID: campaign.ID, body: `{"draftTopics":[{"clientId":"topic_1","title":"A"}],"draftCalendarItems":[{"clientId":"calendar_1","topicClientId":"topic_1","title":"计划","channel":"toutiao"}]}`, expectedStatus: http.StatusBadRequest},
+		{name: "caller metadata must be object", campaignID: campaign.ID, body: `{"draftTopics":[{"clientId":"topic_1","title":"A"}],"draftCalendarItems":[{"clientId":"calendar_1","topicClientId":"topic_1","title":"计划"}],"metadata":[]}`, expectedStatus: http.StatusBadRequest},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := campaignPlanDraftSideEffectsSnapshot(handler, "usr_demo")
+			req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/campaigns/%s/plan-confirmations", tc.campaignID), bytes.NewBufferString(tc.body))
+			setWorkspaceJSONHeaders(req)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != tc.expectedStatus {
+				t.Fatalf("status = %d, want %d, body = %s", rec.Code, tc.expectedStatus, rec.Body.String())
+			}
+			if after := campaignPlanDraftSideEffectsSnapshot(handler, "usr_demo"); after != before {
+				t.Fatalf("invalid confirmation mutated durable state: before=%#v after=%#v", before, after)
+			}
+		})
+	}
+}
+
 func TestCampaignContentEnrollmentCreatesCalendarItemWithoutPublishSideEffects(t *testing.T) {
 	router, handler := testWorkspaceRouterWithHandler()
 	campaign := createCampaignForTest(t, router, "既有内容录入战役")
@@ -3744,6 +4016,29 @@ func createCampaignForTest(t *testing.T, router *gin.Engine, name string) model.
 	return campaign
 }
 
+func createCampaignWithPlanScopeForTest(t *testing.T, router *gin.Engine, name string, channels []string, accountIDs []string, startAt string, endAt string) model.Campaign {
+	t.Helper()
+	body := bytes.NewBufferString(fmt.Sprintf(`{
+		"name": %q,
+		"channels": %s,
+		"mediaAccountIds": %s,
+		"startAt": %q,
+		"endAt": %q
+	}`, name, mustMarshalJSONForTest(t, channels), mustMarshalJSONForTest(t, accountIDs), startAt, endAt))
+	req := httptest.NewRequest(http.MethodPost, "/api/campaigns", body)
+	setWorkspaceJSONHeaders(req)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create campaign status = %d, want %d, body = %s", rec.Code, http.StatusCreated, rec.Body.String())
+	}
+	var campaign model.Campaign
+	if err := json.Unmarshal(rec.Body.Bytes(), &campaign); err != nil {
+		t.Fatalf("unmarshal campaign: %v", err)
+	}
+	return campaign
+}
+
 func createCampaignTopicForTest(t *testing.T, router *gin.Engine, campaignID string, title string) model.CampaignTopic {
 	t.Helper()
 	body := bytes.NewBufferString(fmt.Sprintf(`{"title": %q}`, title))
@@ -3759,6 +4054,39 @@ func createCampaignTopicForTest(t *testing.T, router *gin.Engine, campaignID str
 		t.Fatalf("unmarshal campaign topic: %v", err)
 	}
 	return topic
+}
+
+func addMediaAccountForCampaignPlanTest(handler *WorkspaceHandler, accountID string) {
+	handler.mu.Lock()
+	defer handler.mu.Unlock()
+	handler.accounts = append(handler.accounts, model.MediaAccount{
+		ID:          accountID,
+		WorkspaceID: "wks_personal",
+		PlatformID:  "plt_toutiao",
+		Name:        accountID,
+		ExternalID:  accountID,
+		LoginMethod: "phone",
+		Status:      "connected",
+	})
+}
+
+func assertCampaignPlanConfirmationSideEffects(t *testing.T, before, after campaignPlanDraftSideEffects, addedTopics, addedCalendarItems int) {
+	t.Helper()
+	expected := before
+	expected.Topics += addedTopics
+	expected.CalendarItems += addedCalendarItems
+	if after != expected {
+		t.Fatalf("unexpected confirmation side effects: before=%#v after=%#v expected=%#v", before, after, expected)
+	}
+}
+
+func mustMarshalJSONForTest(t *testing.T, value any) string {
+	t.Helper()
+	data, err := json.Marshal(value)
+	if err != nil {
+		t.Fatalf("marshal test value: %v", err)
+	}
+	return string(data)
 }
 
 type fakeBrowserLoginService struct{}
