@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"geopress/backend/internal/ai"
+	"geopress/backend/internal/http/middleware"
 	"geopress/backend/internal/model"
 
 	"github.com/gin-gonic/gin"
@@ -461,6 +463,7 @@ func (h *WorkspaceHandler) CreateCampaignPlanDraft(c *gin.Context) {
 	if !ok {
 		return
 	}
+	userID := middleware.CurrentUserID(c)
 
 	var req campaignPlanDraftRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -482,6 +485,7 @@ func (h *WorkspaceHandler) CreateCampaignPlanDraft(c *gin.Context) {
 
 	h.mu.RLock()
 	var campaign model.Campaign
+	workspace, _ := h.workspaceByID(workspaceID)
 	if campaignID != "" {
 		var found bool
 		campaign, found = h.campaignByID(workspaceID, campaignID)
@@ -532,7 +536,7 @@ func (h *WorkspaceHandler) CreateCampaignPlanDraft(c *gin.Context) {
 	}
 
 	warnings := []string{
-		"preview_only: no topics, calendar items, publish schedules, publish jobs, or AI generation requests were created",
+		"preview_only: no campaign topics, calendar items, contents, publish schedules, publish jobs, generation request logs, token usage events, skill usage metrics, or user monthly token counters were created or updated",
 	}
 	if len(accountScope.MediaAccountIDs) == 0 {
 		warnings = append(warnings, "account_scope_empty: draft rows are not bound to a specific media account")
@@ -544,7 +548,55 @@ func (h *WorkspaceHandler) CreateCampaignPlanDraft(c *gin.Context) {
 		StartAt: utcTimePtr(req.PlanningWindow.StartAt),
 		EndAt:   utcTimePtr(req.PlanningWindow.EndAt),
 	}
-	draftTopics, draftCalendarItems := buildPreviewCampaignPlanRows(theme, targetAudiences, products, channels, contentTypes, accountScope, planningWindow, attribution, metadata)
+	provider := h.aiConfig.CampaignPlanDraftProvider()
+	aiReq := ai.CampaignPlanDraftRequest{
+		WorkspaceID: workspaceID,
+		UserID:      userID,
+		Workspace: ai.WorkspaceContext{
+			Name:     workspace.Name,
+			Type:     workspace.Type,
+			Industry: workspace.Industry,
+			Language: workspace.Language,
+			Tone:     workspace.Tone,
+		},
+		CampaignID:      campaignID,
+		CampaignName:    campaign.Name,
+		CampaignGoal:    campaign.Goal,
+		CampaignStatus:  campaign.Status,
+		Theme:           theme,
+		Constraints:     constraints,
+		TargetAudiences: targetAudiences,
+		Products:        products,
+		Channels:        channels,
+		ContentTypes:    contentTypes,
+		SuccessMetrics:  successMetrics,
+		AccountScope:    accountScope,
+		PlanningWindow:  planningWindow,
+		Attribution:     attribution,
+		Metadata:        metadata,
+	}
+	// 草案生成是预览能力：调用 AI 前已释放 handler 锁，且后续只做响应映射，不写入任何持久资源。
+	providerResult, err := provider.DraftCampaignPlan(c.Request.Context(), aiReq)
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": "campaign plan draft generation failed"})
+		return
+	}
+	providerResult, err = ai.ValidateCampaignPlanDraftResult(providerResult, ai.CampaignPlanDraftValidationScope{
+		AccountScope:   accountScope,
+		Channels:       channels,
+		ContentTypes:   contentTypes,
+		PlanningWindow: planningWindow,
+	})
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": "campaign plan draft generation failed"})
+		return
+	}
+	providerResult.Provider = defaultString(strings.TrimSpace(providerResult.Provider), provider.Name())
+	providerResult.Model = defaultString(strings.TrimSpace(providerResult.Model), provider.Model())
+	providerResult.PromptVersion = defaultString(strings.TrimSpace(providerResult.PromptVersion), ai.CampaignPlanDraftPromptVersion)
+	draftTopics, draftCalendarItems := mapCampaignPlanDraftRows(providerResult, accountScope, attribution, metadata)
+	warnings = uniqueStrings(append(warnings, providerResult.Warnings...))
+	metadata = campaignPlanDraftResponseMetadata(metadata, attribution, providerResult)
 
 	response := model.CampaignPlanDraftResponse{
 		WorkspaceID:        workspaceID,
@@ -563,8 +615,8 @@ func (h *WorkspaceHandler) CreateCampaignPlanDraft(c *gin.Context) {
 		Warnings:           warnings,
 		Provenance: model.CampaignPlanDraftProvenance{
 			Mode:            "preview",
-			Provider:        "none",
-			GeneratedBy:     "campaign-boundary-contract",
+			Provider:        defaultString(strings.TrimSpace(providerResult.Provider), provider.Name()),
+			GeneratedBy:     "campaign-ai-plan-draft",
 			PreviewOnly:     true,
 			SideEffects:     []string{},
 			CreatedAt:       now,
@@ -1008,6 +1060,71 @@ func campaignMetadataWithAttribution(metadata map[string]any, attribution model.
 		"operatorNotes":         attribution.OperatorNotes,
 	}
 	return result
+}
+
+func campaignPlanDraftResponseMetadata(metadata map[string]any, attribution model.CampaignAttributionMetadata, result ai.CampaignPlanDraftResult) map[string]any {
+	responseMetadata := campaignMetadataWithAttribution(metadata, attribution)
+	responseMetadata["aiDraft"] = map[string]any{
+		"provider":      strings.TrimSpace(result.Provider),
+		"model":         strings.TrimSpace(result.Model),
+		"promptVersion": strings.TrimSpace(result.PromptVersion),
+		"tokenUsage":    result.TokenUsage,
+	}
+	return responseMetadata
+}
+
+func campaignPlanDraftRowMetadata(baseMetadata map[string]any, attribution model.CampaignAttributionMetadata, providerMetadata map[string]any) map[string]any {
+	metadata := mergeAnyMaps(nonNilMap(baseMetadata), providerMetadata)
+	delete(metadata, "provenance")
+	delete(metadata, "accountScope")
+	delete(metadata, "aiDraft")
+	return campaignMetadataWithAttribution(metadata, attribution)
+}
+
+func mapCampaignPlanDraftRows(
+	result ai.CampaignPlanDraftResult,
+	accountScope model.CampaignAccountScope,
+	attribution model.CampaignAttributionMetadata,
+	metadata map[string]any,
+) ([]model.CampaignPlanDraftTopic, []model.CampaignPlanDraftCalendarItem) {
+	topics := make([]model.CampaignPlanDraftTopic, 0, len(result.DraftTopics))
+	for _, topic := range result.DraftTopics {
+		topics = append(topics, model.CampaignPlanDraftTopic{
+			ClientID:       topic.ClientID,
+			Title:          topic.Title,
+			Brief:          topic.Brief,
+			ContentType:    topic.ContentType,
+			TargetAudience: topic.TargetAudience,
+			FunnelStage:    topic.FunnelStage,
+			Keywords:       append([]string{}, topic.Keywords...),
+			Status:         topic.Status,
+			AccountScope: model.CampaignAccountScope{
+				MediaAccountIDs: append([]string{}, accountScope.MediaAccountIDs...),
+				Channels:        append([]string{}, accountScope.Channels...),
+			},
+			Metadata: campaignPlanDraftRowMetadata(metadata, attribution, topic.Metadata),
+		})
+	}
+
+	calendarItems := make([]model.CampaignPlanDraftCalendarItem, 0, len(result.DraftCalendarItems))
+	for _, item := range result.DraftCalendarItems {
+		calendarItems = append(calendarItems, model.CampaignPlanDraftCalendarItem{
+			ClientID:             item.ClientID,
+			TopicClientID:        item.TopicClientID,
+			Title:                item.Title,
+			Brief:                item.Brief,
+			ContentType:          item.ContentType,
+			Channel:              item.Channel,
+			MediaAccountID:       item.MediaAccountID,
+			PublishWindowStartAt: item.PublishWindowStartAt,
+			PublishWindowEndAt:   item.PublishWindowEndAt,
+			Status:               item.Status,
+			ApprovalRequired:     item.ApprovalRequired,
+			ApprovalStatus:       item.ApprovalStatus,
+			Metadata:             campaignPlanDraftRowMetadata(metadata, attribution, item.Metadata),
+		})
+	}
+	return topics, calendarItems
 }
 
 func buildPreviewCampaignPlanRows(

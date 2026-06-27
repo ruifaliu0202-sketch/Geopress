@@ -490,10 +490,7 @@ func TestCampaignPlanDraftPreviewHasNoDurableSideEffects(t *testing.T) {
 	router, handler := testWorkspaceRouterWithHandler()
 	campaign := createCampaignForTest(t, router, "预览草案战役")
 
-	beforeTopics := len(handler.campaignTopics)
-	beforeCalendarItems := len(handler.campaignCalendarItems)
-	beforeSchedules := len(handler.schedules)
-	beforeJobs := len(handler.jobs)
+	before := campaignPlanDraftSideEffectsSnapshot(handler, "usr_demo")
 
 	body := bytes.NewBufferString(fmt.Sprintf(`{
 		"campaignId": %q,
@@ -536,13 +533,26 @@ func TestCampaignPlanDraftPreviewHasNoDurableSideEffects(t *testing.T) {
 	if response.CampaignID != campaign.ID || response.WorkspaceID != "wks_personal" || response.Theme != "夏季服务升级" {
 		t.Fatalf("unexpected response identity: %#v", response)
 	}
-	if !response.Provenance.PreviewOnly || response.Provenance.Provider != "none" || len(response.Provenance.SideEffects) != 0 {
+	if !response.Provenance.PreviewOnly || response.Provenance.Provider != "mock" || response.Provenance.GeneratedBy != "campaign-ai-plan-draft" || response.Provenance.SideEffects == nil || len(response.Provenance.SideEffects) != 0 {
 		t.Fatalf("unexpected provenance: %#v", response.Provenance)
 	}
-	if response.DraftTopics == nil || len(response.DraftTopics) != 1 || response.DraftCalendarItems == nil || len(response.DraftCalendarItems) != 1 {
+	if response.DraftTopics == nil || len(response.DraftTopics) == 0 || response.DraftCalendarItems == nil || len(response.DraftCalendarItems) == 0 || response.Warnings == nil {
 		t.Fatalf("unexpected draft rows: topics=%#v calendar=%#v", response.DraftTopics, response.DraftCalendarItems)
 	}
-	if response.AccountScope.MediaAccountIDs[0] != "acc_xhs_personal" || response.DraftCalendarItems[0].MediaAccountID != "acc_xhs_personal" {
+	for _, topic := range response.DraftTopics {
+		if topic.ContentType != "article" || topic.Metadata["attribution"] == nil {
+			t.Fatalf("unexpected draft topic: %#v", topic)
+		}
+		if len(topic.AccountScope.MediaAccountIDs) != 1 || topic.AccountScope.MediaAccountIDs[0] != "acc_xhs_personal" {
+			t.Fatalf("topic account scope was not preserved: %#v", topic.AccountScope)
+		}
+	}
+	for _, item := range response.DraftCalendarItems {
+		if item.MediaAccountID != "acc_xhs_personal" || item.Channel != "xiaohongshu" || item.ContentType != "article" || item.Metadata["attribution"] == nil {
+			t.Fatalf("unexpected draft calendar item: %#v", item)
+		}
+	}
+	if response.AccountScope.MediaAccountIDs[0] != "acc_xhs_personal" {
 		t.Fatalf("account scope was not preserved: %#v", response)
 	}
 	if response.Attribution.RequestID != "draft_req_1" {
@@ -551,16 +561,15 @@ func TestCampaignPlanDraftPreviewHasNoDurableSideEffects(t *testing.T) {
 	if response.Metadata["attribution"] == nil {
 		t.Fatalf("metadata attribution missing: %#v", response.Metadata)
 	}
+	aiDraft, ok := response.Metadata["aiDraft"].(map[string]any)
+	if !ok || aiDraft["provider"] != "mock" || aiDraft["model"] == "" || aiDraft["promptVersion"] != ai.CampaignPlanDraftPromptVersion || aiDraft["tokenUsage"] == nil {
+		t.Fatalf("aiDraft diagnostics missing: %#v", response.Metadata)
+	}
 	if len(response.Warnings) == 0 || response.Warnings[0] == "" {
 		t.Fatalf("expected preview warning, got %#v", response.Warnings)
 	}
-	if len(handler.campaignTopics) != beforeTopics || len(handler.campaignCalendarItems) != beforeCalendarItems || len(handler.schedules) != beforeSchedules || len(handler.jobs) != beforeJobs {
-		t.Fatalf("plan draft mutated durable state: topics %d->%d calendar %d->%d schedules %d->%d jobs %d->%d",
-			beforeTopics, len(handler.campaignTopics),
-			beforeCalendarItems, len(handler.campaignCalendarItems),
-			beforeSchedules, len(handler.schedules),
-			beforeJobs, len(handler.jobs),
-		)
+	if after := campaignPlanDraftSideEffectsSnapshot(handler, "usr_demo"); after != before {
+		t.Fatalf("plan draft mutated durable state: before=%#v after=%#v", before, after)
 	}
 
 	badAccountReq := httptest.NewRequest(http.MethodPost, "/api/campaigns/plan-drafts", bytes.NewBufferString(`{
@@ -594,10 +603,7 @@ func TestCampaignPlanDraftInheritsCampaignAccountScopeWithoutSideEffects(t *test
 		t.Fatalf("unmarshal campaign: %v", err)
 	}
 
-	beforeTopics := len(handler.campaignTopics)
-	beforeCalendarItems := len(handler.campaignCalendarItems)
-	beforeSchedules := len(handler.schedules)
-	beforeJobs := len(handler.jobs)
+	before := campaignPlanDraftSideEffectsSnapshot(handler, "usr_demo")
 
 	body := bytes.NewBufferString(fmt.Sprintf(`{
 		"campaignId": %q,
@@ -632,13 +638,128 @@ func TestCampaignPlanDraftInheritsCampaignAccountScopeWithoutSideEffects(t *test
 	if response.DraftTopics == nil || len(response.DraftTopics) != 1 || response.DraftTopics[0].AccountScope.MediaAccountIDs[0] != "acc_xhs_personal" {
 		t.Fatalf("draft topic did not inherit campaign account scope: %#v", response.DraftTopics)
 	}
-	if len(handler.campaignTopics) != beforeTopics || len(handler.campaignCalendarItems) != beforeCalendarItems || len(handler.schedules) != beforeSchedules || len(handler.jobs) != beforeJobs {
-		t.Fatalf("plan draft mutated durable state: topics %d->%d calendar %d->%d schedules %d->%d jobs %d->%d",
-			beforeTopics, len(handler.campaignTopics),
-			beforeCalendarItems, len(handler.campaignCalendarItems),
-			beforeSchedules, len(handler.schedules),
-			beforeJobs, len(handler.jobs),
-		)
+	if after := campaignPlanDraftSideEffectsSnapshot(handler, "usr_demo"); after != before {
+		t.Fatalf("plan draft mutated durable state: before=%#v after=%#v", before, after)
+	}
+}
+
+func TestCampaignPlanDraftAllowsEmptyAccountScope(t *testing.T) {
+	router, handler := testWorkspaceRouterWithHandler()
+	before := campaignPlanDraftSideEffectsSnapshot(handler, "usr_demo")
+
+	req := httptest.NewRequest(http.MethodPost, "/api/campaigns/plan-drafts", bytes.NewBufferString(`{
+		"theme": "无账号预览",
+		"contentTypes": ["article"]
+	}`))
+	setWorkspaceJSONHeaders(req)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d, body = %s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	var response model.CampaignPlanDraftResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatalf("unmarshal plan draft: %v", err)
+	}
+	if len(response.DraftCalendarItems) == 0 {
+		t.Fatalf("expected draft calendar rows: %#v", response)
+	}
+	for _, item := range response.DraftCalendarItems {
+		if item.MediaAccountID != "" {
+			t.Fatalf("empty account scope should not invent account IDs: %#v", item)
+		}
+	}
+	if len(response.Warnings) == 0 {
+		t.Fatalf("expected warning for empty account scope: %#v", response.Warnings)
+	}
+	if after := campaignPlanDraftSideEffectsSnapshot(handler, "usr_demo"); after != before {
+		t.Fatalf("plan draft mutated durable state: before=%#v after=%#v", before, after)
+	}
+}
+
+func TestCampaignPlanDraftRejectsInvalidReferences(t *testing.T) {
+	router, _ := testWorkspaceRouterWithHandler()
+	campaign := createCampaignForTest(t, router, "引用校验战役")
+
+	cases := []struct {
+		name           string
+		token          string
+		workspaceID    string
+		body           string
+		expectedStatus int
+	}{
+		{name: "missing theme", token: "demo-token", workspaceID: "wks_personal", body: `{}`, expectedStatus: http.StatusBadRequest},
+		{name: "invalid planning window", token: "demo-token", workspaceID: "wks_personal", body: `{"theme":"窗口错误","planningWindow":{"startAt":"2026-07-15T00:00:00Z","endAt":"2026-07-01T00:00:00Z"}}`, expectedStatus: http.StatusBadRequest},
+		{name: "unknown campaign", token: "demo-token", workspaceID: "wks_personal", body: `{"campaignId":"cmp_missing","theme":"未知战役"}`, expectedStatus: http.StatusNotFound},
+		{name: "cross workspace campaign", token: "growth-token", workspaceID: "wks_acme", body: fmt.Sprintf(`{"campaignId":%q,"theme":"跨工作区战役"}`, campaign.ID), expectedStatus: http.StatusNotFound},
+		{name: "unknown account", token: "demo-token", workspaceID: "wks_personal", body: `{"theme":"未知账号","accountScope":{"mediaAccountIds":["acc_missing"]}}`, expectedStatus: http.StatusNotFound},
+		{name: "cross workspace account", token: "demo-token", workspaceID: "wks_personal", body: `{"theme":"跨工作区账号","accountScope":{"mediaAccountIds":["acc_xhs_acme"]}}`, expectedStatus: http.StatusNotFound},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/api/campaigns/plan-drafts", bytes.NewBufferString(tc.body))
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+			req.Header.Set("X-Workspace-ID", tc.workspaceID)
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != tc.expectedStatus {
+				t.Fatalf("status = %d, want %d, body = %s", rec.Code, tc.expectedStatus, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestCampaignPlanDraftProviderFailuresReturnSafe502WithoutSideEffects(t *testing.T) {
+	router := testRouterForHandler(NewWorkspaceHandler(nil, ai.NewRuntimeConfig(ai.Config{Provider: ai.ProviderOpenAI})))
+	req := httptest.NewRequest(http.MethodPost, "/api/campaigns/plan-drafts", bytes.NewBufferString(`{"theme":"缺少密钥"}`))
+	setWorkspaceJSONHeaders(req)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, want %d, body = %s", rec.Code, http.StatusBadGateway, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "OPENAI_API_KEY") {
+		t.Fatalf("provider failure leaked internal detail: %s", rec.Body.String())
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"model": "gpt-test",
+			"output_text": "{\"draftTopics\":[{\"clientId\":\"topic_1\",\"title\":\"坏账号\",\"brief\":\"brief\",\"contentType\":\"article\",\"targetAudience\":\"\",\"funnelStage\":\"awareness\",\"keywords\":[\"坏账号\"],\"status\":\"idea\",\"metadata\":{}}],\"draftCalendarItems\":[{\"clientId\":\"calendar_1\",\"topicClientId\":\"topic_1\",\"title\":\"坏账号\",\"brief\":\"brief\",\"contentType\":\"article\",\"channel\":\"xiaohongshu\",\"mediaAccountId\":\"acc_other\",\"publishWindowStartAt\":null,\"publishWindowEndAt\":null,\"status\":\"planned\",\"approvalRequired\":true,\"approvalStatus\":\"pending\",\"metadata\":{}}],\"warnings\":[]}",
+			"usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}
+		}`))
+	}))
+	defer server.Close()
+
+	handler := NewWorkspaceHandler(nil, ai.NewRuntimeConfig(ai.Config{
+		Provider:       ai.ProviderOpenAI,
+		OpenAIAPIKey:   "test-key",
+		OpenAIBaseURL:  server.URL,
+		OpenAIModel:    "gpt-test",
+		RequestTimeout: 5,
+	}))
+	router = testRouterForHandler(handler)
+	before := campaignPlanDraftSideEffectsSnapshot(handler, "usr_demo")
+	malformedReq := httptest.NewRequest(http.MethodPost, "/api/campaigns/plan-drafts", bytes.NewBufferString(`{
+		"theme":"坏账号",
+		"channels":["xiaohongshu"],
+		"contentTypes":["article"],
+		"accountScope":{"mediaAccountIds":["acc_xhs_personal"],"channels":["xiaohongshu"]}
+	}`))
+	setWorkspaceJSONHeaders(malformedReq)
+	malformedRec := httptest.NewRecorder()
+	router.ServeHTTP(malformedRec, malformedReq)
+	if malformedRec.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, want %d, body = %s", malformedRec.Code, http.StatusBadGateway, malformedRec.Body.String())
+	}
+	if malformedRec.Body.String() != `{"error":"campaign plan draft generation failed"}` {
+		t.Fatalf("provider failure should return safe message, got %s", malformedRec.Body.String())
+	}
+	if after := campaignPlanDraftSideEffectsSnapshot(handler, "usr_demo"); after != before {
+		t.Fatalf("failed plan draft mutated durable state: before=%#v after=%#v", before, after)
 	}
 }
 
@@ -3565,6 +3686,45 @@ func setWorkspaceHeaders(req *http.Request) {
 func setWorkspaceJSONHeaders(req *http.Request) {
 	setWorkspaceHeaders(req)
 	req.Header.Set("Content-Type", "application/json")
+}
+
+type campaignPlanDraftSideEffects struct {
+	Topics                 int
+	CalendarItems          int
+	Contents               int
+	Schedules              int
+	Jobs                   int
+	Generations            int
+	TokenUsageEvents       int
+	SkillUsageMetrics      int
+	MonthlyTokenUsedCents  int
+	MonthlyTokenInputUsed  int
+	MonthlyTokenOutputUsed int
+}
+
+func campaignPlanDraftSideEffectsSnapshot(handler *WorkspaceHandler, userID string) campaignPlanDraftSideEffects {
+	handler.mu.RLock()
+	defer handler.mu.RUnlock()
+
+	snapshot := campaignPlanDraftSideEffects{
+		Topics:            len(handler.campaignTopics),
+		CalendarItems:     len(handler.campaignCalendarItems),
+		Contents:          len(handler.contents),
+		Schedules:         len(handler.schedules),
+		Jobs:              len(handler.jobs),
+		Generations:       len(handler.generations),
+		TokenUsageEvents:  len(handler.tokenUsageEvents),
+		SkillUsageMetrics: len(handler.skillUsageMetrics),
+	}
+	for _, user := range handler.users {
+		if user.ID == userID {
+			snapshot.MonthlyTokenUsedCents = user.MonthlyTokenUsedCents
+			snapshot.MonthlyTokenInputUsed = user.MonthlyTokenInputUsed
+			snapshot.MonthlyTokenOutputUsed = user.MonthlyTokenOutputUsed
+			break
+		}
+	}
+	return snapshot
 }
 
 func createCampaignForTest(t *testing.T, router *gin.Engine, name string) model.Campaign {

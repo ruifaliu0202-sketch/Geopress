@@ -16,6 +16,8 @@ const (
 	ProviderOpenAI = "openai"
 	PromptVersion  = "content-generation-v1"
 
+	CampaignPlanDraftPromptVersion = "campaign-plan-draft-v1"
+
 	FormatTypeGenerationKeywords = "generation_keywords"
 
 	GenerationStageInputAnalysis = "input_analysis"
@@ -68,6 +70,12 @@ type OCRProvider interface {
 	ExtractDocumentText(ctx context.Context, req OCRRequest) (OCRResponse, error)
 }
 
+type CampaignPlanDraftProvider interface {
+	Name() string
+	Model() string
+	DraftCampaignPlan(ctx context.Context, req CampaignPlanDraftRequest) (CampaignPlanDraftResult, error)
+}
+
 type GenerationPipelineSettings struct {
 	Free GenerationPipelinePlan `json:"free"`
 	VIP  GenerationPipelinePlan `json:"vip"`
@@ -92,6 +100,67 @@ type GenerateRequest struct {
 	SkillPackage     SkillPackageContext
 	PublishFormat    PublishFormat
 	KnowledgeChunks  []KnowledgeChunk
+}
+
+type CampaignPlanDraftRequest struct {
+	WorkspaceID     string
+	UserID          string
+	Workspace       WorkspaceContext
+	CampaignID      string
+	CampaignName    string
+	CampaignGoal    string
+	CampaignStatus  model.CampaignStatus
+	Theme           string
+	Constraints     []string
+	TargetAudiences []string
+	Products        []string
+	Channels        []string
+	ContentTypes    []string
+	SuccessMetrics  []string
+	AccountScope    model.CampaignAccountScope
+	PlanningWindow  model.CampaignPublishWindowIntent
+	Attribution     model.CampaignAttributionMetadata
+	Metadata        map[string]any
+}
+
+type CampaignPlanDraftResult struct {
+	DraftTopics        []CampaignPlanDraftTopic        `json:"draftTopics"`
+	DraftCalendarItems []CampaignPlanDraftCalendarItem `json:"draftCalendarItems"`
+	Warnings           []string                        `json:"warnings"`
+	Prompt             PromptTranscript                `json:"prompt"`
+	RawOutput          json.RawMessage                 `json:"rawOutput"`
+	Provider           string                          `json:"provider"`
+	Model              string                          `json:"model"`
+	TokenUsage         TokenUsage                      `json:"tokenUsage"`
+	PromptVersion      string                          `json:"promptVersion"`
+}
+
+type CampaignPlanDraftTopic struct {
+	ClientID       string                    `json:"clientId"`
+	Title          string                    `json:"title"`
+	Brief          string                    `json:"brief"`
+	ContentType    string                    `json:"contentType"`
+	TargetAudience string                    `json:"targetAudience"`
+	FunnelStage    string                    `json:"funnelStage"`
+	Keywords       []string                  `json:"keywords"`
+	Status         model.CampaignTopicStatus `json:"status"`
+	Metadata       map[string]any            `json:"metadata,omitempty"`
+}
+
+type CampaignPlanDraftCalendarItem struct {
+	ClientID             string                           `json:"clientId"`
+	TopicClientID        string                           `json:"topicClientId"`
+	Title                string                           `json:"title"`
+	Brief                string                           `json:"brief"`
+	ContentType          string                           `json:"contentType"`
+	Channel              string                           `json:"channel"`
+	MediaAccountID       string                           `json:"mediaAccountId"`
+	PublishWindowStartAt *time.Time                       `json:"publishWindowStartAt,omitempty"`
+	PublishWindowEndAt   *time.Time                       `json:"publishWindowEndAt,omitempty"`
+	Status               model.CampaignCalendarItemStatus `json:"status"`
+	ApprovalRequired     bool                             `json:"approvalRequired"`
+	ApprovalStatus       string                           `json:"approvalStatus"`
+	Metadata             map[string]any                   `json:"metadata,omitempty"`
 }
 
 type SkillPackageContext struct {
@@ -289,6 +358,13 @@ func NewOCRProvider(cfg Config) OCRProvider {
 	return nil
 }
 
+func NewCampaignPlanDraftProvider(cfg Config) CampaignPlanDraftProvider {
+	if strings.EqualFold(strings.TrimSpace(cfg.Provider), ProviderOpenAI) {
+		return NewOpenAIProvider(cfg)
+	}
+	return NewMockProvider()
+}
+
 func NewRuntimeConfig(cfg Config) *RuntimeConfig {
 	return &RuntimeConfig{config: normalizeConfig(cfg)}
 }
@@ -336,6 +412,10 @@ func (c *RuntimeConfig) Update(next Config, clearAPIKey bool) Config {
 
 func (c *RuntimeConfig) Provider() Provider {
 	return NewProvider(c.Snapshot())
+}
+
+func (c *RuntimeConfig) CampaignPlanDraftProvider() CampaignPlanDraftProvider {
+	return NewCampaignPlanDraftProvider(c.Snapshot())
 }
 
 func (c *RuntimeConfig) GenerationPipelineForUser(user model.User) GenerationPipelinePlan {
