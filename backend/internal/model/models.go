@@ -717,6 +717,89 @@ type CampaignTopic struct {
 	UpdatedAt      time.Time           `json:"updatedAt"`
 }
 
+type CampaignAttributionMetadata struct {
+	Source                string   `json:"source"`
+	EntryPoint            string   `json:"entryPoint"`
+	RequestID             string   `json:"requestId"`
+	SkillPackageVersionID string   `json:"skillPackageVersionId"`
+	KnowledgeBaseIDs      []string `json:"knowledgeBaseIds"`
+	OperatorNotes         string   `json:"operatorNotes"`
+}
+
+type CampaignAccountScope struct {
+	MediaAccountIDs []string `json:"mediaAccountIds"`
+	Channels        []string `json:"channels"`
+}
+
+type CampaignPublishWindowIntent struct {
+	StartAt *time.Time `json:"startAt,omitempty"`
+	EndAt   *time.Time `json:"endAt,omitempty"`
+}
+
+type CampaignPlanDraftTopic struct {
+	ClientID       string               `json:"clientId"`
+	Title          string               `json:"title"`
+	Brief          string               `json:"brief"`
+	ContentType    string               `json:"contentType"`
+	TargetAudience string               `json:"targetAudience"`
+	FunnelStage    string               `json:"funnelStage"`
+	Keywords       []string             `json:"keywords"`
+	Status         CampaignTopicStatus  `json:"status"`
+	AccountScope   CampaignAccountScope `json:"accountScope"`
+	Metadata       map[string]any       `json:"metadata"`
+}
+
+type CampaignPlanDraftCalendarItem struct {
+	ClientID             string                     `json:"clientId"`
+	TopicClientID        string                     `json:"topicClientId"`
+	Title                string                     `json:"title"`
+	Brief                string                     `json:"brief"`
+	ContentType          string                     `json:"contentType"`
+	Channel              string                     `json:"channel"`
+	MediaAccountID       string                     `json:"mediaAccountId"`
+	PublishWindowStartAt *time.Time                 `json:"publishWindowStartAt,omitempty"`
+	PublishWindowEndAt   *time.Time                 `json:"publishWindowEndAt,omitempty"`
+	Status               CampaignCalendarItemStatus `json:"status"`
+	ApprovalRequired     bool                       `json:"approvalRequired"`
+	ApprovalStatus       string                     `json:"approvalStatus"`
+	Metadata             map[string]any             `json:"metadata"`
+}
+
+type CampaignPlanDraftProvenance struct {
+	Mode            string    `json:"mode"`
+	Provider        string    `json:"provider"`
+	GeneratedBy     string    `json:"generatedBy"`
+	PreviewOnly     bool      `json:"previewOnly"`
+	SideEffects     []string  `json:"sideEffects"`
+	CreatedAt       time.Time `json:"createdAt"`
+	ContractVersion string    `json:"contractVersion"`
+}
+
+type CampaignPlanDraftResponse struct {
+	WorkspaceID        string                          `json:"workspaceId"`
+	CampaignID         string                          `json:"campaignId"`
+	Theme              string                          `json:"theme"`
+	Constraints        []string                        `json:"constraints"`
+	TargetAudiences    []string                        `json:"targetAudiences"`
+	Products           []string                        `json:"products"`
+	Channels           []string                        `json:"channels"`
+	ContentTypes       []string                        `json:"contentTypes"`
+	SuccessMetrics     []string                        `json:"successMetrics"`
+	AccountScope       CampaignAccountScope            `json:"accountScope"`
+	PlanningWindow     CampaignPublishWindowIntent     `json:"planningWindow"`
+	DraftTopics        []CampaignPlanDraftTopic        `json:"draftTopics"`
+	DraftCalendarItems []CampaignPlanDraftCalendarItem `json:"draftCalendarItems"`
+	Warnings           []string                        `json:"warnings"`
+	Provenance         CampaignPlanDraftProvenance     `json:"provenance"`
+	Attribution        CampaignAttributionMetadata     `json:"attribution"`
+	Metadata           map[string]any                  `json:"metadata"`
+}
+
+type CampaignContentEnrollmentResponse struct {
+	CalendarItem CampaignCalendarItem        `json:"calendarItem"`
+	Attribution  CampaignAttributionMetadata `json:"attribution"`
+}
+
 type CampaignCalendarItemStatus string
 
 const (

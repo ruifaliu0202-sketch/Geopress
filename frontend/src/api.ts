@@ -62,10 +62,16 @@ import type {
   PublishSchedule,
   Campaign,
   CampaignCalendarItem,
+  CampaignContentEnrollmentResponse,
+  CampaignPlanDraftResponse,
   CampaignReportSummary,
+  CampaignTopic,
   CreateCampaignPayload,
   UpdateCampaignPayload,
   CreateCampaignCalendarItemPayload,
+  CreateCampaignPlanDraftPayload,
+  CreateCampaignTopicPayload,
+  EnrollCampaignContentPayload,
   Creator,
   CreatorCampaignBrief,
   CreatorComplianceEvidence,
@@ -774,6 +780,38 @@ export async function updateCampaign(
   });
 }
 
+export async function fetchCampaignTopics(
+  token: string,
+  workspaceId: string,
+  campaignId: string,
+): Promise<CampaignTopic[]> {
+  const response = await request<ListResponse<CampaignTopic>>(`/campaigns/${campaignId}/topics`, token, workspaceId);
+  return response.items;
+}
+
+export async function createCampaignTopic(
+  token: string,
+  workspaceId: string,
+  campaignId: string,
+  payload: CreateCampaignTopicPayload,
+): Promise<CampaignTopic> {
+  return request<CampaignTopic>(`/campaigns/${campaignId}/topics`, token, workspaceId, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function createCampaignPlanDraft(
+  token: string,
+  workspaceId: string,
+  payload: CreateCampaignPlanDraftPayload,
+): Promise<CampaignPlanDraftResponse> {
+  return request<CampaignPlanDraftResponse>('/campaigns/plan-drafts', token, workspaceId, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
 export async function fetchCampaignCalendarItems(
   token: string,
   workspaceId: string,
@@ -794,6 +832,18 @@ export async function createCampaignCalendarItem(
   payload: CreateCampaignCalendarItemPayload,
 ): Promise<CampaignCalendarItem> {
   return request<CampaignCalendarItem>(`/campaigns/${campaignId}/calendar-items`, token, workspaceId, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function enrollCampaignContent(
+  token: string,
+  workspaceId: string,
+  campaignId: string,
+  payload: EnrollCampaignContentPayload,
+): Promise<CampaignContentEnrollmentResponse> {
+  return request<CampaignContentEnrollmentResponse>(`/campaigns/${campaignId}/content-enrollments`, token, workspaceId, {
     method: 'POST',
     body: JSON.stringify(payload),
   });

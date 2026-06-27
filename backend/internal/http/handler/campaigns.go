@@ -90,6 +90,68 @@ type createCampaignCalendarItemRequest struct {
 	Metadata             map[string]any                   `json:"metadata"`
 }
 
+type createCampaignTopicRequest struct {
+	Title          string                    `json:"title"`
+	Brief          string                    `json:"brief"`
+	ContentType    string                    `json:"contentType"`
+	TargetAudience string                    `json:"targetAudience"`
+	FunnelStage    string                    `json:"funnelStage"`
+	Keywords       []string                  `json:"keywords"`
+	Status         model.CampaignTopicStatus `json:"status"`
+	ContentID      string                    `json:"contentId"`
+	Metadata       map[string]any            `json:"metadata"`
+}
+
+type campaignAttributionRequest struct {
+	Source                string   `json:"source"`
+	EntryPoint            string   `json:"entryPoint"`
+	RequestID             string   `json:"requestId"`
+	SkillPackageVersionID string   `json:"skillPackageVersionId"`
+	KnowledgeBaseIDs      []string `json:"knowledgeBaseIds"`
+	OperatorNotes         string   `json:"operatorNotes"`
+}
+
+type campaignAccountScopeRequest struct {
+	MediaAccountIDs []string `json:"mediaAccountIds"`
+	Channels        []string `json:"channels"`
+}
+
+type campaignPlanDraftRequest struct {
+	CampaignID      string                      `json:"campaignId"`
+	Theme           string                      `json:"theme"`
+	Constraints     []string                    `json:"constraints"`
+	TargetAudiences []string                    `json:"targetAudiences"`
+	Products        []string                    `json:"products"`
+	Channels        []string                    `json:"channels"`
+	ContentTypes    []string                    `json:"contentTypes"`
+	SuccessMetrics  []string                    `json:"successMetrics"`
+	AccountScope    campaignAccountScopeRequest `json:"accountScope"`
+	PlanningWindow  struct {
+		StartAt *time.Time `json:"startAt"`
+		EndAt   *time.Time `json:"endAt"`
+	} `json:"planningWindow"`
+	Metadata    map[string]any             `json:"metadata"`
+	Attribution campaignAttributionRequest `json:"attribution"`
+}
+
+type enrollCampaignContentRequest struct {
+	TopicID              string                     `json:"topicId"`
+	ContentID            string                     `json:"contentId"`
+	MediaAccountID       string                     `json:"mediaAccountId"`
+	AssignedUserID       string                     `json:"assignedUserId"`
+	Title                string                     `json:"title"`
+	Brief                string                     `json:"brief"`
+	ContentType          string                     `json:"contentType"`
+	Channel              string                     `json:"channel"`
+	PublishWindowStartAt *time.Time                 `json:"publishWindowStartAt"`
+	PublishWindowEndAt   *time.Time                 `json:"publishWindowEndAt"`
+	DependencyItemIDs    []string                   `json:"dependencyItemIds"`
+	ApprovalRequired     bool                       `json:"approvalRequired"`
+	ApprovalStatus       string                     `json:"approvalStatus"`
+	Metadata             map[string]any             `json:"metadata"`
+	Attribution          campaignAttributionRequest `json:"attribution"`
+}
+
 func (h *WorkspaceHandler) ListCampaigns(c *gin.Context) {
 	workspaceID, ok := h.authorizedWorkspaceID(c)
 	if !ok {
@@ -305,6 +367,314 @@ func (h *WorkspaceHandler) UpdateCampaign(c *gin.Context) {
 	}
 	h.mu.Unlock()
 	c.JSON(http.StatusOK, campaign)
+}
+
+func (h *WorkspaceHandler) ListCampaignTopics(c *gin.Context) {
+	workspaceID, ok := h.authorizedWorkspaceID(c)
+	if !ok {
+		return
+	}
+	campaignID := strings.TrimSpace(c.Param("campaignId"))
+
+	h.mu.RLock()
+	if _, found := h.campaignByID(workspaceID, campaignID); !found {
+		h.mu.RUnlock()
+		c.JSON(http.StatusNotFound, gin.H{"error": "campaign not found"})
+		return
+	}
+	items := filterCampaignTopics(h.campaignTopics, workspaceID, campaignID)
+	h.mu.RUnlock()
+	c.JSON(http.StatusOK, gin.H{"items": items})
+}
+
+func (h *WorkspaceHandler) CreateCampaignTopic(c *gin.Context) {
+	workspaceID, ok := h.authorizedWorkspaceID(c)
+	if !ok {
+		return
+	}
+	campaignID := strings.TrimSpace(c.Param("campaignId"))
+
+	var req createCampaignTopicRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
+		return
+	}
+	title := strings.TrimSpace(req.Title)
+	if title == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "title is required"})
+		return
+	}
+	status := req.Status
+	if status == "" {
+		status = model.CampaignTopicIdea
+	}
+	if !validCampaignTopicStatus(status) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid campaign topic status"})
+		return
+	}
+	contentID := strings.TrimSpace(req.ContentID)
+
+	h.mu.RLock()
+	if _, found := h.campaignByID(workspaceID, campaignID); !found {
+		h.mu.RUnlock()
+		c.JSON(http.StatusNotFound, gin.H{"error": "campaign not found"})
+		return
+	}
+	if contentID != "" && !hasContent(h.contents, workspaceID, contentID) {
+		h.mu.RUnlock()
+		c.JSON(http.StatusNotFound, gin.H{"error": "content not found"})
+		return
+	}
+	h.mu.RUnlock()
+
+	now := time.Now().UTC()
+	topic := model.CampaignTopic{
+		ID:             fmt.Sprintf("ct_%d", now.UnixNano()),
+		WorkspaceID:    workspaceID,
+		CampaignID:     campaignID,
+		Title:          title,
+		Brief:          strings.TrimSpace(req.Brief),
+		ContentType:    defaultString(strings.TrimSpace(req.ContentType), "article"),
+		TargetAudience: strings.TrimSpace(req.TargetAudience),
+		FunnelStage:    strings.TrimSpace(req.FunnelStage),
+		Keywords:       uniqueStrings(cleanKeywords(req.Keywords)),
+		Status:         status,
+		ContentID:      contentID,
+		Metadata:       defaultAnyMap(req.Metadata),
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+
+	if err := h.saveCampaignTopic(c.Request.Context(), topic); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "campaign topic was not persisted"})
+		return
+	}
+
+	h.mu.Lock()
+	h.campaignTopics = append(h.campaignTopics, topic)
+	h.mu.Unlock()
+	c.JSON(http.StatusCreated, topic)
+}
+
+func (h *WorkspaceHandler) CreateCampaignPlanDraft(c *gin.Context) {
+	workspaceID, ok := h.authorizedWorkspaceID(c)
+	if !ok {
+		return
+	}
+
+	var req campaignPlanDraftRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
+		return
+	}
+	theme := strings.TrimSpace(req.Theme)
+	if theme == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "theme is required"})
+		return
+	}
+	if !validCampaignCalendarWindow(req.PlanningWindow.StartAt, req.PlanningWindow.EndAt) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "planningWindow.endAt must be after planningWindow.startAt"})
+		return
+	}
+	campaignID := strings.TrimSpace(req.CampaignID)
+	accountScope := normalizeCampaignAccountScope(req.AccountScope)
+	requestChannels := uniqueStrings(cleanKeywords(req.Channels))
+
+	h.mu.RLock()
+	var campaign model.Campaign
+	if campaignID != "" {
+		var found bool
+		campaign, found = h.campaignByID(workspaceID, campaignID)
+		if !found {
+			h.mu.RUnlock()
+			c.JSON(http.StatusNotFound, gin.H{"error": "campaign not found"})
+			return
+		}
+		if len(accountScope.MediaAccountIDs) == 0 {
+			accountScope.MediaAccountIDs = append([]string{}, campaign.MediaAccountIDs...)
+		}
+	}
+	if !hasMediaAccounts(h.accounts, workspaceID, accountScope.MediaAccountIDs) {
+		h.mu.RUnlock()
+		c.JSON(http.StatusNotFound, gin.H{"error": "media account not found"})
+		return
+	}
+	h.mu.RUnlock()
+
+	const contractVersion = "campaign-plan-draft.v1"
+	now := time.Now().UTC()
+	constraints := uniqueStrings(cleanKeywords(req.Constraints))
+	targetAudiences := uniqueStrings(cleanKeywords(req.TargetAudiences))
+	products := uniqueStrings(cleanKeywords(req.Products))
+	channels := requestChannels
+	contentTypes := uniqueStrings(cleanKeywords(req.ContentTypes))
+	successMetrics := uniqueStrings(cleanKeywords(req.SuccessMetrics))
+	if len(channels) == 0 {
+		channels = accountScope.Channels
+	}
+	if len(contentTypes) == 0 {
+		contentTypes = []string{"article"}
+	}
+	if len(targetAudiences) == 0 && len(campaign.TargetAudiences) > 0 {
+		targetAudiences = campaign.TargetAudiences
+	}
+	if len(products) == 0 && len(campaign.Products) > 0 {
+		products = campaign.Products
+	}
+	if len(successMetrics) == 0 && len(campaign.SuccessMetrics) > 0 {
+		successMetrics = campaign.SuccessMetrics
+	}
+	if len(channels) == 0 && len(campaign.Channels) > 0 {
+		channels = campaign.Channels
+	}
+	if len(accountScope.Channels) == 0 {
+		accountScope.Channels = append([]string{}, channels...)
+	}
+
+	warnings := []string{
+		"preview_only: no topics, calendar items, publish schedules, publish jobs, or AI generation requests were created",
+	}
+	if len(accountScope.MediaAccountIDs) == 0 {
+		warnings = append(warnings, "account_scope_empty: draft rows are not bound to a specific media account")
+	}
+
+	attribution := normalizeCampaignAttribution(req.Attribution, "campaign_plan_draft", "plan_draft", contractVersion)
+	metadata := campaignMetadataWithAttribution(req.Metadata, attribution)
+	planningWindow := model.CampaignPublishWindowIntent{
+		StartAt: utcTimePtr(req.PlanningWindow.StartAt),
+		EndAt:   utcTimePtr(req.PlanningWindow.EndAt),
+	}
+	draftTopics, draftCalendarItems := buildPreviewCampaignPlanRows(theme, targetAudiences, products, channels, contentTypes, accountScope, planningWindow, attribution, metadata)
+
+	response := model.CampaignPlanDraftResponse{
+		WorkspaceID:        workspaceID,
+		CampaignID:         campaignID,
+		Theme:              theme,
+		Constraints:        constraints,
+		TargetAudiences:    targetAudiences,
+		Products:           products,
+		Channels:           channels,
+		ContentTypes:       contentTypes,
+		SuccessMetrics:     successMetrics,
+		AccountScope:       accountScope,
+		PlanningWindow:     planningWindow,
+		DraftTopics:        draftTopics,
+		DraftCalendarItems: draftCalendarItems,
+		Warnings:           warnings,
+		Provenance: model.CampaignPlanDraftProvenance{
+			Mode:            "preview",
+			Provider:        "none",
+			GeneratedBy:     "campaign-boundary-contract",
+			PreviewOnly:     true,
+			SideEffects:     []string{},
+			CreatedAt:       now,
+			ContractVersion: contractVersion,
+		},
+		Attribution: attribution,
+		Metadata:    metadata,
+	}
+	c.JSON(http.StatusOK, response)
+}
+
+func (h *WorkspaceHandler) EnrollCampaignContent(c *gin.Context) {
+	workspaceID, ok := h.authorizedWorkspaceID(c)
+	if !ok {
+		return
+	}
+	campaignID := strings.TrimSpace(c.Param("campaignId"))
+
+	var req enrollCampaignContentRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
+		return
+	}
+	contentID := strings.TrimSpace(req.ContentID)
+	if contentID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "contentId is required"})
+		return
+	}
+	if !validCampaignCalendarWindow(req.PublishWindowStartAt, req.PublishWindowEndAt) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "publishWindowEndAt must be after publishWindowStartAt"})
+		return
+	}
+	topicID := strings.TrimSpace(req.TopicID)
+	accountID := strings.TrimSpace(req.MediaAccountID)
+	assignedUserID := strings.TrimSpace(req.AssignedUserID)
+	dependencyItemIDs := uniqueStrings(cleanKeywords(req.DependencyItemIDs))
+
+	h.mu.RLock()
+	if _, found := h.campaignByID(workspaceID, campaignID); !found {
+		h.mu.RUnlock()
+		c.JSON(http.StatusNotFound, gin.H{"error": "campaign not found"})
+		return
+	}
+	content, found := h.contentByID(workspaceID, contentID)
+	if !found {
+		h.mu.RUnlock()
+		c.JSON(http.StatusNotFound, gin.H{"error": "content not found"})
+		return
+	}
+	if topicID != "" && !h.campaignTopicExists(workspaceID, campaignID, topicID) {
+		h.mu.RUnlock()
+		c.JSON(http.StatusNotFound, gin.H{"error": "campaign topic not found"})
+		return
+	}
+	if accountID != "" && !hasMediaAccount(h.accounts, workspaceID, accountID) {
+		h.mu.RUnlock()
+		c.JSON(http.StatusNotFound, gin.H{"error": "media account not found"})
+		return
+	}
+	if assignedUserID != "" && !workspaceMemberExists(h.members, workspaceID, assignedUserID) {
+		h.mu.RUnlock()
+		c.JSON(http.StatusNotFound, gin.H{"error": "assigned user not found"})
+		return
+	}
+	if !campaignCalendarDependenciesExist(h.campaignCalendarItems, workspaceID, campaignID, dependencyItemIDs) {
+		h.mu.RUnlock()
+		c.JSON(http.StatusNotFound, gin.H{"error": "dependency calendar item not found"})
+		return
+	}
+	h.mu.RUnlock()
+
+	now := time.Now().UTC()
+	attribution := normalizeCampaignAttribution(req.Attribution, "existing_content_enrollment", "content_enrollment", "campaign-content-enrollment.v1")
+	metadata := campaignMetadataWithAttribution(req.Metadata, attribution)
+	item := model.CampaignCalendarItem{
+		ID:                   fmt.Sprintf("cci_%d", now.UnixNano()),
+		WorkspaceID:          workspaceID,
+		CampaignID:           campaignID,
+		TopicID:              topicID,
+		ContentID:            contentID,
+		MediaAccountID:       accountID,
+		AssignedUserID:       assignedUserID,
+		Title:                defaultString(strings.TrimSpace(req.Title), content.Title),
+		Brief:                defaultString(strings.TrimSpace(req.Brief), content.Summary),
+		ContentType:          defaultString(strings.TrimSpace(req.ContentType), "article"),
+		Channel:              strings.TrimSpace(req.Channel),
+		PublishWindowStartAt: utcTimePtr(req.PublishWindowStartAt),
+		PublishWindowEndAt:   utcTimePtr(req.PublishWindowEndAt),
+		Status:               model.CampaignCalendarPlanned,
+		DependencyItemIDs:    dependencyItemIDs,
+		ApprovalRequired:     req.ApprovalRequired,
+		ApprovalStatus:       defaultApprovalStatus(req.ApprovalRequired, req.ApprovalStatus),
+		Metadata:             metadata,
+		CreatedAt:            now,
+		UpdatedAt:            now,
+	}
+
+	// 录入既有内容只建立 Campaign 日历归因边界，发布计划/任务仍由后续编排显式创建。
+	if err := h.saveCampaignCalendarItem(c.Request.Context(), item); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "campaign content enrollment was not persisted"})
+		return
+	}
+
+	h.mu.Lock()
+	h.campaignCalendarItems = append(h.campaignCalendarItems, item)
+	h.mu.Unlock()
+	c.JSON(http.StatusCreated, model.CampaignContentEnrollmentResponse{
+		CalendarItem: item,
+		Attribution:  attribution,
+	})
 }
 
 func (h *WorkspaceHandler) ListCampaignCalendarItems(c *gin.Context) {
@@ -562,6 +932,15 @@ func validCampaignCalendarItemStatus(status model.CampaignCalendarItemStatus) bo
 	}
 }
 
+func validCampaignTopicStatus(status model.CampaignTopicStatus) bool {
+	switch status {
+	case model.CampaignTopicIdea, model.CampaignTopicPlanned, model.CampaignTopicDrafted, model.CampaignTopicApproved, model.CampaignTopicScheduled, model.CampaignTopicPublished, model.CampaignTopicCanceled:
+		return true
+	default:
+		return false
+	}
+}
+
 func validCampaignTimeline(startAt, endAt *time.Time) bool {
 	if startAt == nil || endAt == nil {
 		return true
@@ -600,6 +979,91 @@ func hasMediaAccounts(accounts []model.MediaAccount, workspaceID string, account
 	return true
 }
 
+func normalizeCampaignAccountScope(req campaignAccountScopeRequest) model.CampaignAccountScope {
+	return model.CampaignAccountScope{
+		MediaAccountIDs: uniqueStrings(cleanKeywords(req.MediaAccountIDs)),
+		Channels:        uniqueStrings(cleanKeywords(req.Channels)),
+	}
+}
+
+func normalizeCampaignAttribution(req campaignAttributionRequest, sourceFallback, entryPointFallback, requestIDFallback string) model.CampaignAttributionMetadata {
+	return model.CampaignAttributionMetadata{
+		Source:                defaultString(strings.TrimSpace(req.Source), sourceFallback),
+		EntryPoint:            defaultString(strings.TrimSpace(req.EntryPoint), entryPointFallback),
+		RequestID:             defaultString(strings.TrimSpace(req.RequestID), requestIDFallback),
+		SkillPackageVersionID: strings.TrimSpace(req.SkillPackageVersionID),
+		KnowledgeBaseIDs:      uniqueStrings(cleanKeywords(req.KnowledgeBaseIDs)),
+		OperatorNotes:         strings.TrimSpace(req.OperatorNotes),
+	}
+}
+
+func campaignMetadataWithAttribution(metadata map[string]any, attribution model.CampaignAttributionMetadata) map[string]any {
+	result := mergeAnyMaps(nonNilMap(metadata), map[string]any{})
+	result["attribution"] = map[string]any{
+		"source":                attribution.Source,
+		"entryPoint":            attribution.EntryPoint,
+		"requestId":             attribution.RequestID,
+		"skillPackageVersionId": attribution.SkillPackageVersionID,
+		"knowledgeBaseIds":      attribution.KnowledgeBaseIDs,
+		"operatorNotes":         attribution.OperatorNotes,
+	}
+	return result
+}
+
+func buildPreviewCampaignPlanRows(
+	theme string,
+	targetAudiences []string,
+	products []string,
+	channels []string,
+	contentTypes []string,
+	accountScope model.CampaignAccountScope,
+	planningWindow model.CampaignPublishWindowIntent,
+	attribution model.CampaignAttributionMetadata,
+	metadata map[string]any,
+) ([]model.CampaignPlanDraftTopic, []model.CampaignPlanDraftCalendarItem) {
+	topicTitleParts := []string{theme}
+	if product := firstString(products); product != "" {
+		topicTitleParts = append(topicTitleParts, product)
+	}
+	if audience := firstString(targetAudiences); audience != "" {
+		topicTitleParts = append(topicTitleParts, audience)
+	}
+	title := strings.Join(topicTitleParts, " - ")
+	contentType := defaultString(firstString(contentTypes), "article")
+	channel := firstString(channels)
+	accountID := firstString(accountScope.MediaAccountIDs)
+	rowMetadata := campaignMetadataWithAttribution(metadata, attribution)
+
+	draftTopic := model.CampaignPlanDraftTopic{
+		ClientID:       "preview_topic_1",
+		Title:          title,
+		Brief:          "Preview-only campaign topic contract row derived from request fields.",
+		ContentType:    contentType,
+		TargetAudience: firstString(targetAudiences),
+		FunnelStage:    "awareness",
+		Keywords:       uniqueStrings(cleanKeywords(append([]string{theme}, products...))),
+		Status:         model.CampaignTopicIdea,
+		AccountScope:   accountScope,
+		Metadata:       rowMetadata,
+	}
+	draftItem := model.CampaignPlanDraftCalendarItem{
+		ClientID:             "preview_calendar_item_1",
+		TopicClientID:        draftTopic.ClientID,
+		Title:                title,
+		Brief:                "Preview-only calendar contract row; confirmation is intentionally out of scope.",
+		ContentType:          contentType,
+		Channel:              channel,
+		MediaAccountID:       accountID,
+		PublishWindowStartAt: planningWindow.StartAt,
+		PublishWindowEndAt:   planningWindow.EndAt,
+		Status:               model.CampaignCalendarPlanned,
+		ApprovalRequired:     true,
+		ApprovalStatus:       "pending",
+		Metadata:             rowMetadata,
+	}
+	return []model.CampaignPlanDraftTopic{draftTopic}, []model.CampaignPlanDraftCalendarItem{draftItem}
+}
+
 func campaignCalendarDependenciesExist(items []model.CampaignCalendarItem, workspaceID, campaignID string, dependencyItemIDs []string) bool {
 	for _, dependencyItemID := range dependencyItemIDs {
 		found := false
@@ -625,6 +1089,16 @@ func defaultApprovalStatus(required bool, value string) string {
 		return "pending"
 	}
 	return "not_required"
+}
+
+func filterCampaignTopics(items []model.CampaignTopic, workspaceID string, campaignID string) []model.CampaignTopic {
+	filtered := make([]model.CampaignTopic, 0, len(items))
+	for _, item := range items {
+		if item.WorkspaceID == workspaceID && item.CampaignID == campaignID {
+			filtered = append(filtered, item)
+		}
+	}
+	return filtered
 }
 
 func filterCampaignCalendarItems(items []model.CampaignCalendarItem, workspaceID string, campaignID string) []model.CampaignCalendarItem {

@@ -416,6 +416,319 @@ func TestCampaignCalendarListReturnsEmptyArray(t *testing.T) {
 	}
 }
 
+func TestCampaignTopicCreateAndListValidateReferences(t *testing.T) {
+	router := testWorkspaceRouter()
+	campaign := createCampaignForTest(t, router, "选题 API 战役")
+
+	topicBody := bytes.NewBufferString(`{
+		"title": "既有内容复用选题",
+		"brief": "围绕已沉淀内容做再分发",
+		"contentType": "article",
+		"targetAudience": "独立顾问",
+		"funnelStage": "awareness",
+		"keywords": ["内容飞轮", "内容飞轮", "独立顾问"],
+		"status": "planned",
+		"contentId": "cnt_2001",
+		"metadata": {"intent": "reuse_existing_content"}
+	}`)
+	topicReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/campaigns/%s/topics", campaign.ID), topicBody)
+	setWorkspaceJSONHeaders(topicReq)
+	topicRec := httptest.NewRecorder()
+	router.ServeHTTP(topicRec, topicReq)
+	if topicRec.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want %d, body = %s", topicRec.Code, http.StatusCreated, topicRec.Body.String())
+	}
+	var topic model.CampaignTopic
+	if err := json.Unmarshal(topicRec.Body.Bytes(), &topic); err != nil {
+		t.Fatalf("unmarshal topic: %v", err)
+	}
+	if topic.CampaignID != campaign.ID || topic.WorkspaceID != "wks_personal" || topic.ContentID != "cnt_2001" || topic.Status != model.CampaignTopicPlanned {
+		t.Fatalf("unexpected topic: %#v", topic)
+	}
+	if len(topic.Keywords) != 2 {
+		t.Fatalf("keywords = %#v, want unique trimmed keywords", topic.Keywords)
+	}
+
+	listReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/campaigns/%s/topics", campaign.ID), nil)
+	setWorkspaceHeaders(listReq)
+	listRec := httptest.NewRecorder()
+	router.ServeHTTP(listRec, listReq)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d, body = %s", listRec.Code, http.StatusOK, listRec.Body.String())
+	}
+	var listResponse struct {
+		Items []model.CampaignTopic `json:"items"`
+	}
+	if err := json.Unmarshal(listRec.Body.Bytes(), &listResponse); err != nil {
+		t.Fatalf("unmarshal topic list: %v", err)
+	}
+	if len(listResponse.Items) != 1 || listResponse.Items[0].ID != topic.ID {
+		t.Fatalf("unexpected topic list: %#v", listResponse.Items)
+	}
+
+	missingContentBody := bytes.NewBufferString(`{"title": "缺失内容", "contentId": "cnt_missing"}`)
+	missingContentReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/campaigns/%s/topics", campaign.ID), missingContentBody)
+	setWorkspaceJSONHeaders(missingContentReq)
+	missingContentRec := httptest.NewRecorder()
+	router.ServeHTTP(missingContentRec, missingContentReq)
+	if missingContentRec.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want %d, body = %s", missingContentRec.Code, http.StatusNotFound, missingContentRec.Body.String())
+	}
+
+	crossWorkspaceReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/campaigns/%s/topics", campaign.ID), bytes.NewBufferString(`{"title": "跨工作区"}`))
+	crossWorkspaceReq.Header.Set("Authorization", "Bearer growth-token")
+	crossWorkspaceReq.Header.Set("X-Workspace-ID", "wks_acme")
+	crossWorkspaceReq.Header.Set("Content-Type", "application/json")
+	crossWorkspaceRec := httptest.NewRecorder()
+	router.ServeHTTP(crossWorkspaceRec, crossWorkspaceReq)
+	if crossWorkspaceRec.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want %d, body = %s", crossWorkspaceRec.Code, http.StatusNotFound, crossWorkspaceRec.Body.String())
+	}
+}
+
+func TestCampaignPlanDraftPreviewHasNoDurableSideEffects(t *testing.T) {
+	router, handler := testWorkspaceRouterWithHandler()
+	campaign := createCampaignForTest(t, router, "预览草案战役")
+
+	beforeTopics := len(handler.campaignTopics)
+	beforeCalendarItems := len(handler.campaignCalendarItems)
+	beforeSchedules := len(handler.schedules)
+	beforeJobs := len(handler.jobs)
+
+	body := bytes.NewBufferString(fmt.Sprintf(`{
+		"campaignId": %q,
+		"theme": "夏季服务升级",
+		"constraints": ["不能承诺收益", " 不能承诺收益 "],
+		"targetAudiences": ["独立顾问"],
+		"products": ["咨询服务"],
+		"channels": ["xiaohongshu"],
+		"contentTypes": ["article"],
+		"successMetrics": ["lead_count"],
+		"accountScope": {
+			"mediaAccountIds": ["acc_xhs_personal"],
+			"channels": ["xiaohongshu"]
+		},
+		"planningWindow": {
+			"startAt": "2026-07-01T00:00:00Z",
+			"endAt": "2026-07-15T00:00:00Z"
+		},
+		"metadata": {"requestKind": "contract_test"},
+		"attribution": {
+			"source": "operator",
+			"entryPoint": "test_preview",
+			"requestId": "draft_req_1",
+			"skillPackageVersionId": "spv_growth_v1",
+			"knowledgeBaseIds": ["kb_personal"],
+			"operatorNotes": "只验证边界"
+		}
+	}`, campaign.ID))
+	req := httptest.NewRequest(http.MethodPost, "/api/campaigns/plan-drafts", body)
+	setWorkspaceJSONHeaders(req)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d, body = %s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	var response model.CampaignPlanDraftResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatalf("unmarshal plan draft: %v", err)
+	}
+	if response.CampaignID != campaign.ID || response.WorkspaceID != "wks_personal" || response.Theme != "夏季服务升级" {
+		t.Fatalf("unexpected response identity: %#v", response)
+	}
+	if !response.Provenance.PreviewOnly || response.Provenance.Provider != "none" || len(response.Provenance.SideEffects) != 0 {
+		t.Fatalf("unexpected provenance: %#v", response.Provenance)
+	}
+	if response.DraftTopics == nil || len(response.DraftTopics) != 1 || response.DraftCalendarItems == nil || len(response.DraftCalendarItems) != 1 {
+		t.Fatalf("unexpected draft rows: topics=%#v calendar=%#v", response.DraftTopics, response.DraftCalendarItems)
+	}
+	if response.AccountScope.MediaAccountIDs[0] != "acc_xhs_personal" || response.DraftCalendarItems[0].MediaAccountID != "acc_xhs_personal" {
+		t.Fatalf("account scope was not preserved: %#v", response)
+	}
+	if response.Attribution.RequestID != "draft_req_1" {
+		t.Fatalf("unexpected attribution: %#v", response.Attribution)
+	}
+	if response.Metadata["attribution"] == nil {
+		t.Fatalf("metadata attribution missing: %#v", response.Metadata)
+	}
+	if len(response.Warnings) == 0 || response.Warnings[0] == "" {
+		t.Fatalf("expected preview warning, got %#v", response.Warnings)
+	}
+	if len(handler.campaignTopics) != beforeTopics || len(handler.campaignCalendarItems) != beforeCalendarItems || len(handler.schedules) != beforeSchedules || len(handler.jobs) != beforeJobs {
+		t.Fatalf("plan draft mutated durable state: topics %d->%d calendar %d->%d schedules %d->%d jobs %d->%d",
+			beforeTopics, len(handler.campaignTopics),
+			beforeCalendarItems, len(handler.campaignCalendarItems),
+			beforeSchedules, len(handler.schedules),
+			beforeJobs, len(handler.jobs),
+		)
+	}
+
+	badAccountReq := httptest.NewRequest(http.MethodPost, "/api/campaigns/plan-drafts", bytes.NewBufferString(`{
+		"theme": "缺失账号",
+		"accountScope": {"mediaAccountIds": ["acc_missing"]}
+	}`))
+	setWorkspaceJSONHeaders(badAccountReq)
+	badAccountRec := httptest.NewRecorder()
+	router.ServeHTTP(badAccountRec, badAccountReq)
+	if badAccountRec.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want %d, body = %s", badAccountRec.Code, http.StatusNotFound, badAccountRec.Body.String())
+	}
+}
+
+func TestCampaignPlanDraftInheritsCampaignAccountScopeWithoutSideEffects(t *testing.T) {
+	router, handler := testWorkspaceRouterWithHandler()
+	campaignBody := bytes.NewBufferString(`{
+		"name": "继承账号范围战役",
+		"channels": ["xiaohongshu"],
+		"mediaAccountIds": ["acc_xhs_personal"]
+	}`)
+	campaignReq := httptest.NewRequest(http.MethodPost, "/api/campaigns", campaignBody)
+	setWorkspaceJSONHeaders(campaignReq)
+	campaignRec := httptest.NewRecorder()
+	router.ServeHTTP(campaignRec, campaignReq)
+	if campaignRec.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want %d, body = %s", campaignRec.Code, http.StatusCreated, campaignRec.Body.String())
+	}
+	var campaign model.Campaign
+	if err := json.Unmarshal(campaignRec.Body.Bytes(), &campaign); err != nil {
+		t.Fatalf("unmarshal campaign: %v", err)
+	}
+
+	beforeTopics := len(handler.campaignTopics)
+	beforeCalendarItems := len(handler.campaignCalendarItems)
+	beforeSchedules := len(handler.schedules)
+	beforeJobs := len(handler.jobs)
+
+	body := bytes.NewBufferString(fmt.Sprintf(`{
+		"campaignId": %q,
+		"theme": "只给战役和主题"
+	}`, campaign.ID))
+	req := httptest.NewRequest(http.MethodPost, "/api/campaigns/plan-drafts", body)
+	setWorkspaceJSONHeaders(req)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d, body = %s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	var response model.CampaignPlanDraftResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatalf("unmarshal plan draft: %v", err)
+	}
+	if len(response.AccountScope.MediaAccountIDs) != 1 || response.AccountScope.MediaAccountIDs[0] != "acc_xhs_personal" {
+		t.Fatalf("campaign media account scope not inherited: %#v", response.AccountScope)
+	}
+	if len(response.Channels) != 1 || response.Channels[0] != "xiaohongshu" {
+		t.Fatalf("campaign channels not inherited: %#v", response.Channels)
+	}
+	if len(response.AccountScope.Channels) != 1 || response.AccountScope.Channels[0] != response.Channels[0] {
+		t.Fatalf("account scope channels disagree with response channels: scope=%#v channels=%#v", response.AccountScope.Channels, response.Channels)
+	}
+	if response.DraftCalendarItems == nil || len(response.DraftCalendarItems) != 1 {
+		t.Fatalf("unexpected draft calendar rows: %#v", response.DraftCalendarItems)
+	}
+	if response.DraftCalendarItems[0].MediaAccountID != "acc_xhs_personal" || response.DraftCalendarItems[0].Channel != "xiaohongshu" {
+		t.Fatalf("draft row did not inherit campaign scope: %#v", response.DraftCalendarItems[0])
+	}
+	if response.DraftTopics == nil || len(response.DraftTopics) != 1 || response.DraftTopics[0].AccountScope.MediaAccountIDs[0] != "acc_xhs_personal" {
+		t.Fatalf("draft topic did not inherit campaign account scope: %#v", response.DraftTopics)
+	}
+	if len(handler.campaignTopics) != beforeTopics || len(handler.campaignCalendarItems) != beforeCalendarItems || len(handler.schedules) != beforeSchedules || len(handler.jobs) != beforeJobs {
+		t.Fatalf("plan draft mutated durable state: topics %d->%d calendar %d->%d schedules %d->%d jobs %d->%d",
+			beforeTopics, len(handler.campaignTopics),
+			beforeCalendarItems, len(handler.campaignCalendarItems),
+			beforeSchedules, len(handler.schedules),
+			beforeJobs, len(handler.jobs),
+		)
+	}
+}
+
+func TestCampaignContentEnrollmentCreatesCalendarItemWithoutPublishSideEffects(t *testing.T) {
+	router, handler := testWorkspaceRouterWithHandler()
+	campaign := createCampaignForTest(t, router, "既有内容录入战役")
+	topic := createCampaignTopicForTest(t, router, campaign.ID, "录入选题")
+
+	beforeSchedules := len(handler.schedules)
+	beforeJobs := len(handler.jobs)
+
+	body := bytes.NewBufferString(fmt.Sprintf(`{
+		"topicId": %q,
+		"contentId": "cnt_2001",
+		"mediaAccountId": "acc_xhs_personal",
+		"assignedUserId": "usr_demo",
+		"title": "录入既有内容",
+		"brief": "复用已有草稿",
+		"contentType": "article",
+		"channel": "xiaohongshu",
+		"publishWindowStartAt": "2026-08-01T09:00:00Z",
+		"publishWindowEndAt": "2026-08-01T12:00:00Z",
+		"approvalRequired": true,
+		"approvalStatus": "pending",
+		"metadata": {"topicIntent": "reuse"},
+		"attribution": {
+			"source": "operator",
+			"entryPoint": "test_enrollment",
+			"requestId": "enroll_req_1",
+			"knowledgeBaseIds": ["kb_personal"],
+			"operatorNotes": "录入既有草稿"
+		}
+	}`, topic.ID))
+	req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/campaigns/%s/content-enrollments", campaign.ID), body)
+	setWorkspaceJSONHeaders(req)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want %d, body = %s", rec.Code, http.StatusCreated, rec.Body.String())
+	}
+	var response model.CampaignContentEnrollmentResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatalf("unmarshal enrollment: %v", err)
+	}
+	item := response.CalendarItem
+	if item.CampaignID != campaign.ID || item.TopicID != topic.ID || item.ContentID != "cnt_2001" || item.MediaAccountID != "acc_xhs_personal" {
+		t.Fatalf("unexpected enrollment item: %#v", item)
+	}
+	if item.PublishScheduleID != "" || item.PublishJobID != "" {
+		t.Fatalf("enrollment should not link publish records by default: %#v", item)
+	}
+	if item.Status != model.CampaignCalendarPlanned || !item.ApprovalRequired || item.ApprovalStatus != "pending" {
+		t.Fatalf("unexpected planning/approval state: %#v", item)
+	}
+	if item.PublishWindowStartAt == nil || item.PublishWindowEndAt == nil {
+		t.Fatalf("publish window not preserved: %#v", item)
+	}
+	if response.Attribution.RequestID != "enroll_req_1" || item.Metadata["attribution"] == nil {
+		t.Fatalf("attribution not preserved: response=%#v metadata=%#v", response.Attribution, item.Metadata)
+	}
+	if len(handler.schedules) != beforeSchedules || len(handler.jobs) != beforeJobs {
+		t.Fatalf("enrollment created publish side effects: schedules %d->%d jobs %d->%d", beforeSchedules, len(handler.schedules), beforeJobs, len(handler.jobs))
+	}
+
+	missingContentReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/campaigns/%s/content-enrollments", campaign.ID), bytes.NewBufferString(`{
+		"contentId": "cnt_missing",
+		"mediaAccountId": "acc_xhs_personal"
+	}`))
+	setWorkspaceJSONHeaders(missingContentReq)
+	missingContentRec := httptest.NewRecorder()
+	router.ServeHTTP(missingContentRec, missingContentReq)
+	if missingContentRec.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want %d, body = %s", missingContentRec.Code, http.StatusNotFound, missingContentRec.Body.String())
+	}
+
+	missingAccountReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/campaigns/%s/content-enrollments", campaign.ID), bytes.NewBufferString(`{
+		"contentId": "cnt_2001",
+		"mediaAccountId": "acc_missing"
+	}`))
+	setWorkspaceJSONHeaders(missingAccountReq)
+	missingAccountRec := httptest.NewRecorder()
+	router.ServeHTTP(missingAccountRec, missingAccountReq)
+	if missingAccountRec.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want %d, body = %s", missingAccountRec.Code, http.StatusNotFound, missingAccountRec.Body.String())
+	}
+	if len(handler.schedules) != beforeSchedules || len(handler.jobs) != beforeJobs {
+		t.Fatalf("failed enrollments created publish side effects: schedules %d->%d jobs %d->%d", beforeSchedules, len(handler.schedules), beforeJobs, len(handler.jobs))
+	}
+}
+
 func TestUpdateCampaignCanClearTimeline(t *testing.T) {
 	router := testWorkspaceRouter()
 	body := bytes.NewBufferString(`{
@@ -3242,6 +3555,50 @@ func testRouterForHandler(handler *WorkspaceHandler) *gin.Engine {
 	apiGroup := router.Group("/api")
 	handler.Register(apiGroup, middleware.AuthWithTokenResolver(handler.ResolveUserSession))
 	return router
+}
+
+func setWorkspaceHeaders(req *http.Request) {
+	req.Header.Set("Authorization", "Bearer demo-token")
+	req.Header.Set("X-Workspace-ID", "wks_personal")
+}
+
+func setWorkspaceJSONHeaders(req *http.Request) {
+	setWorkspaceHeaders(req)
+	req.Header.Set("Content-Type", "application/json")
+}
+
+func createCampaignForTest(t *testing.T, router *gin.Engine, name string) model.Campaign {
+	t.Helper()
+	body := bytes.NewBufferString(fmt.Sprintf(`{"name": %q}`, name))
+	req := httptest.NewRequest(http.MethodPost, "/api/campaigns", body)
+	setWorkspaceJSONHeaders(req)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create campaign status = %d, want %d, body = %s", rec.Code, http.StatusCreated, rec.Body.String())
+	}
+	var campaign model.Campaign
+	if err := json.Unmarshal(rec.Body.Bytes(), &campaign); err != nil {
+		t.Fatalf("unmarshal campaign: %v", err)
+	}
+	return campaign
+}
+
+func createCampaignTopicForTest(t *testing.T, router *gin.Engine, campaignID string, title string) model.CampaignTopic {
+	t.Helper()
+	body := bytes.NewBufferString(fmt.Sprintf(`{"title": %q}`, title))
+	req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/campaigns/%s/topics", campaignID), body)
+	setWorkspaceJSONHeaders(req)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create campaign topic status = %d, want %d, body = %s", rec.Code, http.StatusCreated, rec.Body.String())
+	}
+	var topic model.CampaignTopic
+	if err := json.Unmarshal(rec.Body.Bytes(), &topic); err != nil {
+		t.Fatalf("unmarshal campaign topic: %v", err)
+	}
+	return topic
 }
 
 type fakeBrowserLoginService struct{}

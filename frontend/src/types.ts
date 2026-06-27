@@ -652,6 +652,32 @@ export type Campaign = {
   updatedAt: string;
 };
 
+export type CampaignTopicStatus =
+  | 'idea'
+  | 'planned'
+  | 'drafted'
+  | 'approved'
+  | 'scheduled'
+  | 'published'
+  | 'canceled';
+
+export type CampaignTopic = {
+  id: string;
+  workspaceId: string;
+  campaignId: string;
+  title: string;
+  brief: string;
+  contentType: string;
+  targetAudience: string;
+  funnelStage: string;
+  keywords: string[];
+  status: CampaignTopicStatus;
+  contentId: string;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+  updatedAt: string;
+};
+
 export type CampaignCalendarItemStatus =
   | 'planned'
   | 'drafting'
@@ -721,6 +747,89 @@ export type CampaignRollup = {
   revenueCents: number;
   metadata: Record<string, unknown>;
   createdAt: string;
+};
+
+export type CampaignAttributionMetadata = {
+  source: string;
+  entryPoint: string;
+  requestId: string;
+  skillPackageVersionId: string;
+  knowledgeBaseIds: string[];
+  operatorNotes: string;
+};
+
+export type CampaignAccountScope = {
+  mediaAccountIds: string[];
+  channels: string[];
+};
+
+export type CampaignPublishWindowIntent = {
+  startAt?: string | null;
+  endAt?: string | null;
+};
+
+export type CampaignPlanDraftTopic = {
+  clientId: string;
+  title: string;
+  brief: string;
+  contentType: string;
+  targetAudience: string;
+  funnelStage: string;
+  keywords: string[];
+  status: CampaignTopicStatus;
+  accountScope: CampaignAccountScope;
+  metadata: Record<string, unknown>;
+};
+
+export type CampaignPlanDraftCalendarItem = {
+  clientId: string;
+  topicClientId: string;
+  title: string;
+  brief: string;
+  contentType: string;
+  channel: string;
+  mediaAccountId: string;
+  publishWindowStartAt?: string | null;
+  publishWindowEndAt?: string | null;
+  status: CampaignCalendarItemStatus;
+  approvalRequired: boolean;
+  approvalStatus: string;
+  metadata: Record<string, unknown>;
+};
+
+export type CampaignPlanDraftProvenance = {
+  mode: string;
+  provider: string;
+  generatedBy: string;
+  previewOnly: boolean;
+  sideEffects: string[];
+  createdAt: string;
+  contractVersion: string;
+};
+
+export type CampaignPlanDraftResponse = {
+  workspaceId: string;
+  campaignId: string;
+  theme: string;
+  constraints: string[];
+  targetAudiences: string[];
+  products: string[];
+  channels: string[];
+  contentTypes: string[];
+  successMetrics: string[];
+  accountScope: CampaignAccountScope;
+  planningWindow: CampaignPublishWindowIntent;
+  draftTopics: CampaignPlanDraftTopic[];
+  draftCalendarItems: CampaignPlanDraftCalendarItem[];
+  warnings: string[];
+  provenance: CampaignPlanDraftProvenance;
+  attribution: CampaignAttributionMetadata;
+  metadata: Record<string, unknown>;
+};
+
+export type CampaignContentEnrollmentResponse = {
+  calendarItem: CampaignCalendarItem;
+  attribution: CampaignAttributionMetadata;
 };
 
 export type CampaignRecommendation = {
@@ -1259,6 +1368,18 @@ export type CreateCampaignPayload = {
 
 export type UpdateCampaignPayload = Partial<CreateCampaignPayload>;
 
+export type CreateCampaignTopicPayload = {
+  title: string;
+  brief?: string;
+  contentType?: string;
+  targetAudience?: string;
+  funnelStage?: string;
+  keywords?: string[];
+  status?: CampaignTopicStatus;
+  contentId?: string;
+  metadata?: Record<string, unknown>;
+};
+
 export type CreateCampaignCalendarItemPayload = {
   topicId?: string;
   contentId?: string;
@@ -1277,6 +1398,48 @@ export type CreateCampaignCalendarItemPayload = {
   approvalRequired?: boolean;
   approvalStatus?: string;
   metadata?: Record<string, unknown>;
+};
+
+export type CampaignAttributionPayload = {
+  source?: string;
+  entryPoint?: string;
+  requestId?: string;
+  skillPackageVersionId?: string;
+  knowledgeBaseIds?: string[];
+  operatorNotes?: string;
+};
+
+export type CreateCampaignPlanDraftPayload = {
+  campaignId?: string;
+  theme: string;
+  constraints?: string[];
+  targetAudiences?: string[];
+  products?: string[];
+  channels?: string[];
+  contentTypes?: string[];
+  successMetrics?: string[];
+  accountScope?: Partial<CampaignAccountScope>;
+  planningWindow?: CampaignPublishWindowIntent;
+  metadata?: Record<string, unknown>;
+  attribution?: CampaignAttributionPayload;
+};
+
+export type EnrollCampaignContentPayload = {
+  topicId?: string;
+  contentId: string;
+  mediaAccountId?: string;
+  assignedUserId?: string;
+  title?: string;
+  brief?: string;
+  contentType?: string;
+  channel?: string;
+  publishWindowStartAt?: string;
+  publishWindowEndAt?: string;
+  dependencyItemIds?: string[];
+  approvalRequired?: boolean;
+  approvalStatus?: string;
+  metadata?: Record<string, unknown>;
+  attribution?: CampaignAttributionPayload;
 };
 
 export type PreparePublishPayload = {

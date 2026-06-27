@@ -797,9 +797,13 @@ func (h *WorkspaceHandler) Register(router gin.IRouter, auth gin.HandlerFunc) {
 	protected.POST("/publish-jobs/:jobId/confirm", h.ConfirmPublishJob)
 	protected.GET("/campaigns", h.ListCampaigns)
 	protected.POST("/campaigns", h.CreateCampaign)
+	protected.POST("/campaigns/plan-drafts", h.CreateCampaignPlanDraft)
 	protected.PUT("/campaigns/:campaignId", h.UpdateCampaign)
+	protected.GET("/campaigns/:campaignId/topics", h.ListCampaignTopics)
+	protected.POST("/campaigns/:campaignId/topics", h.CreateCampaignTopic)
 	protected.GET("/campaigns/:campaignId/calendar-items", h.ListCampaignCalendarItems)
 	protected.POST("/campaigns/:campaignId/calendar-items", h.CreateCampaignCalendarItem)
+	protected.POST("/campaigns/:campaignId/content-enrollments", h.EnrollCampaignContent)
 	protected.GET("/campaigns/:campaignId/report-summary", h.CampaignReportSummary)
 	protected.GET("/creators", h.ListCreators)
 	protected.GET("/creators/:creatorId", h.GetCreator)
@@ -4132,6 +4136,12 @@ func (h *WorkspaceHandler) saveCampaign(ctx context.Context, item model.Campaign
 	dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	return h.db.SaveCampaign(dbCtx, item)
+}
+
+func (h *WorkspaceHandler) saveCampaignTopic(ctx context.Context, item model.CampaignTopic) error {
+	dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return h.db.SaveCampaignTopic(dbCtx, item)
 }
 
 func (h *WorkspaceHandler) saveCampaignCalendarItem(ctx context.Context, item model.CampaignCalendarItem) error {
