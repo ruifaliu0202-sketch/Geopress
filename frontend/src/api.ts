@@ -66,6 +66,7 @@ import type {
   CampaignCalendarItem,
   CampaignContentEnrollmentResponse,
   CampaignCalendarItemPublishLinkResponse,
+  CampaignPlanConfirmationResponse,
   CampaignPlanDraftResponse,
   CampaignReportSummary,
   CampaignTopic,
@@ -73,6 +74,7 @@ import type {
   UpdateCampaignPayload,
   CreateCampaignCalendarItemPayload,
   CreateCampaignCalendarItemPublishLinkPayload,
+  CreateCampaignPlanConfirmationPayload,
   CreateCampaignPlanDraftPayload,
   CreateCampaignTopicPayload,
   EnrollCampaignContentPayload,
@@ -811,6 +813,18 @@ export async function createCampaignPlanDraft(
   payload: CreateCampaignPlanDraftPayload,
 ): Promise<CampaignPlanDraftResponse> {
   return request<CampaignPlanDraftResponse>('/campaigns/plan-drafts', token, workspaceId, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function createCampaignPlanConfirmation(
+  token: string,
+  workspaceId: string,
+  campaignId: string,
+  payload: CreateCampaignPlanConfirmationPayload,
+): Promise<CampaignPlanConfirmationResponse> {
+  return request<CampaignPlanConfirmationResponse>(`/campaigns/${campaignId}/plan-confirmations`, token, workspaceId, {
     method: 'POST',
     body: JSON.stringify(payload),
   });

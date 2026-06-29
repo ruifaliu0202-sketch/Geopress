@@ -1431,6 +1431,39 @@ export type CreateCampaignPlanDraftPayload = {
   attribution?: CampaignAttributionPayload;
 };
 
+export type CampaignPlanTopicLinkPayload = {
+  clientId: string;
+  topicId: string;
+};
+
+export type CampaignPlanConfirmationSourceDraftPayload = {
+  campaignId?: string;
+  theme?: string;
+  provenance?: Record<string, unknown>;
+};
+
+export type CreateCampaignPlanConfirmationPayload = {
+  draftTopics: CampaignPlanDraftTopic[];
+  draftCalendarItems: CampaignPlanDraftCalendarItem[];
+  topicLinks?: CampaignPlanTopicLinkPayload[];
+  attribution?: CampaignAttributionPayload;
+  metadata?: Record<string, unknown>;
+  sourceDraft?: CampaignPlanConfirmationSourceDraftPayload;
+};
+
+export type CampaignPlanConfirmationResponse = {
+  campaignId: string;
+  topics: CampaignTopic[];
+  calendarItems: CampaignCalendarItem[];
+  topicIdByClientId: Record<string, string>;
+  calendarItemIdByClientId: Record<string, string>;
+  createdTopicCount: number;
+  linkedTopicCount: number;
+  createdCalendarItemCount: number;
+  attribution: CampaignAttributionMetadata;
+  metadata: Record<string, unknown>;
+};
+
 export type EnrollCampaignContentPayload = {
   topicId?: string;
   contentId: string;

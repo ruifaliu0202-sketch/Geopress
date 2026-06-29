@@ -1,0 +1,2779 @@
+import type { ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  Alert,
+  Box,
+  Button,
+  Card,
+  CardContent,
+  Checkbox,
+  Chip,
+  CircularProgress,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  Divider,
+  FormControl,
+  Grid,
+  InputLabel,
+  ListItemText,
+  MenuItem,
+  Select,
+  Stack,
+  Tab,
+  Tabs,
+  Table,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableRow,
+  TextField,
+  Typography,
+  useMediaQuery,
+} from '@mui/material';
+import { useTheme } from '@mui/material/styles';
+import AddIcon from '@mui/icons-material/Add';
+import AutoAwesomeOutlinedIcon from '@mui/icons-material/AutoAwesomeOutlined';
+import AutorenewIcon from '@mui/icons-material/Autorenew';
+import FactCheckOutlinedIcon from '@mui/icons-material/FactCheckOutlined';
+import PlaylistAddCheckOutlinedIcon from '@mui/icons-material/PlaylistAddCheckOutlined';
+import PublishOutlinedIcon from '@mui/icons-material/PublishOutlined';
+import VisibilityOutlinedIcon from '@mui/icons-material/VisibilityOutlined';
+import {
+  ApiRequestError,
+  createCampaign,
+  createCampaignCalendarItem,
+  createCampaignCalendarItemPublishLink,
+  createCampaignPlanConfirmation,
+  createCampaignPlanDraft,
+  createCampaignTopic,
+  enrollCampaignContent,
+  fetchCampaignCalendarItems,
+  fetchCampaignReportSummary,
+  fetchCampaigns,
+  fetchCampaignTopics,
+  fetchInstalledSkillPackages,
+  generateCampaignCalendarItemContent,
+} from '../../../api';
+import { InfoRow, MetricCard, Section } from '../../../components/common';
+import type {
+  Campaign,
+  CampaignCalendarItem,
+  CampaignPlanDraftCalendarItem,
+  CampaignPlanDraftResponse,
+  CampaignPlanDraftTopic,
+  CampaignReportSummary,
+  CampaignTopic,
+  CampaignTopicStatus,
+  InstalledSkillPackage,
+  PublishScheduleFrequency,
+  WorkspaceData,
+} from '../../../types';
+import {
+  accountName,
+  contentName,
+  defaultScheduleInputValue,
+  formatDate,
+  formatMoney,
+  knowledgeBaseNames,
+  splitKeywords,
+} from '../../../utils/formatters';
+
+type CampaignWorkbenchProps = {
+  token: string;
+  workspaceId: string;
+  data: WorkspaceData;
+  onChanged: () => void;
+};
+
+type ListState<T> = {
+  items: T[];
+  loading: boolean;
+  error: string | null;
+};
+
+type ItemState<T> = {
+  item: T | null;
+  loading: boolean;
+  error: string | null;
+};
+
+type CampaignTab = 'overview' | 'plan' | 'topics' | 'content' | 'publish' | 'accounts' | 'review';
+type AccountScopeMode = 'all' | 'custom';
+
+type CampaignFormState = {
+  name: string;
+  goal: string;
+  products: string;
+  targetAudiences: string;
+  channels: string;
+  budgetCents: string;
+  contentQuota: string;
+  accountScopeMode: AccountScopeMode;
+  mediaAccountIds: string[];
+};
+
+type PlanFormState = {
+  theme: string;
+  constraints: string;
+  targetAudiences: string;
+  products: string;
+  channels: string;
+  contentTypes: string;
+  successMetrics: string;
+  accountScopeMode: AccountScopeMode;
+  accountScopeMediaAccountIds: string[];
+  accountScopeChannels: string;
+  planningStartAt: string;
+  planningEndAt: string;
+  operatorNotes: string;
+};
+
+function emptyListState<T>(): ListState<T> {
+  return { items: [], loading: false, error: null };
+}
+
+function emptyItemState<T>(): ItemState<T> {
+  return { item: null, loading: false, error: null };
+}
+
+function errorMessage(err: unknown, fallback: string) {
+  return err instanceof Error ? err.message : fallback;
+}
+
+function isConflictError(err: unknown) {
+  return err instanceof ApiRequestError && err.status === 409;
+}
+
+function statusColor(value: string): 'default' | 'primary' | 'info' | 'success' | 'warning' | 'error' {
+  if (['active', 'published', 'completed', 'approved', 'succeeded', 'generated', 'connected'].includes(value)) {
+    return 'success';
+  }
+  if (['draft', 'planned', 'pending', 'queued', 'manual_pending', 'submitted', 'review', 'drafting'].includes(value)) {
+    return 'warning';
+  }
+  if (['failed', 'rejected', 'canceled', 'archived', 'skipped'].includes(value)) {
+    return value === 'failed' || value === 'rejected' ? 'error' : 'default';
+  }
+  return 'info';
+}
+
+function LoadingRow({ label }: { label: string }) {
+  return (
+    <Stack direction="row" spacing={1.25} alignItems="center" sx={{ minHeight: 72, py: 1 }}>
+      <CircularProgress size={20} />
+      <Typography color="text.secondary">{label}</Typography>
+    </Stack>
+  );
+}
+
+function EmptyText({ children }: { children: string }) {
+  return (
+    <Box
+      sx={{
+        minHeight: 72,
+        display: 'flex',
+        alignItems: 'center',
+        border: '1px dashed',
+        borderColor: 'divider',
+        borderRadius: 1,
+        bgcolor: 'action.hover',
+        px: 2,
+        py: 1.5,
+        width: '100%',
+        boxSizing: 'border-box',
+      }}
+    >
+      <Typography color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
+        {children}
+      </Typography>
+    </Box>
+  );
+}
+
+function ProductTable({
+  children,
+  minWidth = 760,
+  size = 'medium',
+}: {
+  children: ReactNode;
+  minWidth?: number;
+  size?: 'small' | 'medium';
+}) {
+  return (
+    <TableContainer sx={{ width: '100%', overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+      <Table
+        size={size}
+        sx={{
+          minWidth,
+          '& .MuiTableCell-root': {
+            verticalAlign: 'top',
+            overflowWrap: 'anywhere',
+          },
+          '& .MuiTableCell-head': {
+            whiteSpace: 'nowrap',
+          },
+        }}
+      >
+        {children}
+      </Table>
+    </TableContainer>
+  );
+}
+
+const wrappingTextSx = {
+  minWidth: 0,
+  overflowWrap: 'anywhere',
+};
+
+const secondaryTextSx = {
+  ...wrappingTextSx,
+  display: '-webkit-box',
+  WebkitBoxOrient: 'vertical',
+  WebkitLineClamp: 2,
+  overflow: 'hidden',
+} as const;
+
+const campaignGenerationContentTypeOptions = [
+  { value: 'xiaohongshu_long_article', label: '小红书长文' },
+  { value: 'article', label: '通用长文章' },
+  { value: 'brief', label: '短文' },
+  { value: 'case_study', label: '案例稿' },
+  { value: 'product_intro', label: '产品介绍' },
+];
+
+const campaignTabLabels: Record<CampaignTab, string> = {
+  overview: '总览',
+  plan: '计划',
+  topics: '选题',
+  content: '内容',
+  publish: '发布',
+  accounts: '账号',
+  review: '审核/复盘',
+};
+
+function commaValue(value: string) {
+  return splitKeywords(value);
+}
+
+function arrayText(value: string[]) {
+  return value.filter(Boolean).join(', ') || '-';
+}
+
+function formatNumber(value: number) {
+  return new Intl.NumberFormat('zh-CN').format(value);
+}
+
+function datetimeLocalToISOString(value: string) {
+  return value ? new Date(value).toISOString() : undefined;
+}
+
+function isoToDatetimeLocalInput(value?: string | null) {
+  if (!value) {
+    return '';
+  }
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return '';
+  }
+  const timezoneOffset = date.getTimezoneOffset() * 60000;
+  return new Date(date.getTime() - timezoneOffset).toISOString().slice(0, 16);
+}
+
+function campaignGenerationDialogKeywords(campaign: Campaign | null, item: CampaignCalendarItem) {
+  return splitKeywords(
+    [
+      item.title,
+      item.brief,
+      item.channel,
+      item.contentType,
+      campaign?.goal ?? '',
+      ...(campaign?.products ?? []),
+      ...(campaign?.targetAudiences ?? []),
+    ].join(', '),
+  ).join(', ');
+}
+
+function canGenerateCampaignCalendarItemContent(item: CampaignCalendarItem) {
+  return !item.contentId && !item.publishScheduleId && !item.publishJobId && !['scheduled', 'published', 'skipped', 'canceled'].includes(item.status);
+}
+
+function canCreateCampaignCalendarItemPublishLink(item: CampaignCalendarItem) {
+  return (
+    Boolean(item.contentId) &&
+    !item.publishScheduleId &&
+    !item.publishJobId &&
+    !['scheduled', 'published', 'skipped', 'canceled'].includes(item.status) &&
+    (!item.approvalRequired || item.approvalStatus === 'approved')
+  );
+}
+
+function campaignPublishLinkInputValue(item?: CampaignCalendarItem | null) {
+  if (item?.publishWindowStartAt) {
+    return isoToDatetimeLocalInput(item.publishWindowStartAt);
+  }
+  return defaultScheduleInputValue();
+}
+
+function campaignScopeLabel(campaign: Campaign | null) {
+  if (!campaign) {
+    return '-';
+  }
+  return campaign.mediaAccountIds.length > 0 ? `${campaign.mediaAccountIds.length} 个指定账号` : '全部工作区账号';
+}
+
+function metadataText(value: Record<string, unknown>) {
+  const text = JSON.stringify(value ?? {}, null, 2);
+  return text === '{}' ? '-' : text;
+}
+
+function normalizeDraftTopic(topic: CampaignPlanDraftTopic): CampaignPlanDraftTopic {
+  return {
+    ...topic,
+    title: topic.title.trim(),
+    brief: topic.brief.trim(),
+    contentType: topic.contentType.trim() || 'article',
+    targetAudience: topic.targetAudience.trim(),
+    funnelStage: topic.funnelStage.trim(),
+    keywords: topic.keywords.map((keyword) => keyword.trim()).filter(Boolean),
+    status: topic.status === 'planned' ? 'planned' : 'idea',
+    accountScope: {
+      mediaAccountIds: topic.accountScope?.mediaAccountIds ?? [],
+      channels: topic.accountScope?.channels ?? [],
+    },
+    metadata: topic.metadata ?? {},
+  };
+}
+
+function normalizeDraftCalendarItem(item: CampaignPlanDraftCalendarItem): CampaignPlanDraftCalendarItem {
+  return {
+    ...item,
+    title: item.title.trim(),
+    brief: item.brief.trim(),
+    contentType: item.contentType.trim() || 'article',
+    channel: item.channel.trim(),
+    mediaAccountId: item.mediaAccountId.trim(),
+    status: 'planned',
+    approvalStatus: item.approvalRequired ? item.approvalStatus || 'pending' : item.approvalStatus || '',
+    metadata: item.metadata ?? {},
+  };
+}
+
+function topicTitle(topics: CampaignTopic[], topicId: string) {
+  return topics.find((topic) => topic.id === topicId)?.title ?? (topicId || '-');
+}
+
+function defaultPlanForm(campaign?: Campaign | null, accountIds: string[] = []): PlanFormState {
+  return {
+    theme: campaign?.goal || campaign?.name || '',
+    constraints: '',
+    targetAudiences: campaign?.targetAudiences.join(', ') ?? '',
+    products: campaign?.products.join(', ') ?? '',
+    channels: campaign?.channels.join(', ') ?? '',
+    contentTypes: 'article, xiaohongshu_long_article',
+    successMetrics: campaign?.successMetrics.join(', ') || 'impression, engagement, conversion',
+    accountScopeMode: campaign && campaign.mediaAccountIds.length > 0 ? 'custom' : 'all',
+    accountScopeMediaAccountIds: accountIds,
+    accountScopeChannels: campaign?.channels.join(', ') ?? '',
+    planningStartAt: '',
+    planningEndAt: '',
+    operatorNotes: '',
+  };
+}
+
+export function CampaignWorkbench({ token, workspaceId, data, onChanged }: CampaignWorkbenchProps) {
+  const theme = useTheme();
+  const fullScreenDialog = useMediaQuery(theme.breakpoints.down('sm'));
+  const detailRequestRef = useRef(0);
+  const [campaignState, setCampaignState] = useState<ListState<Campaign>>(() => emptyListState<Campaign>());
+  const [topicsState, setTopicsState] = useState<ListState<CampaignTopic>>(() => emptyListState<CampaignTopic>());
+  const [calendarState, setCalendarState] = useState<ListState<CampaignCalendarItem>>(() => emptyListState<CampaignCalendarItem>());
+  const [reportState, setReportState] = useState<ItemState<CampaignReportSummary>>(() => emptyItemState<CampaignReportSummary>());
+  const [selectedCampaignId, setSelectedCampaignId] = useState('');
+  const [loadedCampaignId, setLoadedCampaignId] = useState('');
+  const [activeTab, setActiveTab] = useState<CampaignTab>('overview');
+  const [installedSkillPackages, setInstalledSkillPackages] = useState<InstalledSkillPackage[]>([]);
+  const [pageError, setPageError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  const [campaignDialogOpen, setCampaignDialogOpen] = useState(false);
+  const [campaignForm, setCampaignForm] = useState<CampaignFormState>({
+    name: '',
+    goal: '',
+    products: '',
+    targetAudiences: '',
+    channels: '小红书',
+    budgetCents: '0',
+    contentQuota: '8',
+    accountScopeMode: 'all',
+    mediaAccountIds: [],
+  });
+  const [topicForm, setTopicForm] = useState({
+    title: '',
+    brief: '',
+    contentType: 'article',
+    targetAudience: '',
+    funnelStage: '',
+    keywords: '',
+  });
+  const [calendarDialogOpen, setCalendarDialogOpen] = useState(false);
+  const [calendarForm, setCalendarForm] = useState({
+    title: '',
+    brief: '',
+    contentType: 'xiaohongshu_long_article',
+    channel: 'xiaohongshu',
+    mediaAccountId: '',
+    topicId: '',
+    publishWindowStartAt: '',
+    publishWindowEndAt: '',
+  });
+  const [enrollDialogOpen, setEnrollDialogOpen] = useState(false);
+  const [enrollmentForm, setEnrollmentForm] = useState({
+    contentId: '',
+    mediaAccountId: '',
+    channel: '',
+    publishWindowStartAt: '',
+    publishWindowEndAt: '',
+    title: '',
+    brief: '',
+  });
+
+  const [planForm, setPlanForm] = useState<PlanFormState>(() => defaultPlanForm());
+  const [planDraft, setPlanDraft] = useState<CampaignPlanDraftResponse | null>(null);
+  const [planDraftCampaignId, setPlanDraftCampaignId] = useState('');
+  const [draftTopics, setDraftTopics] = useState<CampaignPlanDraftTopic[]>([]);
+  const [draftCalendarItems, setDraftCalendarItems] = useState<CampaignPlanDraftCalendarItem[]>([]);
+  const [acceptedTopicClientIds, setAcceptedTopicClientIds] = useState<string[]>([]);
+  const [acceptedCalendarClientIds, setAcceptedCalendarClientIds] = useState<string[]>([]);
+  const [planError, setPlanError] = useState<string | null>(null);
+  const [draftLoading, setDraftLoading] = useState(false);
+  const [draftConfirming, setDraftConfirming] = useState(false);
+
+  const [rowDetailItem, setRowDetailItem] = useState<CampaignCalendarItem | null>(null);
+  const [calendarDialogError, setCalendarDialogError] = useState<string | null>(null);
+  const [enrollmentDialogError, setEnrollmentDialogError] = useState<string | null>(null);
+  const [generationDialogItem, setGenerationDialogItem] = useState<CampaignCalendarItem | null>(null);
+  const [generationDialogError, setGenerationDialogError] = useState<string | null>(null);
+  const [generationForm, setGenerationForm] = useState({
+    keywords: '',
+    contentType: 'article',
+    knowledgeBaseIds: [] as string[],
+    skillPackageVersionId: '',
+    operatorNotes: '',
+  });
+  const [publishLinkDialogItem, setPublishLinkDialogItem] = useState<CampaignCalendarItem | null>(null);
+  const [publishLinkForm, setPublishLinkForm] = useState({
+    name: '',
+    mediaAccountId: '',
+    frequency: 'once' as PublishScheduleFrequency,
+    nextRunAt: defaultScheduleInputValue(),
+    operatorNotes: '',
+  });
+  const [publishLinkError, setPublishLinkError] = useState<string | null>(null);
+
+  const selectedCampaign = campaignState.items.find((item) => item.id === selectedCampaignId) ?? null;
+  const report = reportState.item;
+  const detailLoading =
+    topicsState.loading ||
+    calendarState.loading ||
+    reportState.loading ||
+    Boolean(selectedCampaignId && loadedCampaignId !== selectedCampaignId);
+  const selectedCampaignBusy = campaignState.loading || detailLoading;
+  const hasUsableSelectedCampaign = Boolean(selectedCampaignId) && !selectedCampaignBusy;
+  const planDraftMismatched = Boolean(planDraft && planDraftCampaignId && planDraftCampaignId !== selectedCampaignId);
+  const detailErrors = [topicsState.error, calendarState.error, reportState.error].filter(Boolean) as string[];
+
+  const campaignScopedAccounts = useMemo(
+    () =>
+      selectedCampaign && selectedCampaign.mediaAccountIds.length > 0
+        ? data.mediaAccounts.filter((account) => selectedCampaign.mediaAccountIds.includes(account.id))
+        : data.mediaAccounts,
+    [data.mediaAccounts, selectedCampaign],
+  );
+  const campaignChannelOptions = useMemo(() => selectedCampaign?.channels.filter(Boolean) ?? [], [selectedCampaign]);
+  const publishLinkAccountOptions = useMemo(() => {
+    if (!publishLinkDialogItem) {
+      return campaignScopedAccounts;
+    }
+    if (publishLinkDialogItem.mediaAccountId) {
+      return data.mediaAccounts.filter((account) => account.id === publishLinkDialogItem.mediaAccountId);
+    }
+    return campaignScopedAccounts;
+  }, [campaignScopedAccounts, data.mediaAccounts, publishLinkDialogItem]);
+
+  const contentBackedItems = useMemo(() => calendarState.items.filter((item) => Boolean(item.contentId)), [calendarState.items]);
+  const rowsWithoutContent = useMemo(() => calendarState.items.filter((item) => !item.contentId), [calendarState.items]);
+  const canGenerateCalendarItem = useCallback(
+    (item: CampaignCalendarItem) => {
+      const requiresScopedAccount = (selectedCampaign?.mediaAccountIds.length ?? 0) > 0;
+      return canGenerateCampaignCalendarItemContent(item) && (!requiresScopedAccount || Boolean(item.mediaAccountId));
+    },
+    [selectedCampaign],
+  );
+  const canPublishCalendarItem = useCallback(
+    (item: CampaignCalendarItem) => {
+      const effectivePublishAccount = item.mediaAccountId || campaignScopedAccounts[0]?.id || '';
+      return canCreateCampaignCalendarItemPublishLink(item) && Boolean(effectivePublishAccount);
+    },
+    [campaignScopedAccounts],
+  );
+  const publishReadyItems = useMemo(() => calendarState.items.filter((item) => canPublishCalendarItem(item)), [calendarState.items, canPublishCalendarItem]);
+  const approvalBlockers = useMemo(
+    () => calendarState.items.filter((item) => item.approvalRequired && item.approvalStatus !== 'approved'),
+    [calendarState.items],
+  );
+  const accountScopedIds = useMemo(() => new Set(campaignScopedAccounts.map((account) => account.id)), [campaignScopedAccounts]);
+  const accountCoverage = useMemo(
+    () =>
+      campaignScopedAccounts.map((account) => ({
+        account,
+        plannedCount: calendarState.items.filter((item) => item.mediaAccountId === account.id).length,
+        contentCount: calendarState.items.filter((item) => item.mediaAccountId === account.id && item.contentId).length,
+        publishLinkedCount: calendarState.items.filter((item) => item.mediaAccountId === account.id && (item.publishScheduleId || item.publishJobId)).length,
+      })),
+    [calendarState.items, campaignScopedAccounts],
+  );
+  const channelCoverage = useMemo(
+    () =>
+      (selectedCampaign?.channels ?? []).map((channel) => ({
+        channel,
+        plannedCount: calendarState.items.filter((item) => item.channel === channel).length,
+      })),
+    [calendarState.items, selectedCampaign],
+  );
+  const nextActions = useMemo(() => {
+    const actions: Array<{ id: string; title: string; detail: string; item?: CampaignCalendarItem; action?: 'generate' | 'publish' }> = [];
+    rowsWithoutContent.filter((item) => canGenerateCalendarItem(item)).slice(0, 4).forEach((item) => {
+      actions.push({ id: `generate_${item.id}`, title: item.title, detail: '缺少内容稿件', item, action: 'generate' });
+    });
+    publishReadyItems.slice(0, 4).forEach((item) => {
+      actions.push({ id: `publish_${item.id}`, title: item.title, detail: '可创建发布计划', item, action: 'publish' });
+    });
+    approvalBlockers.slice(0, 4).forEach((item) => {
+      actions.push({ id: `approval_${item.id}`, title: item.title, detail: `审核状态：${item.approvalStatus || 'pending'}`, item });
+    });
+    return actions.slice(0, 8);
+  }, [approvalBlockers, canGenerateCalendarItem, publishReadyItems, rowsWithoutContent]);
+
+  const clearDraftState = useCallback((resetForm = false) => {
+    setPlanDraft(null);
+    setPlanDraftCampaignId('');
+    setDraftTopics([]);
+    setDraftCalendarItems([]);
+    setAcceptedTopicClientIds([]);
+    setAcceptedCalendarClientIds([]);
+    setPlanError(null);
+    setDraftLoading(false);
+    setDraftConfirming(false);
+    if (resetForm) {
+      setPlanForm(defaultPlanForm());
+    }
+  }, []);
+
+  const clearWorkflowDialogs = useCallback(() => {
+    setCampaignDialogOpen(false);
+    setCalendarDialogOpen(false);
+    setCalendarDialogError(null);
+    setEnrollDialogOpen(false);
+    setEnrollmentDialogError(null);
+    setRowDetailItem(null);
+    setGenerationDialogItem(null);
+    setGenerationDialogError(null);
+    setPublishLinkDialogItem(null);
+    setPublishLinkError(null);
+  }, []);
+
+  useLayoutEffect(() => {
+    detailRequestRef.current += 1;
+    setCampaignState(emptyListState<Campaign>());
+    setTopicsState(emptyListState<CampaignTopic>());
+    setCalendarState(emptyListState<CampaignCalendarItem>());
+    setReportState(emptyItemState<CampaignReportSummary>());
+    setSelectedCampaignId('');
+    setLoadedCampaignId('');
+    setActiveTab('overview');
+    setInstalledSkillPackages([]);
+    setPageError(null);
+    setSubmitting(false);
+    clearDraftState(true);
+    clearWorkflowDialogs();
+  }, [token, workspaceId, clearDraftState, clearWorkflowDialogs]);
+
+  const loadCampaigns = useCallback(
+    async (preferredCampaignId?: string) => {
+      setCampaignState((current) => ({ ...current, loading: true, error: null }));
+      setPageError(null);
+      try {
+        const campaigns = await fetchCampaigns(token, workspaceId);
+        setCampaignState({ items: campaigns, loading: false, error: null });
+        setSelectedCampaignId((current) => {
+          if (preferredCampaignId && campaigns.some((campaign) => campaign.id === preferredCampaignId)) {
+            return preferredCampaignId;
+          }
+          if (campaigns.some((campaign) => campaign.id === current)) {
+            return current;
+          }
+          return campaigns[0]?.id ?? '';
+        });
+      } catch (err) {
+        const message = errorMessage(err, '战役加载失败');
+        setCampaignState((current) => ({ ...current, loading: false, error: message }));
+        setPageError(message);
+      }
+    },
+    [token, workspaceId],
+  );
+
+  const refreshSelectedCampaignDetails = useCallback(
+    async (showLoading = true) => {
+      const campaignId = selectedCampaignId;
+      const requestId = detailRequestRef.current + 1;
+      detailRequestRef.current = requestId;
+      if (!campaignId) {
+        setTopicsState(emptyListState<CampaignTopic>());
+        setCalendarState(emptyListState<CampaignCalendarItem>());
+        setReportState(emptyItemState<CampaignReportSummary>());
+        setLoadedCampaignId('');
+        return;
+      }
+      if (showLoading) {
+        setTopicsState((current) => ({ ...current, loading: true, error: null }));
+        setCalendarState((current) => ({ ...current, loading: true, error: null }));
+        setReportState((current) => ({ ...current, loading: true, error: null }));
+      } else {
+        setTopicsState((current) => ({ ...current, error: null }));
+        setCalendarState((current) => ({ ...current, error: null }));
+        setReportState((current) => ({ ...current, error: null }));
+      }
+      try {
+        const [topics, calendarItems, summary] = await Promise.all([
+          fetchCampaignTopics(token, workspaceId, campaignId),
+          fetchCampaignCalendarItems(token, workspaceId, campaignId),
+          fetchCampaignReportSummary(token, workspaceId, campaignId),
+        ]);
+        if (detailRequestRef.current !== requestId) {
+          return;
+        }
+        setTopicsState({ items: topics, loading: false, error: null });
+        setCalendarState({ items: calendarItems, loading: false, error: null });
+        setReportState({ item: summary, loading: false, error: null });
+        setLoadedCampaignId(campaignId);
+      } catch (err) {
+        if (detailRequestRef.current !== requestId) {
+          return;
+        }
+        const message = errorMessage(err, '战役明细加载失败');
+        setTopicsState((current) => ({ ...current, loading: false, error: message }));
+        setCalendarState((current) => ({ ...current, loading: false, error: message }));
+        setReportState((current) => ({ ...current, loading: false, error: message }));
+        setPageError(message);
+      }
+    },
+    [selectedCampaignId, token, workspaceId],
+  );
+
+  useEffect(() => {
+    void loadCampaigns();
+  }, [loadCampaigns]);
+
+  useEffect(() => {
+    void refreshSelectedCampaignDetails();
+  }, [refreshSelectedCampaignDetails]);
+
+  useEffect(() => {
+    let mounted = true;
+    fetchInstalledSkillPackages(token, workspaceId)
+      .then((items) => {
+        if (mounted) {
+          setInstalledSkillPackages(items);
+        }
+      })
+      .catch((err) => {
+        if (mounted) {
+          setPageError(errorMessage(err, '技能包加载失败'));
+        }
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [token, workspaceId]);
+
+  useEffect(() => {
+    setCalendarForm((current) => ({
+      ...current,
+      channel:
+        campaignChannelOptions.length === 0 || campaignChannelOptions.includes(current.channel)
+          ? current.channel
+          : campaignChannelOptions[0] ?? '',
+      mediaAccountId:
+        !current.mediaAccountId || campaignScopedAccounts.some((account) => account.id === current.mediaAccountId)
+          ? current.mediaAccountId
+          : '',
+    }));
+    setEnrollmentForm((current) => ({
+      ...current,
+      channel:
+        campaignChannelOptions.length === 0 || campaignChannelOptions.includes(current.channel)
+          ? current.channel
+          : campaignChannelOptions[0] ?? '',
+      mediaAccountId:
+        !current.mediaAccountId || campaignScopedAccounts.some((account) => account.id === current.mediaAccountId)
+          ? current.mediaAccountId
+          : '',
+    }));
+  }, [campaignChannelOptions, campaignScopedAccounts]);
+
+  useEffect(() => {
+    clearDraftState(false);
+    clearWorkflowDialogs();
+    setPlanForm(defaultPlanForm(selectedCampaign, campaignScopedAccounts.map((account) => account.id)));
+  }, [selectedCampaignId, selectedCampaign, campaignScopedAccounts, clearDraftState, clearWorkflowDialogs]);
+
+  const submitCampaign = async () => {
+    if (!campaignForm.name.trim()) {
+      setPageError('请填写战役名称');
+      return;
+    }
+    if (campaignForm.accountScopeMode === 'custom' && campaignForm.mediaAccountIds.length === 0) {
+      setPageError('请选择至少一个指定媒体账号，或切换为全部工作区账号');
+      return;
+    }
+    setSubmitting(true);
+    setPageError(null);
+    try {
+      const created = await createCampaign(token, workspaceId, {
+        name: campaignForm.name.trim(),
+        goal: campaignForm.goal.trim(),
+        products: commaValue(campaignForm.products),
+        targetAudiences: commaValue(campaignForm.targetAudiences),
+        channels: commaValue(campaignForm.channels),
+        budgetCents: Number(campaignForm.budgetCents || 0),
+        contentQuota: Number(campaignForm.contentQuota || 0),
+        status: 'planned',
+        mediaAccountIds: campaignForm.accountScopeMode === 'custom' ? campaignForm.mediaAccountIds : [],
+        successMetrics: ['impression', 'engagement', 'conversion'],
+      });
+      setCampaignForm({
+        name: '',
+        goal: '',
+        products: '',
+        targetAudiences: '',
+        channels: '小红书',
+        budgetCents: '0',
+        contentQuota: '8',
+        accountScopeMode: 'all',
+        mediaAccountIds: [],
+      });
+      setCampaignDialogOpen(false);
+      await loadCampaigns(created.id);
+      setActiveTab('overview');
+    } catch (err) {
+      setPageError(errorMessage(err, '战役创建失败'));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const refreshWorkbench = async () => {
+    await loadCampaigns(selectedCampaignId || undefined);
+    await refreshSelectedCampaignDetails(false);
+  };
+
+  const refreshDetailsOnConflict = async (err: unknown) => {
+    if (isConflictError(err)) {
+      await refreshSelectedCampaignDetails(false);
+    }
+  };
+
+  const submitTopic = async () => {
+    if (!selectedCampaignId || !topicForm.title.trim()) {
+      setPageError('请选择战役并填写选题标题');
+      return;
+    }
+    setSubmitting(true);
+    setPageError(null);
+    try {
+      await createCampaignTopic(token, workspaceId, selectedCampaignId, {
+        title: topicForm.title.trim(),
+        brief: topicForm.brief.trim(),
+        contentType: topicForm.contentType.trim() || 'article',
+        targetAudience: topicForm.targetAudience.trim(),
+        funnelStage: topicForm.funnelStage.trim(),
+        keywords: commaValue(topicForm.keywords),
+        status: 'idea',
+        metadata: {
+          source: 'workspace_campaign_workbench',
+        },
+      });
+      setTopicForm({ title: '', brief: '', contentType: 'article', targetAudience: '', funnelStage: '', keywords: '' });
+      await refreshSelectedCampaignDetails(false);
+    } catch (err) {
+      setPageError(errorMessage(err, '选题创建失败'));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const submitCalendarItem = async () => {
+    if (!selectedCampaignId || !calendarForm.title.trim()) {
+      setCalendarDialogError('请选择战役并填写排期标题');
+      return;
+    }
+    setSubmitting(true);
+    setCalendarDialogError(null);
+    try {
+      await createCampaignCalendarItem(token, workspaceId, selectedCampaignId, {
+        topicId: calendarForm.topicId || undefined,
+        title: calendarForm.title.trim(),
+        brief: calendarForm.brief.trim(),
+        channel: calendarForm.channel.trim(),
+        mediaAccountId: calendarForm.mediaAccountId || undefined,
+        contentType: calendarForm.contentType.trim() || 'article',
+        publishWindowStartAt: datetimeLocalToISOString(calendarForm.publishWindowStartAt),
+        publishWindowEndAt: datetimeLocalToISOString(calendarForm.publishWindowEndAt),
+        status: 'planned',
+        approvalRequired: true,
+        approvalStatus: 'pending',
+        metadata: {
+          source: 'workspace_campaign_workbench',
+        },
+      });
+      setCalendarForm({
+        title: '',
+        brief: '',
+        contentType: 'xiaohongshu_long_article',
+        channel: campaignChannelOptions[0] ?? 'xiaohongshu',
+        mediaAccountId: '',
+        topicId: '',
+        publishWindowStartAt: '',
+        publishWindowEndAt: '',
+      });
+      closeCalendarDialog();
+      await refreshSelectedCampaignDetails(false);
+    } catch (err) {
+      setCalendarDialogError(errorMessage(err, '排期创建失败'));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const submitEnrollment = async () => {
+    if (
+      !selectedCampaignId ||
+      !enrollmentForm.contentId ||
+      !enrollmentForm.mediaAccountId ||
+      !enrollmentForm.channel.trim() ||
+      !enrollmentForm.publishWindowStartAt
+    ) {
+      setEnrollmentDialogError('请选择战役、内容、账号、渠道和发布时间窗开始时间');
+      return;
+    }
+    setSubmitting(true);
+    setEnrollmentDialogError(null);
+    try {
+      await enrollCampaignContent(token, workspaceId, selectedCampaignId, {
+        contentId: enrollmentForm.contentId,
+        mediaAccountId: enrollmentForm.mediaAccountId,
+        channel: enrollmentForm.channel.trim(),
+        publishWindowStartAt: datetimeLocalToISOString(enrollmentForm.publishWindowStartAt),
+        publishWindowEndAt: datetimeLocalToISOString(enrollmentForm.publishWindowEndAt),
+        title: enrollmentForm.title.trim() || undefined,
+        brief: enrollmentForm.brief.trim() || undefined,
+        attribution: {
+          source: 'workspace_campaign_workbench',
+          entryPoint: 'existing_content_enrollment',
+          operatorNotes: enrollmentForm.brief.trim(),
+        },
+      });
+      setEnrollmentForm({
+        contentId: '',
+        mediaAccountId: '',
+        channel: '',
+        publishWindowStartAt: '',
+        publishWindowEndAt: '',
+        title: '',
+        brief: '',
+      });
+      closeEnrollmentDialog();
+      await refreshSelectedCampaignDetails(false);
+    } catch (err) {
+      setEnrollmentDialogError(errorMessage(err, '加入已有内容失败'));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const submitPlanDraft = async () => {
+    if (!selectedCampaign) {
+      setPlanError('请先选择战役');
+      setActiveTab('plan');
+      return;
+    }
+    const theme = planForm.theme.trim() || selectedCampaign.goal || selectedCampaign.name;
+    if (!theme.trim()) {
+      setPlanError('请填写计划主题');
+      return;
+    }
+    setDraftLoading(true);
+    setPlanError(null);
+    setPageError(null);
+    try {
+      const targetAudiences = commaValue(planForm.targetAudiences);
+      const products = commaValue(planForm.products);
+      const channels = commaValue(planForm.channels);
+      const contentTypes = commaValue(planForm.contentTypes);
+      const successMetrics = commaValue(planForm.successMetrics);
+      const accountScopeMediaAccountIds =
+        planForm.accountScopeMode === 'custom' ? planForm.accountScopeMediaAccountIds : campaignScopedAccounts.map((account) => account.id);
+      const accountScopeChannels = commaValue(planForm.accountScopeChannels);
+      const draft = await createCampaignPlanDraft(token, workspaceId, {
+        campaignId: selectedCampaign.id,
+        theme,
+        constraints: commaValue(planForm.constraints),
+        targetAudiences,
+        products,
+        channels,
+        contentTypes: contentTypes.length > 0 ? contentTypes : ['article'],
+        successMetrics,
+        accountScope: {
+          mediaAccountIds: accountScopeMediaAccountIds,
+          channels: accountScopeChannels.length > 0 ? accountScopeChannels : channels,
+        },
+        planningWindow: {
+          startAt: datetimeLocalToISOString(planForm.planningStartAt),
+          endAt: datetimeLocalToISOString(planForm.planningEndAt),
+        },
+        metadata: {
+          uiSource: 'campaigns_view',
+        },
+        attribution: {
+          source: 'workspace_campaign_workbench',
+          entryPoint: 'campaign_plan_draft',
+          operatorNotes: planForm.operatorNotes.trim(),
+        },
+      });
+      setPlanDraft(draft);
+      setPlanDraftCampaignId(draft.campaignId || selectedCampaign.id);
+      setDraftTopics(draft.draftTopics);
+      setDraftCalendarItems(draft.draftCalendarItems);
+      setAcceptedTopicClientIds(draft.draftTopics.map((topic) => topic.clientId));
+      setAcceptedCalendarClientIds(draft.draftCalendarItems.map((item) => item.clientId));
+      setActiveTab('plan');
+    } catch (err) {
+      setPlanError(errorMessage(err, 'AI 计划生成失败'));
+    } finally {
+      setDraftLoading(false);
+    }
+  };
+
+  const submitPlanConfirmation = async () => {
+    if (!selectedCampaignId || !planDraft) {
+      setPlanError('请先生成计划草稿');
+      return;
+    }
+    if (!planDraftCampaignId || planDraftCampaignId !== selectedCampaignId) {
+      setPlanError('当前计划草稿不属于已选战役，请重新生成计划');
+      return;
+    }
+    const acceptedCalendarSet = new Set(acceptedCalendarClientIds);
+    const selectedCalendarDrafts = draftCalendarItems
+      .filter((item) => acceptedCalendarSet.has(item.clientId))
+      .map(normalizeDraftCalendarItem);
+    if (selectedCalendarDrafts.length === 0) {
+      setPlanError('请至少选择一个排期草稿');
+      return;
+    }
+    const requiredTopicClientIds = new Set(selectedCalendarDrafts.map((item) => item.topicClientId));
+    const acceptedTopicSet = new Set([...acceptedTopicClientIds, ...requiredTopicClientIds]);
+    const selectedTopicDrafts = draftTopics
+      .filter((topic) => acceptedTopicSet.has(topic.clientId))
+      .map(normalizeDraftTopic);
+    const topicClientIds = new Set(selectedTopicDrafts.map((topic) => topic.clientId));
+    if (selectedCalendarDrafts.some((item) => !topicClientIds.has(item.topicClientId))) {
+      setPlanError('排期草稿引用了不存在的选题草稿');
+      return;
+    }
+    setDraftConfirming(true);
+    setPlanError(null);
+    setPageError(null);
+    try {
+      await createCampaignPlanConfirmation(token, workspaceId, planDraftCampaignId, {
+        draftTopics: selectedTopicDrafts,
+        draftCalendarItems: selectedCalendarDrafts,
+        attribution: {
+          source: 'workspace_campaign_workbench',
+          entryPoint: 'campaign_plan_confirmation',
+          requestId: planDraft.attribution?.requestId,
+          operatorNotes: planForm.operatorNotes.trim(),
+        },
+        metadata: {
+          uiSource: 'campaigns_view',
+          acceptedTopicClientIds: selectedTopicDrafts.map((topic) => topic.clientId),
+          acceptedCalendarClientIds: selectedCalendarDrafts.map((item) => item.clientId),
+        },
+        sourceDraft: {
+          campaignId: planDraft.campaignId,
+          theme: planDraft.theme,
+          provenance: { ...planDraft.provenance },
+        },
+      });
+      clearDraftState(false);
+      await refreshSelectedCampaignDetails(false);
+      setActiveTab('topics');
+    } catch (err) {
+      await refreshDetailsOnConflict(err);
+      setPlanError(errorMessage(err, '计划确认失败'));
+    } finally {
+      setDraftConfirming(false);
+    }
+  };
+
+  const openGenerationDialog = (item: CampaignCalendarItem) => {
+    setGenerationDialogItem(item);
+    setGenerationDialogError(null);
+    setGenerationForm({
+      keywords: campaignGenerationDialogKeywords(selectedCampaign, item),
+      contentType: item.contentType || 'article',
+      knowledgeBaseIds: data.knowledgeBases.map((base) => base.id),
+      skillPackageVersionId: '',
+      operatorNotes: '',
+    });
+  };
+
+  const openCalendarDialog = () => {
+    setCalendarDialogError(null);
+    setCalendarDialogOpen(true);
+  };
+
+  const closeCalendarDialog = () => {
+    setCalendarDialogError(null);
+    setCalendarDialogOpen(false);
+  };
+
+  const openEnrollmentDialog = () => {
+    setEnrollmentDialogError(null);
+    setEnrollDialogOpen(true);
+  };
+
+  const closeEnrollmentDialog = () => {
+    setEnrollmentDialogError(null);
+    setEnrollDialogOpen(false);
+  };
+
+  const closeGenerationDialog = () => {
+    setGenerationDialogError(null);
+    setGenerationDialogItem(null);
+  };
+
+  const openPublishLinkDialog = (item: CampaignCalendarItem) => {
+    setPublishLinkDialogItem(item);
+    setPublishLinkError(null);
+    setPublishLinkForm({
+      name: item.title ? `${item.title}发布计划` : '战役发布计划',
+      mediaAccountId: item.mediaAccountId || campaignScopedAccounts[0]?.id || '',
+      frequency: 'once' as PublishScheduleFrequency,
+      nextRunAt: campaignPublishLinkInputValue(item),
+      operatorNotes: '',
+    });
+  };
+
+  const closePublishLinkDialog = () => {
+    setPublishLinkDialogItem(null);
+    setPublishLinkError(null);
+    setPublishLinkForm({
+      name: '',
+      mediaAccountId: '',
+      frequency: 'once' as PublishScheduleFrequency,
+      nextRunAt: defaultScheduleInputValue(),
+      operatorNotes: '',
+    });
+  };
+
+  const submitGeneration = async () => {
+    if (!selectedCampaignId || !generationDialogItem) {
+      return;
+    }
+    const keywords = splitKeywords(generationForm.keywords);
+    if (keywords.length === 0) {
+      setGenerationDialogError('请至少填写一个关键词');
+      return;
+    }
+    setSubmitting(true);
+    setGenerationDialogError(null);
+    try {
+      await generateCampaignCalendarItemContent(token, workspaceId, selectedCampaignId, generationDialogItem.id, {
+        keywords,
+        contentType: generationForm.contentType,
+        knowledgeBaseIds: generationForm.knowledgeBaseIds,
+        publishFormatId: generationForm.contentType,
+        skillPackageVersionId: generationForm.skillPackageVersionId || undefined,
+        attribution: {
+          source: 'workspace_campaign_workbench',
+          entryPoint: 'campaign_calendar_item_generation',
+          knowledgeBaseIds: generationForm.knowledgeBaseIds,
+          skillPackageVersionId: generationForm.skillPackageVersionId || undefined,
+          operatorNotes: generationForm.operatorNotes.trim(),
+        },
+      });
+      closeGenerationDialog();
+      await refreshSelectedCampaignDetails(false);
+      onChanged();
+    } catch (err) {
+      await refreshDetailsOnConflict(err);
+      setGenerationDialogError(errorMessage(err, 'AI 生成失败'));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const submitPublishLink = async () => {
+    if (!selectedCampaignId || !publishLinkDialogItem) {
+      return;
+    }
+    const effectiveAccountId = publishLinkDialogItem.mediaAccountId || publishLinkForm.mediaAccountId;
+    if (!canCreateCampaignCalendarItemPublishLink(publishLinkDialogItem)) {
+      setPublishLinkError('当前排期不能创建发布计划');
+      return;
+    }
+    if (!effectiveAccountId || !publishLinkForm.nextRunAt) {
+      setPublishLinkError('请选择媒体账号和计划发布时间');
+      return;
+    }
+    setSubmitting(true);
+    setPublishLinkError(null);
+    setPageError(null);
+    try {
+      await createCampaignCalendarItemPublishLink(token, workspaceId, selectedCampaignId, publishLinkDialogItem.id, {
+        name: publishLinkForm.name.trim() || undefined,
+        mediaAccountId: effectiveAccountId,
+        frequency: publishLinkForm.frequency,
+        nextRunAt: datetimeLocalToISOString(publishLinkForm.nextRunAt) ?? '',
+        attribution: {
+          source: 'workspace_campaign_workbench',
+          entryPoint: 'campaign_calendar_item_publish_link',
+          operatorNotes: publishLinkForm.operatorNotes.trim(),
+        },
+        metadata: {
+          uiSource: 'campaigns_view',
+        },
+      });
+      closePublishLinkDialog();
+      await refreshSelectedCampaignDetails(false);
+      onChanged();
+    } catch (err) {
+      await refreshDetailsOnConflict(err);
+      setPublishLinkError(errorMessage(err, '发布计划创建失败'));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const toggleAcceptedTopic = (clientId: string) => {
+    setAcceptedTopicClientIds((current) => {
+      if (current.includes(clientId)) {
+        setAcceptedCalendarClientIds((calendarIds) =>
+          calendarIds.filter((calendarId) => draftCalendarItems.find((item) => item.clientId === calendarId)?.topicClientId !== clientId),
+        );
+        return current.filter((id) => id !== clientId);
+      }
+      return [...current, clientId];
+    });
+  };
+
+  const toggleAcceptedCalendar = (item: CampaignPlanDraftCalendarItem) => {
+    setAcceptedCalendarClientIds((current) =>
+      current.includes(item.clientId) ? current.filter((id) => id !== item.clientId) : [...current, item.clientId],
+    );
+    setAcceptedTopicClientIds((current) => (current.includes(item.topicClientId) ? current : [...current, item.topicClientId]));
+  };
+
+  const updateDraftTopic = (clientId: string, patch: Partial<CampaignPlanDraftTopic>) => {
+    setDraftTopics((current) => current.map((topic) => (topic.clientId === clientId ? { ...topic, ...patch } : topic)));
+  };
+
+  const updateDraftCalendarItem = (clientId: string, patch: Partial<CampaignPlanDraftCalendarItem>) => {
+    setDraftCalendarItems((current) => current.map((item) => (item.clientId === clientId ? { ...item, ...patch } : item)));
+    if (patch.topicClientId) {
+      setAcceptedTopicClientIds((current) => (current.includes(patch.topicClientId as string) ? current : [...current, patch.topicClientId as string]));
+    }
+  };
+
+  const renderCalendarRows = (items: CampaignCalendarItem[], mode: 'content' | 'publish' | 'all' = 'all') => {
+    if (detailLoading) {
+      return <LoadingRow label="正在加载战役排期" />;
+    }
+    if (items.length === 0) {
+      return <EmptyText>{mode === 'content' ? '暂无已加入内容的排期' : mode === 'publish' ? '暂无发布排期' : '暂无排期'}</EmptyText>;
+    }
+    return (
+      <ProductTable minWidth={1160} size="small">
+        <TableHead>
+          <TableRow>
+            <TableCell>标题</TableCell>
+            <TableCell>内容</TableCell>
+            <TableCell>账号</TableCell>
+            <TableCell>渠道</TableCell>
+            <TableCell>状态</TableCell>
+            <TableCell>审核</TableCell>
+            <TableCell>发布时间窗</TableCell>
+            <TableCell>发布链路</TableCell>
+            <TableCell>操作</TableCell>
+          </TableRow>
+        </TableHead>
+        <TableBody>
+          {items.map((item) => {
+            const canGenerate = canGenerateCalendarItem(item);
+            const schedule = data.publishSchedules.find((entry) => entry.id === item.publishScheduleId);
+            const job = data.publishJobs.find((entry) => entry.id === item.publishJobId);
+            const canCreatePublishLink = canPublishCalendarItem(item);
+            return (
+              <TableRow key={item.id} hover onClick={() => setRowDetailItem(item)} sx={{ cursor: 'pointer' }}>
+                <TableCell sx={{ minWidth: 190 }}>
+                  <Typography fontWeight={700} sx={wrappingTextSx}>
+                    {item.title}
+                  </Typography>
+                  <Typography variant="body2" color="text.secondary" sx={secondaryTextSx}>
+                    {item.brief || item.contentType}
+                  </Typography>
+                </TableCell>
+                <TableCell sx={{ minWidth: 160 }}>
+                  <Typography variant="body2" sx={wrappingTextSx}>
+                    {item.contentId ? contentName(data.contents, item.contentId) : '-'}
+                  </Typography>
+                </TableCell>
+                <TableCell sx={{ minWidth: 150 }}>{accountName(data.mediaAccounts, item.mediaAccountId)}</TableCell>
+                <TableCell sx={{ minWidth: 120 }}>{item.channel || '-'}</TableCell>
+                <TableCell>
+                  <Chip size="small" label={item.status} color={statusColor(item.status)} />
+                </TableCell>
+                <TableCell sx={{ minWidth: 120 }}>{item.approvalRequired ? item.approvalStatus || 'required' : '无需审核'}</TableCell>
+                <TableCell sx={{ minWidth: 160 }}>
+                  <Stack spacing={0.25}>
+                    <Typography variant="body2">{item.publishWindowStartAt ? formatDate(item.publishWindowStartAt) : '-'}</Typography>
+                    <Typography variant="body2" color="text.secondary">
+                      {item.publishWindowEndAt ? formatDate(item.publishWindowEndAt) : '未设结束'}
+                    </Typography>
+                  </Stack>
+                </TableCell>
+                <TableCell sx={{ minWidth: 180 }}>
+                  {item.publishScheduleId || item.publishJobId ? (
+                    <Stack spacing={0.25}>
+                      <Typography variant="body2" sx={wrappingTextSx}>
+                        {schedule ? formatDate(schedule.nextRunAt) : item.publishScheduleId || '-'}
+                      </Typography>
+                      <Typography variant="body2" color="text.secondary" sx={secondaryTextSx}>
+                        {job ? `${job.status} · ${job.id}` : item.publishJobId || '任务待刷新'}
+                      </Typography>
+                    </Stack>
+                  ) : (
+                    <Typography variant="body2" color="text.secondary">
+                      未创建
+                    </Typography>
+                  )}
+                </TableCell>
+                <TableCell sx={{ minWidth: 210 }}>
+                  <Stack direction={{ xs: 'column', sm: 'row' }} spacing={0.75} alignItems={{ xs: 'stretch', sm: 'center' }}>
+                    <Button
+                      size="small"
+                      startIcon={<VisibilityOutlinedIcon />}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        setRowDetailItem(item);
+                      }}
+                    >
+                      查看
+                    </Button>
+                    <Button
+                      size="small"
+                      startIcon={<AutoAwesomeOutlinedIcon />}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        openGenerationDialog(item);
+                      }}
+                      disabled={submitting || !hasUsableSelectedCampaign || !canGenerate}
+                    >
+                      AI生成
+                    </Button>
+                    <Button
+                      size="small"
+                      startIcon={<PublishOutlinedIcon />}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        openPublishLinkDialog(item);
+                      }}
+                      disabled={submitting || !hasUsableSelectedCampaign || !canCreatePublishLink}
+                    >
+                      创建发布计划
+                    </Button>
+                  </Stack>
+                </TableCell>
+              </TableRow>
+            );
+          })}
+        </TableBody>
+      </ProductTable>
+    );
+  };
+
+  const renderOverviewTab = () => (
+    <Grid container spacing={2}>
+      <Grid size={{ xs: 12, lg: 5 }}>
+        <Section title="战役摘要">
+          {!selectedCampaign ? (
+            <EmptyText>暂无选中的战役</EmptyText>
+          ) : (
+            <Stack spacing={1}>
+              <InfoRow label="目标" value={selectedCampaign.goal || '-'} />
+              <InfoRow label="产品" value={arrayText(selectedCampaign.products)} />
+              <InfoRow label="受众" value={arrayText(selectedCampaign.targetAudiences)} />
+              <InfoRow label="渠道" value={arrayText(selectedCampaign.channels)} />
+              <InfoRow label="账号范围" value={campaignScopeLabel(selectedCampaign)} />
+              <InfoRow label="预算" value={formatMoney(selectedCampaign.budgetCents, selectedCampaign.currency)} />
+              <InfoRow label="内容配额" value={String(selectedCampaign.contentQuota)} />
+            </Stack>
+          )}
+        </Section>
+      </Grid>
+      <Grid size={{ xs: 12, lg: 4 }}>
+        <Section title="当前计数">
+          {detailLoading ? (
+            <LoadingRow label="正在加载汇总" />
+          ) : (
+            <Stack spacing={1}>
+              <InfoRow label="排期" value={String(report?.calendarItemCount ?? calendarState.items.length)} />
+              <InfoRow label="内容" value={String(report?.contentCount ?? 0)} />
+              <InfoRow label="发布计划/任务" value={String(report?.publishJobCount ?? 0)} />
+              <InfoRow label="计划中" value={String(report?.plannedItemCount ?? 0)} />
+              <InfoRow label="已排程" value={String(report?.scheduledItemCount ?? 0)} />
+              <InfoRow label="已发布" value={String(report?.publishedItemCount ?? 0)} />
+            </Stack>
+          )}
+        </Section>
+      </Grid>
+      <Grid size={{ xs: 12, lg: 3 }}>
+        <Section title="下一步">
+          {nextActions.length === 0 ? (
+            <EmptyText>暂无待处理动作</EmptyText>
+          ) : (
+            <Stack spacing={1}>
+              {nextActions.map((action) => (
+                <Box key={action.id} sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 1, p: 1, minWidth: 0 }}>
+                  <Typography fontWeight={700} sx={secondaryTextSx}>
+                    {action.title}
+                  </Typography>
+                  <Typography variant="body2" color="text.secondary" sx={wrappingTextSx}>
+                    {action.detail}
+                  </Typography>
+                  {action.item && action.action && (
+                    <Button
+                      size="small"
+                      sx={{ mt: 0.75 }}
+                      startIcon={action.action === 'generate' ? <AutoAwesomeOutlinedIcon /> : <PublishOutlinedIcon />}
+                      onClick={() => (action.action === 'generate' ? openGenerationDialog(action.item!) : openPublishLinkDialog(action.item!))}
+                    >
+                      {action.action === 'generate' ? 'AI生成' : '创建发布计划'}
+                    </Button>
+                  )}
+                </Box>
+              ))}
+            </Stack>
+          )}
+        </Section>
+      </Grid>
+      <Grid size={{ xs: 12 }}>
+        <Section title="后端建议">
+          {report?.recommendations?.length ? (
+            <Grid container spacing={1.5}>
+              {report.recommendations.map((item, index) => (
+                <Grid key={`${item.type}_${index}`} size={{ xs: 12, md: 6, xl: 4 }}>
+                  <Card variant="outlined" sx={{ height: '100%' }}>
+                    <CardContent>
+                      <Stack spacing={0.75}>
+                        <Chip size="small" label={item.type || 'recommendation'} color="info" sx={{ alignSelf: 'flex-start' }} />
+                        <Typography fontWeight={700} sx={wrappingTextSx}>
+                          {item.title}
+                        </Typography>
+                        <Typography variant="body2" color="text.secondary" sx={secondaryTextSx}>
+                          {item.reason || '-'}
+                        </Typography>
+                      </Stack>
+                    </CardContent>
+                  </Card>
+                </Grid>
+              ))}
+            </Grid>
+          ) : (
+            <EmptyText>暂无建议</EmptyText>
+          )}
+        </Section>
+      </Grid>
+    </Grid>
+  );
+
+  const renderPlanTab = () => (
+    <Stack spacing={2}>
+      <Section
+        title="AI 计划草稿"
+        action={
+          <Button startIcon={<AutoAwesomeOutlinedIcon />} variant="contained" onClick={submitPlanDraft} disabled={draftLoading || !selectedCampaignId}>
+            {draftLoading ? '生成中' : 'AI 生成计划'}
+          </Button>
+        }
+      >
+        <Stack spacing={2}>
+          {planError && <Alert severity="error">{planError}</Alert>}
+          <Grid container spacing={1.5}>
+            <Grid size={{ xs: 12, md: 6 }}>
+              <TextField
+                size="small"
+                label="计划主题"
+                fullWidth
+                value={planForm.theme}
+                onChange={(event) => setPlanForm((current) => ({ ...current, theme: event.target.value }))}
+                disabled={!selectedCampaignId || draftLoading}
+              />
+            </Grid>
+            <Grid size={{ xs: 12, md: 6 }}>
+              <TextField
+                size="small"
+                label="内容类型"
+                fullWidth
+                value={planForm.contentTypes}
+                onChange={(event) => setPlanForm((current) => ({ ...current, contentTypes: event.target.value }))}
+                disabled={!selectedCampaignId || draftLoading}
+              />
+            </Grid>
+            <Grid size={{ xs: 12, md: 6 }}>
+              <TextField
+                size="small"
+                label="目标受众"
+                fullWidth
+                value={planForm.targetAudiences}
+                onChange={(event) => setPlanForm((current) => ({ ...current, targetAudiences: event.target.value }))}
+                placeholder="逗号分隔"
+                disabled={!selectedCampaignId || draftLoading}
+              />
+            </Grid>
+            <Grid size={{ xs: 12, md: 6 }}>
+              <TextField
+                size="small"
+                label="产品"
+                fullWidth
+                value={planForm.products}
+                onChange={(event) => setPlanForm((current) => ({ ...current, products: event.target.value }))}
+                placeholder="逗号分隔"
+                disabled={!selectedCampaignId || draftLoading}
+              />
+            </Grid>
+            <Grid size={{ xs: 12, md: 6 }}>
+              <TextField
+                size="small"
+                label="渠道"
+                fullWidth
+                value={planForm.channels}
+                onChange={(event) => setPlanForm((current) => ({ ...current, channels: event.target.value }))}
+                placeholder="逗号分隔"
+                disabled={!selectedCampaignId || draftLoading}
+              />
+            </Grid>
+            <Grid size={{ xs: 12, md: 6 }}>
+              <TextField
+                size="small"
+                label="成功指标"
+                fullWidth
+                value={planForm.successMetrics}
+                onChange={(event) => setPlanForm((current) => ({ ...current, successMetrics: event.target.value }))}
+                placeholder="逗号分隔"
+                disabled={!selectedCampaignId || draftLoading}
+              />
+            </Grid>
+            <Grid size={{ xs: 12, md: 4 }}>
+              <FormControl size="small" fullWidth disabled={!selectedCampaignId || draftLoading}>
+                <InputLabel>账号范围</InputLabel>
+                <Select
+                  label="账号范围"
+                  value={planForm.accountScopeMode}
+                  onChange={(event) => setPlanForm((current) => ({ ...current, accountScopeMode: event.target.value as AccountScopeMode }))}
+                >
+                  <MenuItem value="all">全部战役账号</MenuItem>
+                  <MenuItem value="custom">指定账号</MenuItem>
+                </Select>
+              </FormControl>
+            </Grid>
+            <Grid size={{ xs: 12, md: 8 }}>
+              <FormControl
+                size="small"
+                fullWidth
+                disabled={!selectedCampaignId || draftLoading || planForm.accountScopeMode !== 'custom' || campaignScopedAccounts.length === 0}
+              >
+                <InputLabel>账号范围账号</InputLabel>
+                <Select
+                  multiple
+                  label="账号范围账号"
+                  value={planForm.accountScopeMediaAccountIds}
+                  renderValue={(selected) => (selected as string[]).map((accountId) => accountName(data.mediaAccounts, accountId)).join(', ')}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    setPlanForm((current) => ({
+                      ...current,
+                      accountScopeMediaAccountIds: typeof value === 'string' ? value.split(',') : value,
+                    }));
+                  }}
+                >
+                  {campaignScopedAccounts.map((account) => (
+                    <MenuItem key={account.id} value={account.id}>
+                      <Checkbox checked={planForm.accountScopeMediaAccountIds.includes(account.id)} />
+                      <ListItemText primary={account.name} secondary={account.status} />
+                    </MenuItem>
+                  ))}
+                </Select>
+              </FormControl>
+            </Grid>
+            <Grid size={{ xs: 12 }}>
+              <TextField
+                size="small"
+                label="账号范围渠道"
+                fullWidth
+                value={planForm.accountScopeChannels}
+                onChange={(event) => setPlanForm((current) => ({ ...current, accountScopeChannels: event.target.value }))}
+                placeholder="逗号分隔，默认跟随渠道"
+                disabled={!selectedCampaignId || draftLoading}
+              />
+            </Grid>
+            <Grid size={{ xs: 12 }}>
+              <TextField
+                size="small"
+                label="约束"
+                fullWidth
+                value={planForm.constraints}
+                onChange={(event) => setPlanForm((current) => ({ ...current, constraints: event.target.value }))}
+                placeholder="逗号分隔"
+                disabled={!selectedCampaignId || draftLoading}
+              />
+            </Grid>
+            <Grid size={{ xs: 12, md: 4 }}>
+              <TextField
+                size="small"
+                label="计划开始"
+                type="datetime-local"
+                fullWidth
+                value={planForm.planningStartAt}
+                onChange={(event) => setPlanForm((current) => ({ ...current, planningStartAt: event.target.value }))}
+                InputLabelProps={{ shrink: true }}
+                disabled={!selectedCampaignId || draftLoading}
+              />
+            </Grid>
+            <Grid size={{ xs: 12, md: 4 }}>
+              <TextField
+                size="small"
+                label="计划结束"
+                type="datetime-local"
+                fullWidth
+                value={planForm.planningEndAt}
+                onChange={(event) => setPlanForm((current) => ({ ...current, planningEndAt: event.target.value }))}
+                InputLabelProps={{ shrink: true }}
+                disabled={!selectedCampaignId || draftLoading}
+              />
+            </Grid>
+            <Grid size={{ xs: 12, md: 4 }}>
+              <TextField
+                size="small"
+                label="操作备注"
+                fullWidth
+                value={planForm.operatorNotes}
+                onChange={(event) => setPlanForm((current) => ({ ...current, operatorNotes: event.target.value }))}
+                disabled={!selectedCampaignId || draftLoading}
+              />
+            </Grid>
+          </Grid>
+          {planDraft && (
+            <Stack spacing={1}>
+              <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+                <Chip size="small" label={`主题：${planDraft.theme}`} color="primary" />
+                <Chip size="small" label={`选题 ${draftTopics.length}`} />
+                <Chip size="small" label={`排期 ${draftCalendarItems.length}`} />
+                <Chip size="small" label={planDraft.provenance.previewOnly ? '预览草稿' : '可落地草稿'} color="info" />
+              </Stack>
+              {planDraft.warnings.length > 0 && <Alert severity="warning">{planDraft.warnings.join(' / ')}</Alert>}
+              <Typography variant="body2" color="text.secondary" sx={wrappingTextSx}>
+                副作用：{planDraft.provenance.sideEffects.join(', ') || '无'}
+              </Typography>
+              {planDraftMismatched && <Alert severity="warning">当前计划草稿属于其他战役，请切回原战役或重新生成计划。</Alert>}
+            </Stack>
+          )}
+        </Stack>
+      </Section>
+
+      <Section
+        title="草稿选题"
+        action={
+          <Button
+            startIcon={<FactCheckOutlinedIcon />}
+            variant="contained"
+            onClick={submitPlanConfirmation}
+            disabled={draftConfirming || !planDraft || planDraftMismatched || acceptedCalendarClientIds.length === 0}
+          >
+            {draftConfirming ? '确认中' : '确认选中计划'}
+          </Button>
+        }
+      >
+        {!planDraft ? (
+          <EmptyText>暂无计划草稿</EmptyText>
+        ) : draftTopics.length === 0 ? (
+          <EmptyText>草稿中暂无选题</EmptyText>
+        ) : (
+          <ProductTable minWidth={980} size="small">
+            <TableHead>
+              <TableRow>
+                <TableCell>选择</TableCell>
+                <TableCell>标题</TableCell>
+                <TableCell>摘要</TableCell>
+                <TableCell>类型</TableCell>
+                <TableCell>受众</TableCell>
+                <TableCell>漏斗</TableCell>
+                <TableCell>关键词</TableCell>
+                <TableCell>状态</TableCell>
+              </TableRow>
+            </TableHead>
+            <TableBody>
+              {draftTopics.map((topic) => (
+                <TableRow key={topic.clientId} hover>
+                  <TableCell>
+                    <Checkbox
+                      checked={acceptedTopicClientIds.includes(topic.clientId)}
+                      onChange={() => toggleAcceptedTopic(topic.clientId)}
+                      disabled={draftConfirming}
+                    />
+                  </TableCell>
+                  <TableCell sx={{ minWidth: 180 }}>
+                    <TextField
+                      size="small"
+                      value={topic.title}
+                      onChange={(event) => updateDraftTopic(topic.clientId, { title: event.target.value })}
+                      disabled={draftConfirming}
+                    />
+                  </TableCell>
+                  <TableCell sx={{ minWidth: 220 }}>
+                    <TextField
+                      size="small"
+                      value={topic.brief}
+                      onChange={(event) => updateDraftTopic(topic.clientId, { brief: event.target.value })}
+                      multiline
+                      minRows={2}
+                      disabled={draftConfirming}
+                    />
+                  </TableCell>
+                  <TableCell sx={{ minWidth: 140 }}>
+                    <TextField
+                      size="small"
+                      value={topic.contentType}
+                      onChange={(event) => updateDraftTopic(topic.clientId, { contentType: event.target.value })}
+                      disabled={draftConfirming}
+                    />
+                  </TableCell>
+                  <TableCell sx={{ minWidth: 160 }}>
+                    <TextField
+                      size="small"
+                      value={topic.targetAudience}
+                      onChange={(event) => updateDraftTopic(topic.clientId, { targetAudience: event.target.value })}
+                      disabled={draftConfirming}
+                    />
+                  </TableCell>
+                  <TableCell sx={{ minWidth: 130 }}>
+                    <TextField
+                      size="small"
+                      value={topic.funnelStage}
+                      onChange={(event) => updateDraftTopic(topic.clientId, { funnelStage: event.target.value })}
+                      disabled={draftConfirming}
+                    />
+                  </TableCell>
+                  <TableCell sx={{ minWidth: 180 }}>
+                    <TextField
+                      size="small"
+                      value={topic.keywords.join(', ')}
+                      onChange={(event) => updateDraftTopic(topic.clientId, { keywords: commaValue(event.target.value) })}
+                      disabled={draftConfirming}
+                    />
+                  </TableCell>
+                  <TableCell sx={{ minWidth: 120 }}>
+                    <FormControl size="small" fullWidth disabled={draftConfirming}>
+                      <Select
+                        value={topic.status}
+                        onChange={(event) => updateDraftTopic(topic.clientId, { status: event.target.value as CampaignTopicStatus })}
+                      >
+                        <MenuItem value="idea">idea</MenuItem>
+                        <MenuItem value="planned">planned</MenuItem>
+                      </Select>
+                    </FormControl>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </ProductTable>
+        )}
+      </Section>
+
+      <Section title="草稿排期">
+        {!planDraft ? (
+          <EmptyText>暂无排期草稿</EmptyText>
+        ) : draftCalendarItems.length === 0 ? (
+          <EmptyText>草稿中暂无排期</EmptyText>
+        ) : (
+          <ProductTable minWidth={1180} size="small">
+            <TableHead>
+              <TableRow>
+                <TableCell>选择</TableCell>
+                <TableCell>标题</TableCell>
+                <TableCell>选题</TableCell>
+                <TableCell>账号</TableCell>
+                <TableCell>渠道</TableCell>
+                <TableCell>类型</TableCell>
+                <TableCell>开始</TableCell>
+                <TableCell>结束</TableCell>
+                <TableCell>审核</TableCell>
+              </TableRow>
+            </TableHead>
+            <TableBody>
+              {draftCalendarItems.map((item) => (
+                <TableRow key={item.clientId} hover>
+                  <TableCell>
+                    <Checkbox
+                      checked={acceptedCalendarClientIds.includes(item.clientId)}
+                      onChange={() => toggleAcceptedCalendar(item)}
+                      disabled={draftConfirming}
+                    />
+                  </TableCell>
+                  <TableCell sx={{ minWidth: 220 }}>
+                    <Stack spacing={1}>
+                      <TextField
+                        size="small"
+                        value={item.title}
+                        onChange={(event) => updateDraftCalendarItem(item.clientId, { title: event.target.value })}
+                        disabled={draftConfirming}
+                      />
+                      <TextField
+                        size="small"
+                        value={item.brief}
+                        onChange={(event) => updateDraftCalendarItem(item.clientId, { brief: event.target.value })}
+                        multiline
+                        minRows={2}
+                        disabled={draftConfirming}
+                      />
+                    </Stack>
+                  </TableCell>
+                  <TableCell sx={{ minWidth: 170 }}>
+                    <FormControl size="small" fullWidth disabled={draftConfirming || draftTopics.length === 0}>
+                      <Select
+                        value={item.topicClientId}
+                        onChange={(event) => updateDraftCalendarItem(item.clientId, { topicClientId: String(event.target.value) })}
+                      >
+                        {draftTopics.map((topic) => (
+                          <MenuItem key={topic.clientId} value={topic.clientId}>
+                            {topic.title || topic.clientId}
+                          </MenuItem>
+                        ))}
+                      </Select>
+                    </FormControl>
+                  </TableCell>
+                  <TableCell sx={{ minWidth: 170 }}>
+                    <FormControl size="small" fullWidth disabled={draftConfirming || campaignScopedAccounts.length === 0}>
+                      <Select
+                        value={item.mediaAccountId}
+                        onChange={(event) => updateDraftCalendarItem(item.clientId, { mediaAccountId: String(event.target.value) })}
+                      >
+                        <MenuItem value="">暂不指定</MenuItem>
+                        {campaignScopedAccounts.map((account) => (
+                          <MenuItem key={account.id} value={account.id}>
+                            {account.name}
+                          </MenuItem>
+                        ))}
+                      </Select>
+                    </FormControl>
+                  </TableCell>
+                  <TableCell sx={{ minWidth: 140 }}>
+                    {campaignChannelOptions.length > 0 ? (
+                      <FormControl size="small" fullWidth disabled={draftConfirming}>
+                        <Select
+                          value={item.channel}
+                          onChange={(event) => updateDraftCalendarItem(item.clientId, { channel: String(event.target.value) })}
+                        >
+                          {campaignChannelOptions.map((channel) => (
+                            <MenuItem key={channel} value={channel}>
+                              {channel}
+                            </MenuItem>
+                          ))}
+                        </Select>
+                      </FormControl>
+                    ) : (
+                      <TextField
+                        size="small"
+                        value={item.channel}
+                        onChange={(event) => updateDraftCalendarItem(item.clientId, { channel: event.target.value })}
+                        disabled={draftConfirming}
+                      />
+                    )}
+                  </TableCell>
+                  <TableCell sx={{ minWidth: 150 }}>
+                    <TextField
+                      size="small"
+                      value={item.contentType}
+                      onChange={(event) => updateDraftCalendarItem(item.clientId, { contentType: event.target.value })}
+                      disabled={draftConfirming}
+                    />
+                  </TableCell>
+                  <TableCell sx={{ minWidth: 170 }}>
+                    <TextField
+                      size="small"
+                      type="datetime-local"
+                      value={isoToDatetimeLocalInput(item.publishWindowStartAt)}
+                      onChange={(event) =>
+                        updateDraftCalendarItem(item.clientId, { publishWindowStartAt: datetimeLocalToISOString(event.target.value) ?? null })
+                      }
+                      InputLabelProps={{ shrink: true }}
+                      disabled={draftConfirming}
+                    />
+                  </TableCell>
+                  <TableCell sx={{ minWidth: 170 }}>
+                    <TextField
+                      size="small"
+                      type="datetime-local"
+                      value={isoToDatetimeLocalInput(item.publishWindowEndAt)}
+                      onChange={(event) =>
+                        updateDraftCalendarItem(item.clientId, { publishWindowEndAt: datetimeLocalToISOString(event.target.value) ?? null })
+                      }
+                      InputLabelProps={{ shrink: true }}
+                      disabled={draftConfirming}
+                    />
+                  </TableCell>
+                  <TableCell sx={{ minWidth: 170 }}>
+                    <Stack spacing={0.5}>
+                      <Stack direction="row" spacing={0.5} alignItems="center">
+                        <Checkbox
+                          size="small"
+                          checked={item.approvalRequired}
+                          onChange={(event) =>
+                            updateDraftCalendarItem(item.clientId, {
+                              approvalRequired: event.target.checked,
+                              approvalStatus: event.target.checked ? item.approvalStatus || 'pending' : 'not_required',
+                            })
+                          }
+                          disabled={draftConfirming}
+                        />
+                        <Typography variant="body2">需要审核</Typography>
+                      </Stack>
+                      <FormControl size="small" fullWidth disabled={draftConfirming || !item.approvalRequired}>
+                        <Select
+                          value={item.approvalStatus || (item.approvalRequired ? 'pending' : 'not_required')}
+                          onChange={(event) => updateDraftCalendarItem(item.clientId, { approvalStatus: String(event.target.value) })}
+                        >
+                          <MenuItem value="pending">pending</MenuItem>
+                          <MenuItem value="approved">approved</MenuItem>
+                          <MenuItem value="rejected">rejected</MenuItem>
+                          <MenuItem value="not_required">not_required</MenuItem>
+                        </Select>
+                      </FormControl>
+                    </Stack>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </ProductTable>
+        )}
+      </Section>
+    </Stack>
+  );
+
+  const renderTopicsTab = () => (
+    <Grid container spacing={2}>
+      <Grid size={{ xs: 12, lg: 4 }}>
+        <Section title="新增选题">
+          <Stack spacing={1.5}>
+            <TextField size="small" label="标题" value={topicForm.title} onChange={(event) => setTopicForm((current) => ({ ...current, title: event.target.value }))} disabled={!selectedCampaignId || submitting} />
+            <TextField size="small" label="摘要" value={topicForm.brief} onChange={(event) => setTopicForm((current) => ({ ...current, brief: event.target.value }))} multiline minRows={2} disabled={!selectedCampaignId || submitting} />
+            <TextField size="small" label="内容类型" value={topicForm.contentType} onChange={(event) => setTopicForm((current) => ({ ...current, contentType: event.target.value }))} disabled={!selectedCampaignId || submitting} />
+            <TextField size="small" label="目标受众" value={topicForm.targetAudience} onChange={(event) => setTopicForm((current) => ({ ...current, targetAudience: event.target.value }))} disabled={!selectedCampaignId || submitting} />
+            <TextField size="small" label="漏斗阶段" value={topicForm.funnelStage} onChange={(event) => setTopicForm((current) => ({ ...current, funnelStage: event.target.value }))} disabled={!selectedCampaignId || submitting} />
+            <TextField size="small" label="关键词" value={topicForm.keywords} onChange={(event) => setTopicForm((current) => ({ ...current, keywords: event.target.value }))} disabled={!selectedCampaignId || submitting} />
+            <Button startIcon={<AddIcon />} variant="contained" onClick={submitTopic} disabled={submitting || !selectedCampaignId || !topicForm.title.trim()}>
+              创建选题
+            </Button>
+          </Stack>
+        </Section>
+      </Grid>
+      <Grid size={{ xs: 12, lg: 8 }}>
+        <Section title="已确认选题">
+          {detailLoading ? (
+            <LoadingRow label="正在加载选题" />
+          ) : topicsState.items.length === 0 ? (
+            <EmptyText>暂无选题</EmptyText>
+          ) : (
+            <ProductTable minWidth={880} size="small">
+              <TableHead>
+                <TableRow>
+                  <TableCell>标题</TableCell>
+                  <TableCell>类型</TableCell>
+                  <TableCell>受众</TableCell>
+                  <TableCell>漏斗</TableCell>
+                  <TableCell>关键词</TableCell>
+                  <TableCell>状态</TableCell>
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {topicsState.items.map((topic) => (
+                  <TableRow key={topic.id} hover>
+                    <TableCell sx={{ minWidth: 220 }}>
+                      <Typography fontWeight={700} sx={wrappingTextSx}>
+                        {topic.title}
+                      </Typography>
+                      <Typography variant="body2" color="text.secondary" sx={secondaryTextSx}>
+                        {topic.brief || topic.id}
+                      </Typography>
+                    </TableCell>
+                    <TableCell sx={{ minWidth: 130 }}>{topic.contentType || '-'}</TableCell>
+                    <TableCell sx={{ minWidth: 160 }}>{topic.targetAudience || '-'}</TableCell>
+                    <TableCell sx={{ minWidth: 120 }}>{topic.funnelStage || '-'}</TableCell>
+                    <TableCell sx={{ minWidth: 180 }}>{topic.keywords.join(', ') || '-'}</TableCell>
+                    <TableCell>
+                      <Chip size="small" label={topic.status} color={statusColor(topic.status)} />
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </ProductTable>
+          )}
+        </Section>
+      </Grid>
+    </Grid>
+  );
+
+  const renderContentTab = () => (
+    <Stack spacing={2}>
+      <Section
+        title="内容动作"
+        action={
+          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
+            <Button startIcon={<AddIcon />} variant="outlined" onClick={openCalendarDialog} disabled={!hasUsableSelectedCampaign}>
+              手动创建排期
+            </Button>
+            <Button startIcon={<PlaylistAddCheckOutlinedIcon />} variant="contained" onClick={openEnrollmentDialog} disabled={!hasUsableSelectedCampaign || data.contents.length === 0}>
+              加入已有内容
+            </Button>
+          </Stack>
+        }
+      >
+        <Grid container spacing={1.5}>
+          <Grid size={{ xs: 12, sm: 4 }}>
+            <InfoRow label="待生成" value={String(rowsWithoutContent.length)} />
+          </Grid>
+          <Grid size={{ xs: 12, sm: 4 }}>
+            <InfoRow label="已绑定内容" value={String(contentBackedItems.length)} />
+          </Grid>
+          <Grid size={{ xs: 12, sm: 4 }}>
+            <InfoRow label="工作区内容" value={String(data.contents.length)} />
+          </Grid>
+        </Grid>
+      </Section>
+      <Section title="内容日历行">{renderCalendarRows(contentBackedItems, 'content')}</Section>
+      <Section title="待生成日历行">{renderCalendarRows(rowsWithoutContent, 'all')}</Section>
+    </Stack>
+  );
+
+  const renderPublishTab = () => (
+    <Stack spacing={2}>
+      <Section title="发布就绪">
+        <Grid container spacing={1.5}>
+          <Grid size={{ xs: 12, sm: 3 }}>
+            <InfoRow label="可创建发布计划" value={String(publishReadyItems.length)} />
+          </Grid>
+          <Grid size={{ xs: 12, sm: 3 }}>
+            <InfoRow label="已排程" value={String(report?.scheduledItemCount ?? 0)} />
+          </Grid>
+          <Grid size={{ xs: 12, sm: 3 }}>
+            <InfoRow label="已发布" value={String(report?.publishedItemCount ?? 0)} />
+          </Grid>
+          <Grid size={{ xs: 12, sm: 3 }}>
+            <InfoRow label="异常" value={String(report?.failedItemCount ?? 0)} />
+          </Grid>
+        </Grid>
+      </Section>
+      <Section title="发布排期">{renderCalendarRows(calendarState.items, 'publish')}</Section>
+    </Stack>
+  );
+
+  const renderAccountsTab = () => (
+    <Grid container spacing={2}>
+      <Grid size={{ xs: 12, lg: 4 }}>
+        <Section title="账号范围">
+          {!selectedCampaign ? (
+            <EmptyText>暂无选中的战役</EmptyText>
+          ) : (
+            <Stack spacing={1.25}>
+              <InfoRow label="范围" value={campaignScopeLabel(selectedCampaign)} />
+              <InfoRow label="渠道" value={arrayText(selectedCampaign.channels)} />
+              <InfoRow label="可用账号" value={String(campaignScopedAccounts.length)} />
+              <Divider />
+              <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+                {selectedCampaign.mediaAccountIds.length === 0 ? (
+                  <Chip size="small" label="全部账号" color="primary" />
+                ) : (
+                  selectedCampaign.mediaAccountIds.map((accountId) => (
+                    <Chip key={accountId} size="small" label={accountName(data.mediaAccounts, accountId)} color={accountScopedIds.has(accountId) ? 'primary' : 'error'} />
+                  ))
+                )}
+              </Stack>
+            </Stack>
+          )}
+        </Section>
+      </Grid>
+      <Grid size={{ xs: 12, lg: 8 }}>
+        <Section title="账号覆盖">
+          {campaignScopedAccounts.length === 0 ? (
+            <EmptyText>当前工作区暂无媒体账号</EmptyText>
+          ) : (
+            <ProductTable minWidth={820} size="small">
+              <TableHead>
+                <TableRow>
+                  <TableCell>账号</TableCell>
+                  <TableCell>状态</TableCell>
+                  <TableCell>健康</TableCell>
+                  <TableCell>排期</TableCell>
+                  <TableCell>内容</TableCell>
+                  <TableCell>发布链路</TableCell>
+                  <TableCell>上次同步</TableCell>
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {accountCoverage.map(({ account, plannedCount, contentCount, publishLinkedCount }) => (
+                  <TableRow key={account.id} hover>
+                    <TableCell sx={{ minWidth: 180 }}>
+                      <Typography fontWeight={700} sx={wrappingTextSx}>
+                        {account.name}
+                      </Typography>
+                      <Typography variant="body2" color="text.secondary" sx={secondaryTextSx}>
+                        {account.positioning || account.platformId}
+                      </Typography>
+                    </TableCell>
+                    <TableCell>
+                      <Chip size="small" label={account.status || '-'} color={statusColor(account.status || '')} />
+                    </TableCell>
+                    <TableCell sx={{ minWidth: 160 }}>
+                      <Typography variant="body2" sx={wrappingTextSx}>
+                        {account.healthStatus || '-'}
+                      </Typography>
+                      <Typography variant="body2" color="text.secondary" sx={secondaryTextSx}>
+                        {account.healthNotes || account.lastSyncMessage || '-'}
+                      </Typography>
+                    </TableCell>
+                    <TableCell>{plannedCount}</TableCell>
+                    <TableCell>{contentCount}</TableCell>
+                    <TableCell>{publishLinkedCount}</TableCell>
+                    <TableCell sx={{ minWidth: 150 }}>{account.lastMetricsSyncedAt ? formatDate(account.lastMetricsSyncedAt) : '-'}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </ProductTable>
+          )}
+        </Section>
+      </Grid>
+      <Grid size={{ xs: 12 }}>
+        <Section title="渠道覆盖">
+          {channelCoverage.length === 0 ? (
+            <EmptyText>当前战役未限制渠道</EmptyText>
+          ) : (
+            <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+              {channelCoverage.map((item) => (
+                <Chip key={item.channel} label={`${item.channel}: ${item.plannedCount}`} color={item.plannedCount > 0 ? 'success' : 'warning'} />
+              ))}
+            </Stack>
+          )}
+        </Section>
+      </Grid>
+    </Grid>
+  );
+
+  const renderReviewTab = () => (
+    <Grid container spacing={2}>
+      <Grid size={{ xs: 12, lg: 5 }}>
+        <Section title="审核阻塞">
+          {approvalBlockers.length === 0 ? (
+            <EmptyText>暂无审核阻塞</EmptyText>
+          ) : (
+            <Stack spacing={1}>
+              {approvalBlockers.map((item) => (
+                <Box key={item.id} sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 1, p: 1, minWidth: 0 }}>
+                  <Typography fontWeight={700} sx={wrappingTextSx}>
+                    {item.title}
+                  </Typography>
+                  <Typography variant="body2" color="text.secondary" sx={wrappingTextSx}>
+                    {item.approvalStatus || 'pending'} / {item.contentId ? contentName(data.contents, item.contentId) : '未绑定内容'}
+                  </Typography>
+                </Box>
+              ))}
+            </Stack>
+          )}
+        </Section>
+      </Grid>
+      <Grid size={{ xs: 12, lg: 7 }}>
+        <Section title="复盘摘要">
+          {detailLoading ? (
+            <LoadingRow label="正在加载复盘数据" />
+          ) : !report ? (
+            <EmptyText>暂无复盘摘要</EmptyText>
+          ) : (
+            <Stack spacing={2}>
+              <Grid container spacing={1.5}>
+                {Object.entries(report.statusCounts).map(([status, count]) => (
+                  <Grid key={status} size={{ xs: 12, sm: 6, md: 4 }}>
+                    <InfoRow label={status} value={String(count)} />
+                  </Grid>
+                ))}
+                {Object.keys(report.statusCounts).length === 0 && (
+                  <Grid size={{ xs: 12 }}>
+                    <EmptyText>暂无状态计数</EmptyText>
+                  </Grid>
+                )}
+              </Grid>
+              <Divider />
+              <Typography fontWeight={700}>指标合计</Typography>
+              <Grid container spacing={1.5}>
+                {Object.entries(report.metricTotals).map(([name, value]) => (
+                  <Grid key={name} size={{ xs: 12, sm: 6, md: 4 }}>
+                    <InfoRow label={name} value={formatNumber(value)} />
+                  </Grid>
+                ))}
+                {Object.keys(report.metricTotals).length === 0 && (
+                  <Grid size={{ xs: 12 }}>
+                    <EmptyText>暂无指标合计</EmptyText>
+                  </Grid>
+                )}
+              </Grid>
+              <Divider />
+              <Typography fontWeight={700}>Rollup</Typography>
+              {report.rollups.length === 0 ? (
+                <EmptyText>暂无 rollup 记录</EmptyText>
+              ) : (
+                <ProductTable minWidth={760} size="small">
+                  <TableHead>
+                    <TableRow>
+                      <TableCell>周期</TableCell>
+                      <TableCell>内容</TableCell>
+                      <TableCell>已排程</TableCell>
+                      <TableCell>已发布</TableCell>
+                      <TableCell>失败</TableCell>
+                      <TableCell>互动</TableCell>
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>
+                    {report.rollups.map((rollup) => (
+                      <TableRow key={rollup.id} hover>
+                        <TableCell sx={{ minWidth: 180 }}>
+                          {formatDate(rollup.periodStart)} - {formatDate(rollup.periodEnd)}
+                        </TableCell>
+                        <TableCell>{rollup.contentCount}</TableCell>
+                        <TableCell>{rollup.scheduledCount}</TableCell>
+                        <TableCell>{rollup.publishedCount}</TableCell>
+                        <TableCell>{rollup.failedCount}</TableCell>
+                        <TableCell>{formatNumber(rollup.engagementCount)}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </ProductTable>
+              )}
+            </Stack>
+          )}
+        </Section>
+      </Grid>
+    </Grid>
+  );
+
+  const renderActiveTab = () => {
+    switch (activeTab) {
+      case 'overview':
+        return renderOverviewTab();
+      case 'plan':
+        return renderPlanTab();
+      case 'topics':
+        return renderTopicsTab();
+      case 'content':
+        return renderContentTab();
+      case 'publish':
+        return renderPublishTab();
+      case 'accounts':
+        return renderAccountsTab();
+      case 'review':
+        return renderReviewTab();
+      default:
+        return null;
+    }
+  };
+
+  const commandErrors = [pageError, campaignState.error, ...detailErrors].filter(Boolean) as string[];
+
+  return (
+    <Stack spacing={3}>
+      <Section
+        title="战役工作台"
+        action={
+          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
+            <Button startIcon={<AddIcon />} variant="contained" onClick={() => setCampaignDialogOpen(true)} disabled={campaignState.loading}>
+              新建战役
+            </Button>
+            <Button
+              startIcon={<AutoAwesomeOutlinedIcon />}
+              variant="outlined"
+              onClick={() => {
+                setActiveTab('plan');
+                void submitPlanDraft();
+              }}
+              disabled={!hasUsableSelectedCampaign || draftLoading}
+            >
+              AI 生成计划
+            </Button>
+            <Button startIcon={<PlaylistAddCheckOutlinedIcon />} variant="outlined" onClick={openEnrollmentDialog} disabled={!hasUsableSelectedCampaign || data.contents.length === 0}>
+              加入已有内容
+            </Button>
+            <Button startIcon={<AutorenewIcon />} onClick={() => void refreshWorkbench()} disabled={campaignState.loading || detailLoading}>
+              刷新
+            </Button>
+          </Stack>
+        }
+      >
+        <Stack spacing={2}>
+          {commandErrors.map((message, index) => (
+            <Alert key={`${message}_${index}`} severity="error">
+              {message}
+            </Alert>
+          ))}
+          <Grid container spacing={2} alignItems="stretch">
+            <Grid size={{ xs: 12, md: 4 }}>
+              <FormControl size="small" fullWidth disabled={campaignState.loading || campaignState.items.length === 0}>
+                <InputLabel>战役</InputLabel>
+                <Select label="战役" value={selectedCampaignId} onChange={(event) => setSelectedCampaignId(String(event.target.value))}>
+                  {campaignState.items.map((campaign) => (
+                    <MenuItem key={campaign.id} value={campaign.id}>
+                      {campaign.name}
+                    </MenuItem>
+                  ))}
+                </Select>
+              </FormControl>
+            </Grid>
+            <Grid size={{ xs: 12, md: 8 }}>
+              {!selectedCampaign ? (
+                campaignState.loading ? (
+                  <LoadingRow label="正在加载战役" />
+                ) : (
+                  <EmptyText>暂无战役</EmptyText>
+                )
+              ) : (
+                <Stack spacing={1}>
+                  <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap alignItems="center">
+                    <Chip size="small" label={selectedCampaign.status} color={statusColor(selectedCampaign.status)} />
+                    <Chip size="small" label={campaignScopeLabel(selectedCampaign)} />
+                    <Chip size="small" label={`预算 ${formatMoney(selectedCampaign.budgetCents, selectedCampaign.currency)}`} />
+                    <Chip size="small" label={`内容 ${selectedCampaign.contentQuota}`} />
+                  </Stack>
+                  <Typography fontWeight={700} sx={wrappingTextSx}>
+                    {selectedCampaign.name}
+                  </Typography>
+                  <Typography variant="body2" color="text.secondary" sx={secondaryTextSx}>
+                    {selectedCampaign.goal || selectedCampaign.description || selectedCampaign.id}
+                  </Typography>
+                </Stack>
+              )}
+            </Grid>
+          </Grid>
+        </Stack>
+      </Section>
+
+      <Grid container spacing={2}>
+        <MetricCard label="战役" value={campaignState.items.length} helper="跨账号内容项目" />
+        <MetricCard label="排期" value={calendarState.items.length} helper="选中战役日历项" />
+        <MetricCard label="内容" value={report?.contentCount ?? 0} helper="已加入的去重内容" />
+        <MetricCard label="已排程" value={report?.scheduledItemCount ?? 0} helper="选中战役排程项" />
+        <MetricCard label="已发布" value={report?.publishedItemCount ?? 0} helper="选中战役发布产出" />
+        <MetricCard label="异常" value={report?.failedItemCount ?? 0} helper="选中战役失败项" tone={(report?.failedItemCount ?? 0) > 0 ? 'error' : 'primary'} />
+      </Grid>
+
+      <Box sx={{ borderBottom: 1, borderColor: 'divider' }}>
+        <Tabs
+          value={activeTab}
+          onChange={(_, value: CampaignTab) => setActiveTab(value)}
+          variant="scrollable"
+          scrollButtons="auto"
+          allowScrollButtonsMobile
+        >
+          {(Object.keys(campaignTabLabels) as CampaignTab[]).map((tab) => (
+            <Tab key={tab} value={tab} label={campaignTabLabels[tab]} />
+          ))}
+        </Tabs>
+      </Box>
+
+      {renderActiveTab()}
+
+      <Dialog open={campaignDialogOpen} onClose={() => !submitting && setCampaignDialogOpen(false)} fullWidth maxWidth="md" fullScreen={fullScreenDialog}>
+        <DialogTitle>新建战役</DialogTitle>
+        <DialogContent>
+          <Stack spacing={2} sx={{ pt: 1 }}>
+            <TextField size="small" label="名称" value={campaignForm.name} onChange={(event) => setCampaignForm((current) => ({ ...current, name: event.target.value }))} disabled={submitting} />
+            <TextField size="small" label="目标" value={campaignForm.goal} onChange={(event) => setCampaignForm((current) => ({ ...current, goal: event.target.value }))} multiline minRows={2} disabled={submitting} />
+            <TextField size="small" label="产品" value={campaignForm.products} onChange={(event) => setCampaignForm((current) => ({ ...current, products: event.target.value }))} placeholder="逗号分隔" disabled={submitting} />
+            <TextField size="small" label="目标受众" value={campaignForm.targetAudiences} onChange={(event) => setCampaignForm((current) => ({ ...current, targetAudiences: event.target.value }))} placeholder="逗号分隔" disabled={submitting} />
+            <TextField size="small" label="渠道" value={campaignForm.channels} onChange={(event) => setCampaignForm((current) => ({ ...current, channels: event.target.value }))} placeholder="逗号分隔" disabled={submitting} />
+            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
+              <TextField size="small" label="预算分" value={campaignForm.budgetCents} onChange={(event) => setCampaignForm((current) => ({ ...current, budgetCents: event.target.value }))} type="number" disabled={submitting} />
+              <TextField size="small" label="内容配额" value={campaignForm.contentQuota} onChange={(event) => setCampaignForm((current) => ({ ...current, contentQuota: event.target.value }))} type="number" disabled={submitting} />
+            </Stack>
+            <FormControl size="small" fullWidth disabled={submitting}>
+              <InputLabel>账号范围</InputLabel>
+              <Select
+                label="账号范围"
+                value={campaignForm.accountScopeMode}
+                onChange={(event) => setCampaignForm((current) => ({ ...current, accountScopeMode: event.target.value as AccountScopeMode }))}
+              >
+                <MenuItem value="all">全部工作区账号（不限制）</MenuItem>
+                <MenuItem value="custom">指定媒体账号</MenuItem>
+              </Select>
+            </FormControl>
+            {campaignForm.accountScopeMode === 'custom' && (
+              <FormControl size="small" fullWidth disabled={submitting || data.mediaAccounts.length === 0}>
+                <InputLabel>媒体账号</InputLabel>
+                <Select
+                  multiple
+                  label="媒体账号"
+                  value={campaignForm.mediaAccountIds}
+                  renderValue={(selected) => (selected as string[]).map((accountId) => accountName(data.mediaAccounts, accountId)).join(', ')}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    setCampaignForm((current) => ({
+                      ...current,
+                      mediaAccountIds: typeof value === 'string' ? value.split(',') : value,
+                    }));
+                  }}
+                >
+                  {data.mediaAccounts.map((account) => (
+                    <MenuItem key={account.id} value={account.id}>
+                      <Checkbox checked={campaignForm.mediaAccountIds.includes(account.id)} />
+                      <ListItemText primary={account.name} secondary={account.status} />
+                    </MenuItem>
+                  ))}
+                </Select>
+              </FormControl>
+            )}
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setCampaignDialogOpen(false)} disabled={submitting}>
+            取消
+          </Button>
+          <Button startIcon={<AddIcon />} variant="contained" onClick={submitCampaign} disabled={submitting || !campaignForm.name.trim()}>
+            {submitting ? '创建中' : '创建战役'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog open={calendarDialogOpen} onClose={() => !submitting && closeCalendarDialog()} fullWidth maxWidth="md" fullScreen={fullScreenDialog}>
+        <DialogTitle>手动创建排期</DialogTitle>
+        <DialogContent>
+          <Stack spacing={2} sx={{ pt: 1 }}>
+            {calendarDialogError && <Alert severity="error">{calendarDialogError}</Alert>}
+            <TextField size="small" label="排期标题" value={calendarForm.title} onChange={(event) => { setCalendarDialogError(null); setCalendarForm((current) => ({ ...current, title: event.target.value })); }} disabled={!selectedCampaignId || submitting} />
+            <TextField size="small" label="摘要" value={calendarForm.brief} onChange={(event) => { setCalendarDialogError(null); setCalendarForm((current) => ({ ...current, brief: event.target.value })); }} multiline minRows={2} disabled={!selectedCampaignId || submitting} />
+            <FormControl size="small" fullWidth disabled={!selectedCampaignId || submitting || topicsState.items.length === 0}>
+              <InputLabel>关联选题</InputLabel>
+              <Select label="关联选题" value={calendarForm.topicId} onChange={(event) => { setCalendarDialogError(null); setCalendarForm((current) => ({ ...current, topicId: String(event.target.value) })); }}>
+                <MenuItem value="">暂不关联</MenuItem>
+                {topicsState.items.map((topic) => (
+                  <MenuItem key={topic.id} value={topic.id}>
+                    {topic.title}
+                  </MenuItem>
+                ))}
+              </Select>
+            </FormControl>
+            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
+              <TextField size="small" label="内容类型" value={calendarForm.contentType} onChange={(event) => { setCalendarDialogError(null); setCalendarForm((current) => ({ ...current, contentType: event.target.value })); }} disabled={!selectedCampaignId || submitting} fullWidth />
+              {campaignChannelOptions.length > 0 ? (
+                <FormControl size="small" fullWidth disabled={!selectedCampaignId || submitting}>
+                  <InputLabel>渠道</InputLabel>
+                  <Select label="渠道" value={calendarForm.channel} onChange={(event) => { setCalendarDialogError(null); setCalendarForm((current) => ({ ...current, channel: String(event.target.value) })); }}>
+                    {campaignChannelOptions.map((channel) => (
+                      <MenuItem key={channel} value={channel}>
+                        {channel}
+                      </MenuItem>
+                    ))}
+                  </Select>
+                </FormControl>
+              ) : (
+                <TextField size="small" label="渠道" value={calendarForm.channel} onChange={(event) => { setCalendarDialogError(null); setCalendarForm((current) => ({ ...current, channel: event.target.value })); }} disabled={!selectedCampaignId || submitting} fullWidth />
+              )}
+            </Stack>
+            <FormControl size="small" fullWidth disabled={!selectedCampaignId || submitting || campaignScopedAccounts.length === 0}>
+              <InputLabel>媒体账号</InputLabel>
+              <Select label="媒体账号" value={calendarForm.mediaAccountId} onChange={(event) => { setCalendarDialogError(null); setCalendarForm((current) => ({ ...current, mediaAccountId: String(event.target.value) })); }}>
+                <MenuItem value="">暂不指定</MenuItem>
+                {campaignScopedAccounts.map((account) => (
+                  <MenuItem key={account.id} value={account.id}>
+                    {account.name}
+                  </MenuItem>
+                ))}
+              </Select>
+            </FormControl>
+            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
+              <TextField size="small" label="发布时间窗开始" type="datetime-local" value={calendarForm.publishWindowStartAt} onChange={(event) => { setCalendarDialogError(null); setCalendarForm((current) => ({ ...current, publishWindowStartAt: event.target.value })); }} InputLabelProps={{ shrink: true }} disabled={!selectedCampaignId || submitting} fullWidth />
+              <TextField size="small" label="发布时间窗结束" type="datetime-local" value={calendarForm.publishWindowEndAt} onChange={(event) => { setCalendarDialogError(null); setCalendarForm((current) => ({ ...current, publishWindowEndAt: event.target.value })); }} InputLabelProps={{ shrink: true }} disabled={!selectedCampaignId || submitting} fullWidth />
+            </Stack>
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={closeCalendarDialog} disabled={submitting}>
+            取消
+          </Button>
+          <Button startIcon={<PlaylistAddCheckOutlinedIcon />} variant="contained" onClick={submitCalendarItem} disabled={submitting || !selectedCampaignId || !calendarForm.title.trim()}>
+            {submitting ? '创建中' : '创建排期'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog open={enrollDialogOpen} onClose={() => !submitting && closeEnrollmentDialog()} fullWidth maxWidth="md" fullScreen={fullScreenDialog}>
+        <DialogTitle>加入已有内容</DialogTitle>
+        <DialogContent>
+          <Stack spacing={2} sx={{ pt: 1 }}>
+            {enrollmentDialogError && <Alert severity="error">{enrollmentDialogError}</Alert>}
+            {data.contents.length === 0 ? (
+              <EmptyText>暂无可加入的已有内容</EmptyText>
+            ) : (
+              <>
+                <FormControl size="small" fullWidth disabled={!selectedCampaignId || submitting}>
+                  <InputLabel>已有内容</InputLabel>
+                  <Select label="已有内容" value={enrollmentForm.contentId} onChange={(event) => { setEnrollmentDialogError(null); setEnrollmentForm((current) => ({ ...current, contentId: String(event.target.value) })); }}>
+                    {data.contents.map((content) => (
+                      <MenuItem key={content.id} value={content.id}>
+                        {content.title || content.id}
+                      </MenuItem>
+                    ))}
+                  </Select>
+                </FormControl>
+                <FormControl size="small" fullWidth disabled={!selectedCampaignId || submitting || campaignScopedAccounts.length === 0}>
+                  <InputLabel>媒体账号</InputLabel>
+                  <Select label="媒体账号" value={enrollmentForm.mediaAccountId} onChange={(event) => { setEnrollmentDialogError(null); setEnrollmentForm((current) => ({ ...current, mediaAccountId: String(event.target.value) })); }}>
+                    {campaignScopedAccounts.map((account) => (
+                      <MenuItem key={account.id} value={account.id}>
+                        {account.name}
+                      </MenuItem>
+                    ))}
+                  </Select>
+                </FormControl>
+                {campaignScopedAccounts.length === 0 && <EmptyText>当前战役没有可用媒体账号</EmptyText>}
+                {campaignChannelOptions.length > 0 ? (
+                  <FormControl size="small" fullWidth disabled={!selectedCampaignId || submitting}>
+                    <InputLabel>渠道</InputLabel>
+                    <Select label="渠道" value={enrollmentForm.channel} onChange={(event) => { setEnrollmentDialogError(null); setEnrollmentForm((current) => ({ ...current, channel: String(event.target.value) })); }}>
+                      {campaignChannelOptions.map((channel) => (
+                        <MenuItem key={channel} value={channel}>
+                          {channel}
+                        </MenuItem>
+                      ))}
+                    </Select>
+                  </FormControl>
+                ) : (
+                  <TextField size="small" label="渠道" value={enrollmentForm.channel} onChange={(event) => { setEnrollmentDialogError(null); setEnrollmentForm((current) => ({ ...current, channel: event.target.value })); }} disabled={!selectedCampaignId || submitting} />
+                )}
+                <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
+                  <TextField size="small" label="发布时间窗开始" type="datetime-local" value={enrollmentForm.publishWindowStartAt} onChange={(event) => { setEnrollmentDialogError(null); setEnrollmentForm((current) => ({ ...current, publishWindowStartAt: event.target.value })); }} InputLabelProps={{ shrink: true }} disabled={!selectedCampaignId || submitting} fullWidth />
+                  <TextField size="small" label="发布时间窗结束" type="datetime-local" value={enrollmentForm.publishWindowEndAt} onChange={(event) => { setEnrollmentDialogError(null); setEnrollmentForm((current) => ({ ...current, publishWindowEndAt: event.target.value })); }} InputLabelProps={{ shrink: true }} disabled={!selectedCampaignId || submitting} fullWidth />
+                </Stack>
+                <TextField size="small" label="标题覆盖" value={enrollmentForm.title} onChange={(event) => { setEnrollmentDialogError(null); setEnrollmentForm((current) => ({ ...current, title: event.target.value })); }} disabled={!selectedCampaignId || submitting} />
+                <TextField size="small" label="备注" value={enrollmentForm.brief} onChange={(event) => { setEnrollmentDialogError(null); setEnrollmentForm((current) => ({ ...current, brief: event.target.value })); }} multiline minRows={2} disabled={!selectedCampaignId || submitting} />
+              </>
+            )}
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={closeEnrollmentDialog} disabled={submitting}>
+            取消
+          </Button>
+          <Button
+            startIcon={<PlaylistAddCheckOutlinedIcon />}
+            variant="contained"
+            onClick={submitEnrollment}
+            disabled={
+              submitting ||
+              !selectedCampaignId ||
+              data.contents.length === 0 ||
+              campaignScopedAccounts.length === 0 ||
+              !enrollmentForm.contentId ||
+              !enrollmentForm.mediaAccountId ||
+              !enrollmentForm.channel.trim() ||
+              !enrollmentForm.publishWindowStartAt
+            }
+          >
+            {submitting ? '加入中' : '加入内容'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog open={Boolean(rowDetailItem)} onClose={() => setRowDetailItem(null)} fullWidth maxWidth="md" fullScreen={fullScreenDialog}>
+        <DialogTitle>排期详情</DialogTitle>
+        <DialogContent>
+          {rowDetailItem && (
+            <Stack spacing={2} sx={{ pt: 1 }}>
+              <Box>
+                <Typography fontWeight={800} sx={wrappingTextSx}>
+                  {rowDetailItem.title}
+                </Typography>
+                <Typography color="text.secondary" sx={secondaryTextSx}>
+                  {rowDetailItem.brief || rowDetailItem.contentType}
+                </Typography>
+              </Box>
+              <Grid container spacing={1.5}>
+                <Grid size={{ xs: 12, md: 6 }}>
+                  <InfoRow label="选题" value={topicTitle(topicsState.items, rowDetailItem.topicId)} />
+                  <InfoRow label="内容" value={rowDetailItem.contentId ? contentName(data.contents, rowDetailItem.contentId) : '-'} />
+                  <InfoRow label="账号" value={accountName(data.mediaAccounts, rowDetailItem.mediaAccountId)} />
+                  <InfoRow label="渠道" value={rowDetailItem.channel || '-'} />
+                </Grid>
+                <Grid size={{ xs: 12, md: 6 }}>
+                  <InfoRow label="状态" value={rowDetailItem.status} />
+                  <InfoRow label="审核" value={rowDetailItem.approvalRequired ? rowDetailItem.approvalStatus || 'pending' : '无需审核'} />
+                  <InfoRow label="发布计划" value={rowDetailItem.publishScheduleId || '-'} />
+                  <InfoRow label="发布任务" value={rowDetailItem.publishJobId || '-'} />
+                </Grid>
+              </Grid>
+              <Divider />
+              <InfoRow label="开始" value={rowDetailItem.publishWindowStartAt ? formatDate(rowDetailItem.publishWindowStartAt) : '-'} />
+              <InfoRow label="结束" value={rowDetailItem.publishWindowEndAt ? formatDate(rowDetailItem.publishWindowEndAt) : '-'} />
+              <Box>
+                <Typography fontWeight={700}>元数据</Typography>
+                <Box component="pre" sx={{ m: 0, mt: 1, p: 1.5, bgcolor: 'action.hover', borderRadius: 1, overflowX: 'auto', fontSize: 12 }}>
+                  {metadataText(rowDetailItem.metadata)}
+                </Box>
+              </Box>
+            </Stack>
+          )}
+        </DialogContent>
+        <DialogActions>
+          {rowDetailItem && (
+            <>
+              <Button
+                startIcon={<AutoAwesomeOutlinedIcon />}
+                onClick={() => {
+                  openGenerationDialog(rowDetailItem);
+                  setRowDetailItem(null);
+                }}
+                disabled={submitting || !hasUsableSelectedCampaign || !canGenerateCalendarItem(rowDetailItem)}
+              >
+                AI生成
+              </Button>
+              <Button
+                startIcon={<PublishOutlinedIcon />}
+                onClick={() => {
+                  openPublishLinkDialog(rowDetailItem);
+                  setRowDetailItem(null);
+                }}
+                disabled={submitting || !hasUsableSelectedCampaign || !canPublishCalendarItem(rowDetailItem)}
+              >
+                创建发布计划
+              </Button>
+            </>
+          )}
+          <Button onClick={() => setRowDetailItem(null)}>关闭</Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog open={Boolean(generationDialogItem)} onClose={() => !submitting && closeGenerationDialog()} fullWidth maxWidth="sm" fullScreen={fullScreenDialog}>
+        <DialogTitle>AI 生成内容</DialogTitle>
+        <DialogContent>
+          <Stack spacing={2} sx={{ pt: 1 }}>
+            {generationDialogError && <Alert severity="error">{generationDialogError}</Alert>}
+            {generationDialogItem && (
+              <Box>
+                <Typography fontWeight={700} sx={wrappingTextSx}>
+                  {generationDialogItem.title}
+                </Typography>
+                <Typography variant="body2" color="text.secondary" sx={secondaryTextSx}>
+                  {generationDialogItem.brief || generationDialogItem.contentType}
+                </Typography>
+              </Box>
+            )}
+            <TextField
+              size="small"
+              label="关键词"
+              value={generationForm.keywords}
+              onChange={(event) => { setGenerationDialogError(null); setGenerationForm((current) => ({ ...current, keywords: event.target.value })); }}
+              placeholder="逗号分隔"
+              multiline
+              minRows={2}
+              disabled={submitting}
+            />
+            <FormControl size="small" fullWidth disabled={submitting}>
+              <InputLabel>内容类型</InputLabel>
+              <Select label="内容类型" value={generationForm.contentType} onChange={(event) => { setGenerationDialogError(null); setGenerationForm((current) => ({ ...current, contentType: String(event.target.value) })); }}>
+                {campaignGenerationContentTypeOptions.map((option) => (
+                  <MenuItem key={option.value} value={option.value}>
+                    {option.label}
+                  </MenuItem>
+                ))}
+              </Select>
+            </FormControl>
+            <FormControl size="small" fullWidth disabled={submitting || data.knowledgeBases.length === 0}>
+              <InputLabel>知识库</InputLabel>
+              <Select
+                multiple
+                label="知识库"
+                value={generationForm.knowledgeBaseIds}
+                renderValue={(selected) => knowledgeBaseNames(data.knowledgeBases, selected as string[])}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  setGenerationDialogError(null);
+                  setGenerationForm((current) => ({
+                    ...current,
+                    knowledgeBaseIds: typeof value === 'string' ? value.split(',') : value,
+                  }));
+                }}
+              >
+                {data.knowledgeBases.map((base) => (
+                  <MenuItem key={base.id} value={base.id}>
+                    <Checkbox checked={generationForm.knowledgeBaseIds.includes(base.id)} />
+                    <ListItemText primary={base.name} />
+                  </MenuItem>
+                ))}
+              </Select>
+            </FormControl>
+            <FormControl size="small" fullWidth disabled={submitting || installedSkillPackages.length === 0}>
+              <InputLabel>创作技能包</InputLabel>
+              <Select
+                label="创作技能包"
+                value={generationForm.skillPackageVersionId}
+                onChange={(event) => { setGenerationDialogError(null); setGenerationForm((current) => ({ ...current, skillPackageVersionId: String(event.target.value) })); }}
+              >
+                <MenuItem value="">不使用技能包</MenuItem>
+                {installedSkillPackages.map((item) => (
+                  <MenuItem key={item.entitlement.id} value={item.entitlement.versionId}>
+                    {item.package?.name ?? item.entitlement.packageId}
+                    {item.version?.version ? ` / ${item.version.version}` : ''}
+                  </MenuItem>
+                ))}
+              </Select>
+            </FormControl>
+            <TextField size="small" label="操作备注" value={generationForm.operatorNotes} onChange={(event) => { setGenerationDialogError(null); setGenerationForm((current) => ({ ...current, operatorNotes: event.target.value })); }} multiline minRows={2} disabled={submitting} />
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={closeGenerationDialog} disabled={submitting}>
+            取消
+          </Button>
+          <Button startIcon={<AutoAwesomeOutlinedIcon />} variant="contained" onClick={submitGeneration} disabled={submitting || !generationDialogItem || splitKeywords(generationForm.keywords).length === 0}>
+            {submitting ? '生成中' : '确认生成'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog open={Boolean(publishLinkDialogItem)} onClose={() => !submitting && closePublishLinkDialog()} fullWidth maxWidth="sm" fullScreen={fullScreenDialog}>
+        <DialogTitle>创建发布计划</DialogTitle>
+        <DialogContent>
+          <Stack spacing={2} sx={{ pt: 1 }}>
+            {publishLinkDialogItem && (
+              <Box>
+                <Typography fontWeight={700} sx={wrappingTextSx}>
+                  {publishLinkDialogItem.title}
+                </Typography>
+                <Typography variant="body2" color="text.secondary" sx={secondaryTextSx}>
+                  {publishLinkDialogItem.contentId ? contentName(data.contents, publishLinkDialogItem.contentId) : '缺少内容'}
+                </Typography>
+              </Box>
+            )}
+            {publishLinkError && <Alert severity="error">{publishLinkError}</Alert>}
+            <TextField
+              size="small"
+              label="计划名称"
+              value={publishLinkForm.name}
+              onChange={(event) => {
+                setPublishLinkError(null);
+                setPublishLinkForm((current) => ({ ...current, name: event.target.value }));
+              }}
+              disabled={submitting}
+            />
+            <FormControl size="small" fullWidth disabled={submitting || Boolean(publishLinkDialogItem?.mediaAccountId) || publishLinkAccountOptions.length === 0}>
+              <InputLabel>媒体账号</InputLabel>
+              <Select
+                label="媒体账号"
+                value={publishLinkDialogItem?.mediaAccountId || publishLinkForm.mediaAccountId}
+                onChange={(event) => {
+                  setPublishLinkError(null);
+                  setPublishLinkForm((current) => ({ ...current, mediaAccountId: String(event.target.value) }));
+                }}
+              >
+                {publishLinkAccountOptions.map((account) => (
+                  <MenuItem key={account.id} value={account.id}>
+                    {account.name}
+                  </MenuItem>
+                ))}
+              </Select>
+            </FormControl>
+            {publishLinkAccountOptions.length === 0 && <EmptyText>当前战役没有可用媒体账号</EmptyText>}
+            <FormControl size="small" fullWidth disabled={submitting}>
+              <InputLabel>频率</InputLabel>
+              <Select
+                label="频率"
+                value={publishLinkForm.frequency}
+                onChange={(event) => {
+                  setPublishLinkError(null);
+                  setPublishLinkForm((current) => ({ ...current, frequency: event.target.value as PublishScheduleFrequency }));
+                }}
+              >
+                <MenuItem value="once">一次</MenuItem>
+                <MenuItem value="daily">每天</MenuItem>
+                <MenuItem value="weekly">每周</MenuItem>
+                <MenuItem value="monthly">每月</MenuItem>
+              </Select>
+            </FormControl>
+            <TextField
+              size="small"
+              label="计划发布时间"
+              type="datetime-local"
+              value={publishLinkForm.nextRunAt}
+              onChange={(event) => {
+                setPublishLinkError(null);
+                setPublishLinkForm((current) => ({ ...current, nextRunAt: event.target.value }));
+              }}
+              InputLabelProps={{ shrink: true }}
+              disabled={submitting}
+            />
+            <TextField
+              size="small"
+              label="操作备注"
+              value={publishLinkForm.operatorNotes}
+              onChange={(event) => {
+                setPublishLinkError(null);
+                setPublishLinkForm((current) => ({ ...current, operatorNotes: event.target.value }));
+              }}
+              multiline
+              minRows={2}
+              disabled={submitting}
+            />
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={closePublishLinkDialog} disabled={submitting}>
+            取消
+          </Button>
+          <Button
+            startIcon={<PublishOutlinedIcon />}
+            variant="contained"
+            onClick={submitPublishLink}
+            disabled={
+              submitting ||
+              !publishLinkDialogItem ||
+              !canPublishCalendarItem(publishLinkDialogItem) ||
+              !(publishLinkDialogItem.mediaAccountId || publishLinkForm.mediaAccountId) ||
+              !publishLinkForm.nextRunAt
+            }
+          >
+            {submitting ? '创建中' : '确认创建'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+    </Stack>
+  );
+}
