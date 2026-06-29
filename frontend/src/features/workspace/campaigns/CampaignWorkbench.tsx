@@ -34,6 +34,7 @@ import {
   useMediaQuery,
 } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
+import type { SxProps, Theme } from '@mui/material/styles';
 import AddIcon from '@mui/icons-material/Add';
 import AutoAwesomeOutlinedIcon from '@mui/icons-material/AutoAwesomeOutlined';
 import AutorenewIcon from '@mui/icons-material/Autorenew';
@@ -264,6 +265,83 @@ function arrayText(value: string[]) {
 
 function formatNumber(value: number) {
   return new Intl.NumberFormat('zh-CN').format(value);
+}
+
+function formatRate(value?: number) {
+  const normalized = Number(value ?? 0);
+  return `${(normalized * 100).toFixed(1)}%`;
+}
+
+function reportMetricTotal(report: CampaignReportSummary | null, key: string) {
+  return Number(report?.metricTotals?.[key] ?? 0);
+}
+
+function reportTotals(report: CampaignReportSummary | null) {
+  return report?.totals;
+}
+
+function metricDateRange(from?: string, to?: string) {
+  if (from && to && from !== to) {
+    return `${from} - ${to}`;
+  }
+  return from || to || '-';
+}
+
+function recommendationColor(value?: string): 'default' | 'primary' | 'info' | 'success' | 'warning' | 'error' {
+  if (value === 'critical') {
+    return 'error';
+  }
+  if (value === 'warning') {
+    return 'warning';
+  }
+  if (value === 'info') {
+    return 'info';
+  }
+  return 'default';
+}
+
+function RecommendationCards({ items, wrappingTextSx, secondaryTextSx }: { items: CampaignReportSummary['recommendations']; wrappingTextSx: SxProps<Theme>; secondaryTextSx: SxProps<Theme> }) {
+  if (items.length === 0) {
+    return <EmptyText>暂无建议</EmptyText>;
+  }
+  return (
+    <Grid container spacing={1.5}>
+      {items.map((item, index) => (
+        <Grid key={`${item.ruleId || item.type}_${index}`} size={{ xs: 12, md: 6, xl: 4 }}>
+          <Card variant="outlined" sx={{ height: '100%' }}>
+            <CardContent>
+              <Stack spacing={0.85}>
+                <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap>
+                  <Chip size="small" label={item.severity || 'info'} color={recommendationColor(item.severity)} />
+                  <Chip size="small" label={item.ruleId || item.type || 'recommendation'} color="info" />
+                </Stack>
+                <Typography fontWeight={700} sx={wrappingTextSx}>
+                  {item.title}
+                </Typography>
+                <Typography variant="body2" color="text.secondary" sx={secondaryTextSx}>
+                  {item.reason || '-'}
+                </Typography>
+                {item.evidence?.length ? (
+                  <Stack spacing={0.25}>
+                    {item.evidence.map((evidence) => (
+                      <Typography key={evidence} variant="caption" color="text.secondary" sx={secondaryTextSx}>
+                        {evidence}
+                      </Typography>
+                    ))}
+                  </Stack>
+                ) : null}
+                {item.actionLabel ? (
+                  <Typography variant="caption" color="primary" sx={secondaryTextSx}>
+                    {item.actionLabel}
+                  </Typography>
+                ) : null}
+              </Stack>
+            </CardContent>
+          </Card>
+        </Grid>
+      ))}
+    </Grid>
+  );
 }
 
 function datetimeLocalToISOString(value: string) {
@@ -1384,29 +1462,7 @@ export function CampaignWorkbench({ token, workspaceId, data, onChanged }: Campa
       </Grid>
       <Grid size={{ xs: 12 }}>
         <Section title="后端建议">
-          {report?.recommendations?.length ? (
-            <Grid container spacing={1.5}>
-              {report.recommendations.map((item, index) => (
-                <Grid key={`${item.type}_${index}`} size={{ xs: 12, md: 6, xl: 4 }}>
-                  <Card variant="outlined" sx={{ height: '100%' }}>
-                    <CardContent>
-                      <Stack spacing={0.75}>
-                        <Chip size="small" label={item.type || 'recommendation'} color="info" sx={{ alignSelf: 'flex-start' }} />
-                        <Typography fontWeight={700} sx={wrappingTextSx}>
-                          {item.title}
-                        </Typography>
-                        <Typography variant="body2" color="text.secondary" sx={secondaryTextSx}>
-                          {item.reason || '-'}
-                        </Typography>
-                      </Stack>
-                    </CardContent>
-                  </Card>
-                </Grid>
-              ))}
-            </Grid>
-          ) : (
-            <EmptyText>暂无建议</EmptyText>
-          )}
+          <RecommendationCards items={report?.recommendations ?? []} wrappingTextSx={wrappingTextSx} secondaryTextSx={secondaryTextSx} />
         </Section>
       </Grid>
     </Grid>
@@ -2093,6 +2149,264 @@ export function CampaignWorkbench({ token, workspaceId, data, onChanged }: Campa
     </Grid>
   );
 
+  const renderAttributionBreakdowns = (summary: CampaignReportSummary) => {
+    const totals = reportTotals(summary);
+    const coverage = summary.attributionCoverage;
+    const platformTotals = summary.platformTotals ?? [];
+    const accountTotals = summary.accountTotals ?? [];
+    const contentTotals = summary.contentTotals ?? [];
+    const timeWindowTotals = summary.timeWindowTotals ?? [];
+    return (
+      <Stack spacing={2}>
+        <Grid container spacing={1.5}>
+          <MetricCard label="内容" value={totals?.contentCount ?? summary.contentCount} helper="战役去重内容" />
+          <MetricCard label="发布任务" value={totals?.publishJobCount ?? summary.publishJobCount} helper="直接或排期关联" />
+          <MetricCard label="已发布" value={totals?.publishedItemCount ?? summary.publishedItemCount} helper="成功发布项" />
+          <MetricCard label="曝光" value={totals?.impressionCount ?? reportMetricTotal(summary, 'impressions')} helper="归因指标合计" />
+          <MetricCard label="阅读/播放" value={totals?.viewCount ?? reportMetricTotal(summary, 'views')} helper="归因指标合计" />
+          <MetricCard label="互动" value={totals?.engagementCount ?? reportMetricTotal(summary, 'engagements')} helper={`互动率 ${formatRate(totals?.engagementRate ?? reportMetricTotal(summary, 'engagementRate'))}`} />
+          <MetricCard label="点击" value={totals?.clickCount ?? reportMetricTotal(summary, 'clicks')} helper="归因指标合计" />
+          <MetricCard label="快照" value={totals?.metricSnapshotCount ?? summary.attributionReport?.metricSnapshotCount ?? 0} helper="去重后指标快照" />
+        </Grid>
+
+        <Section title="归因覆盖">
+          {!coverage ? (
+            <EmptyText>暂无归因覆盖数据</EmptyText>
+          ) : (
+            <Stack spacing={1.25}>
+              <Grid container spacing={1.5}>
+                <Grid size={{ xs: 12, sm: 6, md: 4 }}>
+                  <InfoRow label="已归因排期" value={String(coverage.attributedCalendarItemCount)} />
+                </Grid>
+                <Grid size={{ xs: 12, sm: 6, md: 4 }}>
+                  <InfoRow label="有内容排期" value={String(coverage.contentBackedItemCount)} />
+                </Grid>
+                <Grid size={{ xs: 12, sm: 6, md: 4 }}>
+                  <InfoRow label="指标内容" value={String(coverage.metricBackedContentCount)} />
+                </Grid>
+                <Grid size={{ xs: 12, sm: 6, md: 4 }}>
+                  <InfoRow label="指标账号" value={String(coverage.metricBackedAccountCount)} />
+                </Grid>
+                <Grid size={{ xs: 12, sm: 6, md: 4 }}>
+                  <InfoRow label="缺指标内容" value={String(coverage.metricMissingContentCount)} />
+                </Grid>
+                <Grid size={{ xs: 12, sm: 6, md: 4 }}>
+                  <InfoRow label="歧义匹配" value={String(coverage.ambiguousMetricMatchCount)} />
+                </Grid>
+              </Grid>
+              {coverage.warnings.length > 0 && (
+                <Alert severity="warning">
+                  <Stack spacing={0.5}>
+                    {coverage.warnings.map((warning) => (
+                      <Typography key={warning} variant="body2" sx={wrappingTextSx}>
+                        {warning}
+                      </Typography>
+                    ))}
+                  </Stack>
+                </Alert>
+              )}
+            </Stack>
+          )}
+        </Section>
+
+        <Section title="平台表现">
+          {platformTotals.length === 0 ? (
+            <EmptyText>暂无平台维度指标</EmptyText>
+          ) : (
+            <ProductTable minWidth={900} size="small">
+              <TableHead>
+                <TableRow>
+                  <TableCell>平台</TableCell>
+                  <TableCell>账号</TableCell>
+                  <TableCell>内容</TableCell>
+                  <TableCell>已发布</TableCell>
+                  <TableCell>阅读/播放</TableCell>
+                  <TableCell>曝光</TableCell>
+                  <TableCell>互动</TableCell>
+                  <TableCell>点击</TableCell>
+                  <TableCell>互动率</TableCell>
+                  <TableCell>最近采集</TableCell>
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {platformTotals.map((item) => (
+                  <TableRow key={item.platformId} hover>
+                    <TableCell sx={{ minWidth: 160 }}>
+                      <Typography fontWeight={700} sx={wrappingTextSx}>
+                        {item.platformName || item.platformId}
+                      </Typography>
+                      <Typography variant="body2" color="text.secondary" sx={secondaryTextSx}>
+                        {item.platformType || '-'}
+                      </Typography>
+                    </TableCell>
+                    <TableCell>{item.accountCount}</TableCell>
+                    <TableCell>{item.totals.contentCount}</TableCell>
+                    <TableCell>{item.totals.publishedItemCount}</TableCell>
+                    <TableCell>{formatNumber(item.totals.viewCount)}</TableCell>
+                    <TableCell>{formatNumber(item.totals.impressionCount)}</TableCell>
+                    <TableCell>{formatNumber(item.totals.engagementCount)}</TableCell>
+                    <TableCell>{formatNumber(item.totals.clickCount)}</TableCell>
+                    <TableCell>{formatRate(item.totals.engagementRate)}</TableCell>
+                    <TableCell sx={{ minWidth: 150 }}>{item.latestCapturedAt ? formatDate(item.latestCapturedAt) : '-'}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </ProductTable>
+          )}
+        </Section>
+
+        <Section title="账号表现">
+          {accountTotals.length === 0 ? (
+            <EmptyText>暂无账号维度指标</EmptyText>
+          ) : (
+            <ProductTable minWidth={1020} size="small">
+              <TableHead>
+                <TableRow>
+                  <TableCell>账号</TableCell>
+                  <TableCell>健康/同步</TableCell>
+                  <TableCell>内容</TableCell>
+                  <TableCell>已发布</TableCell>
+                  <TableCell>阅读/播放</TableCell>
+                  <TableCell>互动</TableCell>
+                  <TableCell>点击</TableCell>
+                  <TableCell>互动率</TableCell>
+                  <TableCell>上次同步</TableCell>
+                  <TableCell>最近采集</TableCell>
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {accountTotals.map((item) => (
+                  <TableRow key={item.mediaAccountId} hover>
+                    <TableCell sx={{ minWidth: 190 }}>
+                      <Typography fontWeight={700} sx={wrappingTextSx}>
+                        {item.mediaAccountName || item.mediaAccountId}
+                      </Typography>
+                      <Typography variant="body2" color="text.secondary" sx={secondaryTextSx}>
+                        {item.platformName || item.platformId}
+                      </Typography>
+                    </TableCell>
+                    <TableCell sx={{ minWidth: 150 }}>
+                      <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
+                        <Chip size="small" label={item.healthStatus || '-'} color={statusColor(item.healthStatus || '')} />
+                        <Chip size="small" label={item.syncStatus || item.dataFreshness || '-'} color={statusColor(item.syncStatus || item.dataFreshness || '')} />
+                      </Stack>
+                    </TableCell>
+                    <TableCell>{item.totals.contentCount}</TableCell>
+                    <TableCell>{item.totals.publishedItemCount}</TableCell>
+                    <TableCell>{formatNumber(item.totals.viewCount)}</TableCell>
+                    <TableCell>{formatNumber(item.totals.engagementCount)}</TableCell>
+                    <TableCell>{formatNumber(item.totals.clickCount)}</TableCell>
+                    <TableCell>{formatRate(item.totals.engagementRate)}</TableCell>
+                    <TableCell sx={{ minWidth: 150 }}>{item.lastMetricsSyncedAt ? formatDate(item.lastMetricsSyncedAt) : '-'}</TableCell>
+                    <TableCell sx={{ minWidth: 150 }}>{item.latestCapturedAt ? formatDate(item.latestCapturedAt) : '-'}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </ProductTable>
+          )}
+        </Section>
+
+        <Section title="内容表现">
+          {contentTotals.length === 0 ? (
+            <EmptyText>暂无内容维度指标</EmptyText>
+          ) : (
+            <ProductTable minWidth={1120} size="small">
+              <TableHead>
+                <TableRow>
+                  <TableCell>内容</TableCell>
+                  <TableCell>账号/平台</TableCell>
+                  <TableCell>状态</TableCell>
+                  <TableCell>阅读/播放</TableCell>
+                  <TableCell>曝光</TableCell>
+                  <TableCell>互动</TableCell>
+                  <TableCell>点击</TableCell>
+                  <TableCell>互动率</TableCell>
+                  <TableCell>指标日期</TableCell>
+                  <TableCell>外部链接</TableCell>
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {contentTotals.map((item) => (
+                  <TableRow key={`${item.calendarItemId}_${item.publishJobId || item.mediaAccountId}`} hover>
+                    <TableCell sx={{ minWidth: 240 }}>
+                      <Typography fontWeight={700} sx={wrappingTextSx}>
+                        {item.title || contentName(data.contents, item.contentId)}
+                      </Typography>
+                      <Typography variant="body2" color="text.secondary" sx={secondaryTextSx}>
+                        {item.calendarItemId} / {item.contentId || '-'} / {item.publishJobId || '-'}
+                      </Typography>
+                    </TableCell>
+                    <TableCell sx={{ minWidth: 150 }}>
+                      <Typography variant="body2" sx={wrappingTextSx}>
+                        {accountName(data.mediaAccounts, item.mediaAccountId) || item.mediaAccountId || '-'}
+                      </Typography>
+                      <Typography variant="body2" color="text.secondary" sx={secondaryTextSx}>
+                        {item.platformId || '-'}
+                      </Typography>
+                    </TableCell>
+                    <TableCell>
+                      <Chip size="small" label={item.status || '-'} color={statusColor(item.status || '')} />
+                    </TableCell>
+                    <TableCell>{formatNumber(item.totals.viewCount)}</TableCell>
+                    <TableCell>{formatNumber(item.totals.impressionCount)}</TableCell>
+                    <TableCell>{formatNumber(item.totals.engagementCount)}</TableCell>
+                    <TableCell>{formatNumber(item.totals.clickCount)}</TableCell>
+                    <TableCell>{formatRate(item.totals.engagementRate)}</TableCell>
+                    <TableCell sx={{ minWidth: 160 }}>{metricDateRange(item.firstMetricDate, item.lastMetricDate)}</TableCell>
+                    <TableCell sx={{ minWidth: 180 }}>
+                      {item.externalUrl ? (
+                        <Button size="small" href={item.externalUrl} target="_blank" rel="noreferrer">
+                          打开
+                        </Button>
+                      ) : (
+                        '-'
+                      )}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </ProductTable>
+          )}
+        </Section>
+
+        <Section title="时间窗口">
+          {timeWindowTotals.length === 0 ? (
+            <EmptyText>暂无时间窗口指标</EmptyText>
+          ) : (
+            <ProductTable minWidth={860} size="small">
+              <TableHead>
+                <TableRow>
+                  <TableCell>窗口</TableCell>
+                  <TableCell>内容</TableCell>
+                  <TableCell>已发布</TableCell>
+                  <TableCell>阅读/播放</TableCell>
+                  <TableCell>曝光</TableCell>
+                  <TableCell>互动</TableCell>
+                  <TableCell>点击</TableCell>
+                  <TableCell>互动率</TableCell>
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {timeWindowTotals.map((item) => (
+                  <TableRow key={item.windowKey} hover>
+                    <TableCell sx={{ minWidth: 150 }}>{item.windowLabel}</TableCell>
+                    <TableCell>{item.totals.contentCount}</TableCell>
+                    <TableCell>{item.totals.publishedItemCount}</TableCell>
+                    <TableCell>{formatNumber(item.totals.viewCount)}</TableCell>
+                    <TableCell>{formatNumber(item.totals.impressionCount)}</TableCell>
+                    <TableCell>{formatNumber(item.totals.engagementCount)}</TableCell>
+                    <TableCell>{formatNumber(item.totals.clickCount)}</TableCell>
+                    <TableCell>{formatRate(item.totals.engagementRate)}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </ProductTable>
+          )}
+        </Section>
+      </Stack>
+    );
+  };
+
   const renderReviewTab = () => (
     <Grid container spacing={2}>
       <Grid size={{ xs: 12, lg: 5 }}>
@@ -2183,6 +2497,14 @@ export function CampaignWorkbench({ token, workspaceId, data, onChanged }: Campa
               )}
             </Stack>
           )}
+        </Section>
+      </Grid>
+      <Grid size={{ xs: 12 }}>
+        {detailLoading ? <LoadingRow label="正在加载归因报表" /> : !report ? <EmptyText>暂无复盘数据</EmptyText> : renderAttributionBreakdowns(report)}
+      </Grid>
+      <Grid size={{ xs: 12 }}>
+        <Section title="复盘建议">
+          <RecommendationCards items={report?.recommendations ?? []} wrappingTextSx={wrappingTextSx} secondaryTextSx={secondaryTextSx} />
         </Section>
       </Grid>
     </Grid>

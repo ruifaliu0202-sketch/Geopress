@@ -888,31 +888,145 @@ type CampaignRollup struct {
 }
 
 type CampaignRecommendation struct {
-	Type     string         `json:"type"`
-	Title    string         `json:"title"`
-	Reason   string         `json:"reason"`
-	Metadata map[string]any `json:"metadata"`
+	Type         string         `json:"type"`
+	Title        string         `json:"title"`
+	Reason       string         `json:"reason"`
+	Metadata     map[string]any `json:"metadata"`
+	Severity     string         `json:"severity,omitempty"`
+	RuleID       string         `json:"ruleId,omitempty"`
+	Evidence     []string       `json:"evidence,omitempty"`
+	ActionLabel  string         `json:"actionLabel,omitempty"`
+	ActionTarget string         `json:"actionTarget,omitempty"`
+}
+
+type CampaignAttributionMetricTotals struct {
+	CalendarItemCount  int     `json:"calendarItemCount"`
+	ContentCount       int     `json:"contentCount"`
+	PublishJobCount    int     `json:"publishJobCount"`
+	ScheduledItemCount int     `json:"scheduledItemCount"`
+	PublishedItemCount int     `json:"publishedItemCount"`
+	FailedItemCount    int     `json:"failedItemCount"`
+	ImpressionCount    int64   `json:"impressionCount"`
+	ViewCount          int64   `json:"viewCount"`
+	EngagementCount    int64   `json:"engagementCount"`
+	LikeCount          int64   `json:"likeCount"`
+	CommentCount       int64   `json:"commentCount"`
+	ShareCount         int64   `json:"shareCount"`
+	FavoriteCount      int64   `json:"favoriteCount"`
+	ClickCount         int64   `json:"clickCount"`
+	EngagementRate     float64 `json:"engagementRate"`
+}
+
+type CampaignAttributionTotals struct {
+	CampaignAttributionMetricTotals
+	MetricSnapshotCount int        `json:"metricSnapshotCount"`
+	FirstMetricDate     string     `json:"firstMetricDate"`
+	LastMetricDate      string     `json:"lastMetricDate"`
+	LatestCapturedAt    *time.Time `json:"latestCapturedAt,omitempty"`
+}
+
+type CampaignPlatformAttributionTotal struct {
+	PlatformID          string                          `json:"platformId"`
+	PlatformName        string                          `json:"platformName"`
+	PlatformType        string                          `json:"platformType"`
+	AccountCount        int                             `json:"accountCount"`
+	MetricSnapshotCount int                             `json:"metricSnapshotCount"`
+	LatestCapturedAt    *time.Time                      `json:"latestCapturedAt,omitempty"`
+	Totals              CampaignAttributionMetricTotals `json:"totals"`
+}
+
+type CampaignAccountAttributionTotal struct {
+	MediaAccountID      string                          `json:"mediaAccountId"`
+	MediaAccountName    string                          `json:"mediaAccountName"`
+	PlatformID          string                          `json:"platformId"`
+	PlatformName        string                          `json:"platformName"`
+	PlatformType        string                          `json:"platformType"`
+	HealthStatus        string                          `json:"healthStatus"`
+	SyncStatus          string                          `json:"syncStatus"`
+	LastMetricsSyncedAt *time.Time                      `json:"lastMetricsSyncedAt,omitempty"`
+	DataFreshness       string                          `json:"dataFreshness"`
+	MetricSnapshotCount int                             `json:"metricSnapshotCount"`
+	LatestCapturedAt    *time.Time                      `json:"latestCapturedAt,omitempty"`
+	Totals              CampaignAttributionMetricTotals `json:"totals"`
+}
+
+type CampaignContentAttributionTotal struct {
+	CalendarItemID      string                          `json:"calendarItemId"`
+	ContentID           string                          `json:"contentId"`
+	PublishJobID        string                          `json:"publishJobId"`
+	MediaAccountID      string                          `json:"mediaAccountId"`
+	PlatformID          string                          `json:"platformId"`
+	Title               string                          `json:"title"`
+	Status              string                          `json:"status"`
+	ExternalURL         string                          `json:"externalUrl"`
+	MetricSnapshotCount int                             `json:"metricSnapshotCount"`
+	FirstMetricDate     string                          `json:"firstMetricDate"`
+	LastMetricDate      string                          `json:"lastMetricDate"`
+	LatestCapturedAt    *time.Time                      `json:"latestCapturedAt,omitempty"`
+	Totals              CampaignAttributionMetricTotals `json:"totals"`
+}
+
+type CampaignTimeWindowAttributionTotal struct {
+	WindowKey           string                          `json:"windowKey"`
+	WindowLabel         string                          `json:"windowLabel"`
+	WindowStart         time.Time                       `json:"windowStart"`
+	WindowEnd           time.Time                       `json:"windowEnd"`
+	Granularity         string                          `json:"granularity"`
+	MetricSnapshotCount int                             `json:"metricSnapshotCount"`
+	Totals              CampaignAttributionMetricTotals `json:"totals"`
+}
+
+type CampaignAttributionCoverage struct {
+	AttributedCalendarItemCount  int      `json:"attributedCalendarItemCount"`
+	ContentBackedItemCount       int      `json:"contentBackedItemCount"`
+	PublishedOrSucceededJobCount int      `json:"publishedOrSucceededJobCount"`
+	MetricBackedContentCount     int      `json:"metricBackedContentCount"`
+	MetricBackedAccountCount     int      `json:"metricBackedAccountCount"`
+	MetricMissingContentCount    int      `json:"metricMissingContentCount"`
+	MetricMissingPublishJobCount int      `json:"metricMissingPublishJobCount"`
+	StaleMetricAccountCount      int      `json:"staleMetricAccountCount"`
+	AmbiguousMetricMatchCount    int      `json:"ambiguousMetricMatchCount"`
+	UnattributedMetricRowCount   int      `json:"unattributedMetricRowCount"`
+	Warnings                     []string `json:"warnings"`
+}
+
+type CampaignAttributionReportMeta struct {
+	MetricSource               string     `json:"metricSource"`
+	MetricSnapshotCount        int        `json:"metricSnapshotCount"`
+	AttributedMetricRowCount   int        `json:"attributedMetricRowCount"`
+	UnattributedMetricRowCount int        `json:"unattributedMetricRowCount"`
+	ReportingWindowFrom        *time.Time `json:"reportingWindowFrom,omitempty"`
+	ReportingWindowTo          *time.Time `json:"reportingWindowTo,omitempty"`
+	GeneratedAt                time.Time  `json:"generatedAt"`
+	Warnings                   []string   `json:"warnings"`
 }
 
 type CampaignReportSummary struct {
-	WorkspaceID         string                   `json:"workspaceId"`
-	CampaignID          string                   `json:"campaignId"`
-	Status              CampaignStatus           `json:"status"`
-	CalendarItemCount   int                      `json:"calendarItemCount"`
-	ContentCount        int                      `json:"contentCount"`
-	PublishJobCount     int                      `json:"publishJobCount"`
-	PlannedItemCount    int                      `json:"plannedItemCount"`
-	ScheduledItemCount  int                      `json:"scheduledItemCount"`
-	PublishedItemCount  int                      `json:"publishedItemCount"`
-	FailedItemCount     int                      `json:"failedItemCount"`
-	StatusCounts        map[string]int           `json:"statusCounts"`
-	MetricTotals        map[string]float64       `json:"metricTotals"`
-	Metrics             []CampaignMetric         `json:"metrics"`
-	Rollups             []CampaignRollup         `json:"rollups"`
-	Recommendations     []CampaignRecommendation `json:"recommendations"`
-	ReportingWindowFrom *time.Time               `json:"reportingWindowFrom,omitempty"`
-	ReportingWindowTo   *time.Time               `json:"reportingWindowTo,omitempty"`
-	UpdatedAt           time.Time                `json:"updatedAt"`
+	WorkspaceID         string                               `json:"workspaceId"`
+	CampaignID          string                               `json:"campaignId"`
+	Status              CampaignStatus                       `json:"status"`
+	CalendarItemCount   int                                  `json:"calendarItemCount"`
+	ContentCount        int                                  `json:"contentCount"`
+	PublishJobCount     int                                  `json:"publishJobCount"`
+	PlannedItemCount    int                                  `json:"plannedItemCount"`
+	ScheduledItemCount  int                                  `json:"scheduledItemCount"`
+	PublishedItemCount  int                                  `json:"publishedItemCount"`
+	FailedItemCount     int                                  `json:"failedItemCount"`
+	StatusCounts        map[string]int                       `json:"statusCounts"`
+	MetricTotals        map[string]float64                   `json:"metricTotals"`
+	Metrics             []CampaignMetric                     `json:"metrics"`
+	Rollups             []CampaignRollup                     `json:"rollups"`
+	Recommendations     []CampaignRecommendation             `json:"recommendations"`
+	ReportingWindowFrom *time.Time                           `json:"reportingWindowFrom,omitempty"`
+	ReportingWindowTo   *time.Time                           `json:"reportingWindowTo,omitempty"`
+	UpdatedAt           time.Time                            `json:"updatedAt"`
+	Totals              CampaignAttributionTotals            `json:"totals"`
+	PlatformTotals      []CampaignPlatformAttributionTotal   `json:"platformTotals"`
+	AccountTotals       []CampaignAccountAttributionTotal    `json:"accountTotals"`
+	ContentTotals       []CampaignContentAttributionTotal    `json:"contentTotals"`
+	TimeWindowTotals    []CampaignTimeWindowAttributionTotal `json:"timeWindowTotals"`
+	AttributionCoverage CampaignAttributionCoverage          `json:"attributionCoverage"`
+	AttributionReport   CampaignAttributionReportMeta        `json:"attributionReport"`
 }
 
 type SkillPackageStatus string

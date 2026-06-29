@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1415,15 +1416,49 @@ func (h *WorkspaceHandler) CampaignReportSummary(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "campaign not found"})
 		return
 	}
-	items := filterCampaignCalendarItems(h.campaignCalendarItems, workspaceID, campaignID)
-	metrics := filterCampaignMetrics(h.campaignMetrics, workspaceID, campaignID)
-	rollups := filterCampaignRollups(h.campaignRollups, workspaceID, campaignID)
-	schedules := filterByWorkspace(h.schedules, workspaceID, func(item model.PublishSchedule) string { return item.WorkspaceID })
-	jobs := filterByWorkspace(h.jobs, workspaceID, func(item model.PublishJob) string { return item.WorkspaceID })
+	input := campaignReportInput{
+		Campaign:        campaign,
+		CalendarItems:   filterCampaignCalendarItems(h.campaignCalendarItems, workspaceID, campaignID),
+		Contents:        filterByWorkspace(h.contents, workspaceID, func(item model.Content) string { return item.WorkspaceID }),
+		Schedules:       filterByWorkspace(h.schedules, workspaceID, func(item model.PublishSchedule) string { return item.WorkspaceID }),
+		Jobs:            filterByWorkspace(h.jobs, workspaceID, func(item model.PublishJob) string { return item.WorkspaceID }),
+		Accounts:        filterByWorkspace(h.accounts, workspaceID, func(item model.MediaAccount) string { return item.WorkspaceID }),
+		Platforms:       append([]model.MediaPlatform{}, h.platforms...),
+		CampaignMetrics: filterCampaignMetrics(h.campaignMetrics, workspaceID, campaignID),
+		CampaignRollups: filterCampaignRollups(h.campaignRollups, workspaceID, campaignID),
+		Now:             time.Now().UTC(),
+	}
 	h.mu.RUnlock()
 
-	// 第一轮报表优先做可解释的基础聚合；未来指标采集接入后，metric/rollup 表会补齐更细的趋势与推荐依据。
-	summary := buildCampaignReportSummary(campaign, items, metrics, rollups, schedules, jobs)
+	if h.db != nil && h.db.SQL() != nil {
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
+		defer cancel()
+		reportData, found, err := h.db.LoadCampaignReportData(ctx, workspaceID, campaignID)
+		if err != nil {
+			log.Printf("campaign report data load failed: workspaceId=%s campaignId=%s error=%v", workspaceID, campaignID, err)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "campaign report data load failed"})
+			return
+		}
+		if !found {
+			c.JSON(http.StatusNotFound, gin.H{"error": "campaign not found"})
+			return
+		}
+		input = campaignReportInput{
+			Campaign:        reportData.Campaign,
+			CalendarItems:   reportData.CalendarItems,
+			Contents:        reportData.Contents,
+			Schedules:       reportData.Schedules,
+			Jobs:            reportData.Jobs,
+			Accounts:        reportData.Accounts,
+			Platforms:       reportData.Platforms,
+			ContentMetrics:  reportData.ContentMetrics,
+			CampaignMetrics: reportData.CampaignMetrics,
+			CampaignRollups: reportData.CampaignRollups,
+			Now:             time.Now().UTC(),
+		}
+	}
+
+	summary := buildCampaignReportSummary(input)
 	c.JSON(http.StatusOK, summary)
 }
 
@@ -2337,118 +2372,4 @@ func filterCampaignRollups(items []model.CampaignRollup, workspaceID string, cam
 		}
 	}
 	return filtered
-}
-
-func buildCampaignReportSummary(
-	campaign model.Campaign,
-	calendarItems []model.CampaignCalendarItem,
-	metrics []model.CampaignMetric,
-	rollups []model.CampaignRollup,
-	schedules []model.PublishSchedule,
-	jobs []model.PublishJob,
-) model.CampaignReportSummary {
-	statusCounts := map[string]int{}
-	metricTotals := map[string]float64{}
-	contentIDs := map[string]bool{}
-	jobIDs := map[string]bool{}
-	scheduleIDs := map[string]bool{}
-	jobStatusByID := map[string]model.PublishJobStatus{}
-	scheduledItemCount := 0
-	publishedItemCount := 0
-	failedItemCount := 0
-
-	for _, job := range jobs {
-		jobStatusByID[job.ID] = job.Status
-	}
-	for _, item := range calendarItems {
-		status := string(item.Status)
-		statusCounts[status]++
-		if item.ContentID != "" {
-			contentIDs[item.ContentID] = true
-		}
-		if item.PublishJobID != "" {
-			jobIDs[item.PublishJobID] = true
-		}
-		if item.PublishScheduleID != "" {
-			scheduleIDs[item.PublishScheduleID] = true
-		}
-		switch item.Status {
-		case model.CampaignCalendarScheduled:
-			scheduledItemCount++
-		case model.CampaignCalendarPublished:
-			publishedItemCount++
-		case model.CampaignCalendarSkipped, model.CampaignCalendarCanceled:
-			failedItemCount++
-		default:
-			switch jobStatusByID[item.PublishJobID] {
-			case model.PublishJobQueued, model.PublishJobRunning, model.PublishJobManual, model.PublishJobRetrying:
-				scheduledItemCount++
-			case model.PublishJobSucceeded:
-				publishedItemCount++
-			case model.PublishJobFailed:
-				failedItemCount++
-			}
-		}
-	}
-	// Campaign 只引用既有发布计划/任务，不反向改旧发布表；报表在读取侧把这些 nullable 链接聚合起来。
-	for _, schedule := range schedules {
-		if scheduleIDs[schedule.ID] && schedule.ContentID != "" {
-			contentIDs[schedule.ContentID] = true
-		}
-	}
-	for _, metric := range metrics {
-		metricTotals[metric.MetricName] += metric.MetricValue
-	}
-	for _, job := range jobs {
-		if jobIDs[job.ID] {
-			continue
-		}
-		if job.ScheduleID != "" && scheduleIDs[job.ScheduleID] {
-			jobIDs[job.ID] = true
-		}
-	}
-
-	recommendations := []model.CampaignRecommendation{}
-	if len(calendarItems) == 0 {
-		recommendations = append(recommendations, model.CampaignRecommendation{
-			Type:   "planning",
-			Title:  "补齐内容日历",
-			Reason: "当前战役尚未创建日历项，后续无法做选题、发布窗口和账号投放复盘。",
-			Metadata: map[string]any{
-				"campaignStatus": campaign.Status,
-			},
-		})
-	}
-	if campaign.ContentQuota > 0 && len(calendarItems) < campaign.ContentQuota {
-		recommendations = append(recommendations, model.CampaignRecommendation{
-			Type:   "quota",
-			Title:  "增加计划内容量",
-			Reason: "已计划内容少于战役内容配额，建议补充选题或降低配额。",
-			Metadata: map[string]any{
-				"contentQuota":      campaign.ContentQuota,
-				"calendarItemCount": len(calendarItems),
-			},
-		})
-	}
-
-	return model.CampaignReportSummary{
-		WorkspaceID:         campaign.WorkspaceID,
-		CampaignID:          campaign.ID,
-		Status:              campaign.Status,
-		CalendarItemCount:   len(calendarItems),
-		ContentCount:        len(contentIDs),
-		PublishJobCount:     len(jobIDs),
-		PlannedItemCount:    statusCounts[string(model.CampaignCalendarPlanned)],
-		ScheduledItemCount:  scheduledItemCount,
-		PublishedItemCount:  publishedItemCount,
-		FailedItemCount:     failedItemCount,
-		StatusCounts:        statusCounts,
-		MetricTotals:        metricTotals,
-		Metrics:             metrics,
-		Rollups:             rollups,
-		Recommendations:     recommendations,
-		ReportingWindowFrom: campaign.StartAt,
-		ReportingWindowTo:   campaign.EndAt,
-		UpdatedAt:           time.Now().UTC(),
-	}
 }

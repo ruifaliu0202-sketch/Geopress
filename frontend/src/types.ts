@@ -844,6 +844,112 @@ export type CampaignRecommendation = {
   title: string;
   reason: string;
   metadata: Record<string, unknown>;
+  severity?: string;
+  ruleId?: string;
+  evidence?: string[];
+  actionLabel?: string;
+  actionTarget?: string;
+};
+
+export type CampaignAttributionMetricTotals = {
+  calendarItemCount: number;
+  contentCount: number;
+  publishJobCount: number;
+  scheduledItemCount: number;
+  publishedItemCount: number;
+  failedItemCount: number;
+  impressionCount: number;
+  viewCount: number;
+  engagementCount: number;
+  likeCount: number;
+  commentCount: number;
+  shareCount: number;
+  favoriteCount: number;
+  clickCount: number;
+  engagementRate: number;
+};
+
+export type CampaignAttributionTotals = CampaignAttributionMetricTotals & {
+  metricSnapshotCount: number;
+  firstMetricDate: string;
+  lastMetricDate: string;
+  latestCapturedAt?: string;
+};
+
+export type CampaignPlatformAttributionTotal = {
+  platformId: string;
+  platformName: string;
+  platformType: string;
+  accountCount: number;
+  metricSnapshotCount: number;
+  latestCapturedAt?: string;
+  totals: CampaignAttributionMetricTotals;
+};
+
+export type CampaignAccountAttributionTotal = {
+  mediaAccountId: string;
+  mediaAccountName: string;
+  platformId: string;
+  platformName: string;
+  platformType: string;
+  healthStatus: string;
+  syncStatus: string;
+  lastMetricsSyncedAt?: string;
+  dataFreshness: string;
+  metricSnapshotCount: number;
+  latestCapturedAt?: string;
+  totals: CampaignAttributionMetricTotals;
+};
+
+export type CampaignContentAttributionTotal = {
+  calendarItemId: string;
+  contentId: string;
+  publishJobId: string;
+  mediaAccountId: string;
+  platformId: string;
+  title: string;
+  status: string;
+  externalUrl: string;
+  metricSnapshotCount: number;
+  firstMetricDate: string;
+  lastMetricDate: string;
+  latestCapturedAt?: string;
+  totals: CampaignAttributionMetricTotals;
+};
+
+export type CampaignTimeWindowAttributionTotal = {
+  windowKey: string;
+  windowLabel: string;
+  windowStart: string;
+  windowEnd: string;
+  granularity: string;
+  metricSnapshotCount: number;
+  totals: CampaignAttributionMetricTotals;
+};
+
+export type CampaignAttributionCoverage = {
+  attributedCalendarItemCount: number;
+  contentBackedItemCount: number;
+  publishedOrSucceededJobCount: number;
+  metricBackedContentCount: number;
+  metricBackedAccountCount: number;
+  metricMissingContentCount: number;
+  metricMissingPublishJobCount: number;
+  staleMetricAccountCount: number;
+  ambiguousMetricMatchCount: number;
+  unattributedMetricRowCount: number;
+  warnings: string[];
+};
+
+export type CampaignAttributionReportMeta = {
+  metricSource: string;
+  metricSnapshotCount: number;
+  attributedMetricRowCount: number;
+  unattributedMetricRowCount: number;
+  reportingWindowFrom?: string;
+  reportingWindowTo?: string;
+  generatedAt: string;
+  warnings: string[];
 };
 
 export type CampaignReportSummary = {
@@ -865,6 +971,13 @@ export type CampaignReportSummary = {
   reportingWindowFrom?: string;
   reportingWindowTo?: string;
   updatedAt: string;
+  totals?: CampaignAttributionTotals;
+  platformTotals?: CampaignPlatformAttributionTotal[];
+  accountTotals?: CampaignAccountAttributionTotal[];
+  contentTotals?: CampaignContentAttributionTotal[];
+  timeWindowTotals?: CampaignTimeWindowAttributionTotal[];
+  attributionCoverage?: CampaignAttributionCoverage;
+  attributionReport?: CampaignAttributionReportMeta;
 };
 
 export type BrandAssetStatus = 'active' | 'archived';
