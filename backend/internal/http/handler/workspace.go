@@ -87,6 +87,7 @@ type WorkspaceHandler struct {
 	interactiveLoginForPlatform  func(platformType string) (interactiveLoginService, bool)
 	interactiveLoginStartLocks   map[string]*sync.Mutex
 	campaignGenerationLocks      map[string]*sync.Mutex
+	campaignPublishLinkLocks     map[string]*sync.Mutex
 	knowledgeAssetAIQueue        chan knowledgeAssetAIEnhancementJob
 	knowledgeAssetAIWorkerCancel context.CancelFunc
 }
@@ -231,6 +232,22 @@ type createPublishScheduleRequest struct {
 	NextRunAt      time.Time                      `json:"nextRunAt"`
 }
 
+type campaignCalendarItemPublishLinkRequest struct {
+	Name           string                         `json:"name"`
+	MediaAccountID string                         `json:"mediaAccountId"`
+	Frequency      model.PublishScheduleFrequency `json:"frequency"`
+	NextRunAt      time.Time                      `json:"nextRunAt"`
+	Attribution    campaignAttributionRequest     `json:"attribution"`
+	Metadata       map[string]any                 `json:"metadata"`
+}
+
+type campaignCalendarItemPublishLinkResponse struct {
+	CalendarItem model.CampaignCalendarItem        `json:"calendarItem"`
+	Schedule     model.PublishSchedule             `json:"schedule"`
+	Job          model.PublishJob                  `json:"job"`
+	Attribution  model.CampaignAttributionMetadata `json:"attribution"`
+}
+
 type preparePublishRequest struct {
 	ContentID       string   `json:"contentId"`
 	MediaAccountID  string   `json:"mediaAccountId"`
@@ -310,6 +327,7 @@ func NewWorkspaceHandlerWithError(db *database.DB, aiConfig *ai.RuntimeConfig) (
 		interactiveLoginForPlatform: nil,
 		interactiveLoginStartLocks:  map[string]*sync.Mutex{},
 		campaignGenerationLocks:     map[string]*sync.Mutex{},
+		campaignPublishLinkLocks:    map[string]*sync.Mutex{},
 		knowledgeAssetAIQueue:       make(chan knowledgeAssetAIEnhancementJob, knowledgeAssetAIEnhancementQueueSize),
 		subscriptionPlans: []model.SubscriptionPlan{
 			{
@@ -834,6 +852,7 @@ func (h *WorkspaceHandler) Register(router gin.IRouter, auth gin.HandlerFunc) {
 	protected.GET("/campaigns/:campaignId/calendar-items", h.ListCampaignCalendarItems)
 	protected.POST("/campaigns/:campaignId/calendar-items", h.CreateCampaignCalendarItem)
 	protected.POST("/campaigns/:campaignId/calendar-items/:itemId/generate-content", h.GenerateCampaignCalendarItemContent)
+	protected.POST("/campaigns/:campaignId/calendar-items/:itemId/publish-link", h.CreateCampaignCalendarItemPublishLink)
 	protected.POST("/campaigns/:campaignId/content-enrollments", h.EnrollCampaignContent)
 	protected.GET("/campaigns/:campaignId/report-summary", h.CampaignReportSummary)
 	protected.GET("/creators", h.ListCreators)
@@ -4154,6 +4173,12 @@ func (h *WorkspaceHandler) savePublishScheduleWithJob(ctx context.Context, sched
 	dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	return h.db.SavePublishScheduleWithJob(dbCtx, schedule, job)
+}
+
+func (h *WorkspaceHandler) savePublishScheduleJobAndCampaignCalendarItem(ctx context.Context, schedule model.PublishSchedule, job model.PublishJob, item model.CampaignCalendarItem) error {
+	dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return h.db.SavePublishScheduleJobAndCampaignCalendarItem(dbCtx, schedule, job, item)
 }
 
 func (h *WorkspaceHandler) savePublishJob(ctx context.Context, item model.PublishJob) error {

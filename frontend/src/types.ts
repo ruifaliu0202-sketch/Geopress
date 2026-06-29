@@ -1461,6 +1461,22 @@ export type GenerateCampaignCalendarItemContentPayload = {
   attribution?: CampaignAttributionPayload;
 };
 
+export type CreateCampaignCalendarItemPublishLinkPayload = {
+  name?: string;
+  mediaAccountId?: string;
+  frequency?: PublishScheduleFrequency;
+  nextRunAt: string;
+  attribution?: CampaignAttributionPayload;
+  metadata?: Record<string, unknown>;
+};
+
+export type CampaignCalendarItemPublishLinkResponse = {
+  calendarItem: CampaignCalendarItem;
+  schedule: PublishSchedule;
+  job: PublishJob;
+  attribution: CampaignAttributionMetadata;
+};
+
 export type PreparePublishPayload = {
   contentId: string;
   mediaAccountId: string;

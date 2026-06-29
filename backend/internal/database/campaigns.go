@@ -4,9 +4,16 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"strings"
 	"time"
 
 	"geopress/backend/internal/model"
+)
+
+var (
+	ErrCampaignCalendarItemPublishLinkConflict = errors.New("campaign calendar item already has publish links")
+	ErrCampaignCalendarItemPublishLinkNotFound = errors.New("campaign calendar item not found")
 )
 
 type campaignSQLExecutor interface {
@@ -509,6 +516,86 @@ func (db *DB) SaveCampaignCalendarItem(ctx context.Context, item model.CampaignC
 		return nil
 	}
 	return saveCampaignCalendarItemExec(ctx, db.conn, item)
+}
+
+func (db *DB) SavePublishScheduleJobAndCampaignCalendarItem(ctx context.Context, schedule model.PublishSchedule, job model.PublishJob, item model.CampaignCalendarItem) error {
+	if db == nil || db.conn == nil {
+		return nil
+	}
+
+	tx, err := db.conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	var currentScheduleID sql.NullString
+	var currentJobID sql.NullString
+	err = tx.QueryRowContext(ctx, `
+		SELECT publish_schedule_id, publish_job_id
+		FROM campaign_calendar_items
+		WHERE id = $1 AND workspace_id = $2 AND campaign_id = $3
+		FOR UPDATE
+	`, item.ID, item.WorkspaceID, item.CampaignID).Scan(&currentScheduleID, &currentJobID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrCampaignCalendarItemPublishLinkNotFound
+	}
+	if err != nil {
+		return err
+	}
+	// 多进程部署下以内存锁无法保证幂等，必须在同一事务里锁住当前排期行并重新确认尚未被发布链路认领。
+	if strings.TrimSpace(currentScheduleID.String) != "" || strings.TrimSpace(currentJobID.String) != "" {
+		return ErrCampaignCalendarItemPublishLinkConflict
+	}
+	if err = savePublishScheduleTx(ctx, tx, schedule); err != nil {
+		return err
+	}
+	if err = savePublishJobTx(ctx, tx, job); err != nil {
+		return err
+	}
+	if err = claimCampaignCalendarItemPublishLinkTx(ctx, tx, item); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func claimCampaignCalendarItemPublishLinkTx(ctx context.Context, tx *sql.Tx, item model.CampaignCalendarItem) error {
+	metadata, err := json.Marshal(defaultJSONMap(item.Metadata))
+	if err != nil {
+		return err
+	}
+	updatedAt := item.UpdatedAt
+	if updatedAt.IsZero() {
+		updatedAt = time.Now().UTC()
+	}
+	result, err := tx.ExecContext(ctx, `
+		UPDATE campaign_calendar_items
+		SET
+			publish_schedule_id = nullif($4, ''),
+			publish_job_id = nullif($5, ''),
+			media_account_id = nullif($6, ''),
+			status = $7,
+			metadata = $8::jsonb,
+			updated_at = $9
+		WHERE id = $1
+			AND workspace_id = $2
+			AND campaign_id = $3
+			AND (publish_schedule_id IS NULL OR publish_schedule_id = '')
+			AND (publish_job_id IS NULL OR publish_job_id = '')
+	`, item.ID, item.WorkspaceID, item.CampaignID, item.PublishScheduleID, item.PublishJobID, item.MediaAccountID, item.Status, string(metadata), updatedAt)
+	if err != nil {
+		return err
+	}
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rowsAffected == 0 {
+		return ErrCampaignCalendarItemPublishLinkConflict
+	}
+	return nil
 }
 
 func saveCampaignCalendarItemTx(ctx context.Context, tx *sql.Tx, item model.CampaignCalendarItem) error {

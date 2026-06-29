@@ -51,6 +51,7 @@ import {
   createBrandGuardrail,
   createCampaign,
   createCampaignCalendarItem,
+  createCampaignCalendarItemPublishLink,
   createCreatorCampaignBrief,
   createCreatorOrder,
   createCreatorShortlist,
@@ -91,6 +92,7 @@ import type {
   BrandGuardrail,
   Campaign,
   CampaignCalendarItem,
+  PublishScheduleFrequency,
   CampaignReportSummary,
   ComplianceCheck,
   Creator,
@@ -106,7 +108,15 @@ import type {
   StrategyRecommendation,
   WorkspaceData,
 } from '../../types';
-import { accountName, contentName, formatDate, formatMoney, knowledgeBaseNames, splitKeywords } from '../../utils/formatters';
+import {
+  accountName,
+  contentName,
+  defaultScheduleInputValue,
+  formatDate,
+  formatMoney,
+  knowledgeBaseNames,
+  splitKeywords,
+} from '../../utils/formatters';
 
 type ProductPageProps = {
   token: string;
@@ -234,6 +244,27 @@ function campaignGenerationDialogKeywords(campaign: Campaign | null, item: Campa
 
 function canGenerateCampaignCalendarItemContent(item: CampaignCalendarItem) {
   return !item.contentId && !item.publishScheduleId && !item.publishJobId && !['scheduled', 'published', 'skipped', 'canceled'].includes(item.status);
+}
+
+function canCreateCampaignCalendarItemPublishLink(item: CampaignCalendarItem) {
+  return (
+    Boolean(item.contentId) &&
+    !item.publishScheduleId &&
+    !item.publishJobId &&
+    !['scheduled', 'published', 'skipped', 'canceled'].includes(item.status) &&
+    (!item.approvalRequired || item.approvalStatus === 'approved')
+  );
+}
+
+function campaignPublishLinkInputValue(item?: CampaignCalendarItem | null) {
+  if (item?.publishWindowStartAt) {
+    const date = new Date(item.publishWindowStartAt);
+    if (!Number.isNaN(date.getTime())) {
+      const timezoneOffset = date.getTimezoneOffset() * 60000;
+      return new Date(date.getTime() - timezoneOffset).toISOString().slice(0, 16);
+    }
+  }
+  return defaultScheduleInputValue();
 }
 
 function datetimeLocalToISOString(value: string) {
@@ -1611,6 +1642,15 @@ export function CampaignsView({ token, workspaceId, data, onChanged }: ProductPa
     skillPackageVersionId: '',
     operatorNotes: '',
   });
+  const [publishLinkDialogItem, setPublishLinkDialogItem] = useState<CampaignCalendarItem | null>(null);
+  const [publishLinkForm, setPublishLinkForm] = useState({
+    name: '',
+    mediaAccountId: '',
+    frequency: 'once' as PublishScheduleFrequency,
+    nextRunAt: defaultScheduleInputValue(),
+    operatorNotes: '',
+  });
+  const [publishLinkError, setPublishLinkError] = useState<string | null>(null);
   const [form, setForm] = useState({
     name: '',
     goal: '',
@@ -1640,6 +1680,15 @@ export function CampaignsView({ token, workspaceId, data, onChanged }: ProductPa
         : data.mediaAccounts,
     [data.mediaAccounts, selectedCampaign],
   );
+  const publishLinkAccountOptions = useMemo(() => {
+    if (!publishLinkDialogItem) {
+      return campaignScopedAccounts;
+    }
+    if (publishLinkDialogItem.mediaAccountId) {
+      return data.mediaAccounts.filter((account) => account.id === publishLinkDialogItem.mediaAccountId);
+    }
+    return campaignScopedAccounts;
+  }, [campaignScopedAccounts, data.mediaAccounts, publishLinkDialogItem]);
   const campaignChannelOptions = useMemo(() => selectedCampaign?.channels.filter(Boolean) ?? [], [selectedCampaign]);
 
   const refreshSelectedCampaignDetails = useCallback(async () => {
@@ -1825,6 +1874,30 @@ export function CampaignsView({ token, workspaceId, data, onChanged }: ProductPa
     });
   };
 
+  const openPublishLinkDialog = (item: CampaignCalendarItem) => {
+    setPublishLinkDialogItem(item);
+    setPublishLinkError(null);
+    setPublishLinkForm({
+      name: item.title ? `${item.title}发布计划` : '战役发布计划',
+      mediaAccountId: item.mediaAccountId || campaignScopedAccounts[0]?.id || '',
+      frequency: 'once' as PublishScheduleFrequency,
+      nextRunAt: campaignPublishLinkInputValue(item),
+      operatorNotes: '',
+    });
+  };
+
+  const closePublishLinkDialog = () => {
+    setPublishLinkDialogItem(null);
+    setPublishLinkError(null);
+    setPublishLinkForm({
+      name: '',
+      mediaAccountId: '',
+      frequency: 'once' as PublishScheduleFrequency,
+      nextRunAt: defaultScheduleInputValue(),
+      operatorNotes: '',
+    });
+  };
+
   const submitGeneration = async () => {
     if (!selectedCampaignId || !generationDialogItem) {
       return;
@@ -1856,6 +1929,47 @@ export function CampaignsView({ token, workspaceId, data, onChanged }: ProductPa
       onChanged();
     } catch (err) {
       setState((current) => ({ ...current, error: errorMessage(err, 'AI 生成失败') }));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const submitPublishLink = async () => {
+    if (!selectedCampaignId || !publishLinkDialogItem) {
+      return;
+    }
+    const effectiveAccountId = publishLinkDialogItem.mediaAccountId || publishLinkForm.mediaAccountId;
+    if (!canCreateCampaignCalendarItemPublishLink(publishLinkDialogItem)) {
+      setPublishLinkError('当前排期不能创建发布计划');
+      return;
+    }
+    if (!effectiveAccountId || !publishLinkForm.nextRunAt) {
+      setPublishLinkError('请选择媒体账号和计划发布时间');
+      return;
+    }
+    setSubmitting(true);
+    setPublishLinkError(null);
+    setState((current) => ({ ...current, error: null }));
+    try {
+      await createCampaignCalendarItemPublishLink(token, workspaceId, selectedCampaignId, publishLinkDialogItem.id, {
+        name: publishLinkForm.name.trim() || undefined,
+        mediaAccountId: effectiveAccountId,
+        frequency: publishLinkForm.frequency,
+        nextRunAt: datetimeLocalToISOString(publishLinkForm.nextRunAt) ?? '',
+        attribution: {
+          source: 'workspace_campaign_workbench',
+          entryPoint: 'campaign_calendar_item_publish_link',
+          operatorNotes: publishLinkForm.operatorNotes.trim(),
+        },
+        metadata: {
+          uiSource: 'campaigns_view',
+        },
+      });
+      closePublishLinkDialog();
+      await refreshSelectedCampaignDetails();
+      onChanged();
+    } catch (err) {
+      setPublishLinkError(errorMessage(err, '发布计划创建失败'));
     } finally {
       setSubmitting(false);
     }
@@ -2099,7 +2213,7 @@ export function CampaignsView({ token, workspaceId, data, onChanged }: ProductPa
             {calendarItems.length === 0 ? (
               <EmptyText>暂无排期</EmptyText>
             ) : (
-              <ProductTable minWidth={920}>
+              <ProductTable minWidth={1100}>
                 <TableHead>
                   <TableRow>
                     <TableCell>标题</TableCell>
@@ -2109,6 +2223,7 @@ export function CampaignsView({ token, workspaceId, data, onChanged }: ProductPa
                     <TableCell>状态</TableCell>
                     <TableCell>审核</TableCell>
                     <TableCell>发布时间窗</TableCell>
+                    <TableCell>发布链路</TableCell>
                     <TableCell>操作</TableCell>
                   </TableRow>
                 </TableHead>
@@ -2116,6 +2231,10 @@ export function CampaignsView({ token, workspaceId, data, onChanged }: ProductPa
                   {calendarItems.map((item) => {
                     const requiresScopedAccount = (selectedCampaign?.mediaAccountIds.length ?? 0) > 0;
                     const canGenerate = canGenerateCampaignCalendarItemContent(item) && (!requiresScopedAccount || Boolean(item.mediaAccountId));
+                    const schedule = data.publishSchedules.find((entry) => entry.id === item.publishScheduleId);
+                    const job = data.publishJobs.find((entry) => entry.id === item.publishJobId);
+                    const effectivePublishAccount = item.mediaAccountId || campaignScopedAccounts[0]?.id || '';
+                    const canCreatePublishLink = canCreateCampaignCalendarItemPublishLink(item) && Boolean(effectivePublishAccount);
                     return (
                       <TableRow key={item.id} hover>
                         <TableCell sx={{ minWidth: 180 }}>
@@ -2145,15 +2264,41 @@ export function CampaignsView({ token, workspaceId, data, onChanged }: ProductPa
                             </Typography>
                           </Stack>
                         </TableCell>
-                        <TableCell sx={{ minWidth: 110 }}>
-                          <Button
-                            size="small"
-                            startIcon={<AutoAwesomeOutlinedIcon />}
-                            onClick={() => openGenerationDialog(item)}
-                            disabled={submitting || !selectedCampaignId || !canGenerate}
-                          >
-                            AI生成
-                          </Button>
+                        <TableCell sx={{ minWidth: 180 }}>
+                          {item.publishScheduleId || item.publishJobId ? (
+                            <Stack spacing={0.25}>
+                              <Typography variant="body2" sx={wrappingTextSx}>
+                                {schedule ? formatDate(schedule.nextRunAt) : item.publishScheduleId || '-'}
+                              </Typography>
+                              <Typography variant="body2" color="text.secondary" sx={secondaryTextSx}>
+                                {job ? `${job.status} · ${job.id}` : item.publishJobId || '任务待刷新'}
+                              </Typography>
+                            </Stack>
+                          ) : (
+                            <Typography variant="body2" color="text.secondary">
+                              未创建
+                            </Typography>
+                          )}
+                        </TableCell>
+                        <TableCell sx={{ minWidth: 180 }}>
+                          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={0.75} alignItems={{ xs: 'stretch', sm: 'center' }}>
+                            <Button
+                              size="small"
+                              startIcon={<AutoAwesomeOutlinedIcon />}
+                              onClick={() => openGenerationDialog(item)}
+                              disabled={submitting || !selectedCampaignId || !canGenerate}
+                            >
+                              AI生成
+                            </Button>
+                            <Button
+                              size="small"
+                              startIcon={<PublishOutlinedIcon />}
+                              onClick={() => openPublishLinkDialog(item)}
+                              disabled={submitting || !selectedCampaignId || !canCreatePublishLink}
+                            >
+                              创建发布计划
+                            </Button>
+                          </Stack>
                         </TableCell>
                       </TableRow>
                     );
@@ -2264,6 +2409,112 @@ export function CampaignsView({ token, workspaceId, data, onChanged }: ProductPa
             disabled={submitting || !generationDialogItem || splitKeywords(generationForm.keywords).length === 0}
           >
             {submitting ? '生成中' : '确认生成'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog open={Boolean(publishLinkDialogItem)} onClose={() => !submitting && closePublishLinkDialog()} fullWidth maxWidth="sm">
+        <DialogTitle>创建发布计划</DialogTitle>
+        <DialogContent>
+          <Stack spacing={2} sx={{ pt: 1 }}>
+            {publishLinkDialogItem && (
+              <Box>
+                <Typography fontWeight={700} sx={wrappingTextSx}>
+                  {publishLinkDialogItem.title}
+                </Typography>
+                <Typography variant="body2" color="text.secondary" sx={secondaryTextSx}>
+                  {publishLinkDialogItem.contentId ? contentName(data.contents, publishLinkDialogItem.contentId) : '缺少内容'}
+                </Typography>
+              </Box>
+            )}
+            {publishLinkError && <Alert severity="error">{publishLinkError}</Alert>}
+            <TextField
+              size="small"
+              label="计划名称"
+              value={publishLinkForm.name}
+              onChange={(event) => {
+                setPublishLinkError(null);
+                setPublishLinkForm((current) => ({ ...current, name: event.target.value }));
+              }}
+              disabled={submitting}
+            />
+            <FormControl size="small" fullWidth disabled={submitting || Boolean(publishLinkDialogItem?.mediaAccountId) || publishLinkAccountOptions.length === 0}>
+              <InputLabel>媒体账号</InputLabel>
+              <Select
+                label="媒体账号"
+                value={publishLinkDialogItem?.mediaAccountId || publishLinkForm.mediaAccountId}
+                onChange={(event) => {
+                  setPublishLinkError(null);
+                  setPublishLinkForm((current) => ({ ...current, mediaAccountId: String(event.target.value) }));
+                }}
+              >
+                {publishLinkAccountOptions.map((account) => (
+                  <MenuItem key={account.id} value={account.id}>
+                    {account.name}
+                  </MenuItem>
+                ))}
+              </Select>
+            </FormControl>
+            {publishLinkAccountOptions.length === 0 && <EmptyText>当前战役没有可用媒体账号</EmptyText>}
+            <FormControl size="small" fullWidth disabled={submitting}>
+              <InputLabel>频率</InputLabel>
+              <Select
+                label="频率"
+                value={publishLinkForm.frequency}
+                onChange={(event) => {
+                  setPublishLinkError(null);
+                  setPublishLinkForm((current) => ({ ...current, frequency: event.target.value as PublishScheduleFrequency }));
+                }}
+              >
+                <MenuItem value="once">一次</MenuItem>
+                <MenuItem value="daily">每天</MenuItem>
+                <MenuItem value="weekly">每周</MenuItem>
+                <MenuItem value="monthly">每月</MenuItem>
+              </Select>
+            </FormControl>
+            <TextField
+              size="small"
+              label="计划发布时间"
+              type="datetime-local"
+              value={publishLinkForm.nextRunAt}
+              onChange={(event) => {
+                setPublishLinkError(null);
+                setPublishLinkForm((current) => ({ ...current, nextRunAt: event.target.value }));
+              }}
+              InputLabelProps={{ shrink: true }}
+              disabled={submitting}
+            />
+            <TextField
+              size="small"
+              label="操作备注"
+              value={publishLinkForm.operatorNotes}
+              onChange={(event) => {
+                setPublishLinkError(null);
+                setPublishLinkForm((current) => ({ ...current, operatorNotes: event.target.value }));
+              }}
+              multiline
+              minRows={2}
+              disabled={submitting}
+            />
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={closePublishLinkDialog} disabled={submitting}>
+            取消
+          </Button>
+          <Button
+            startIcon={<PublishOutlinedIcon />}
+            variant="contained"
+            onClick={submitPublishLink}
+            disabled={
+              submitting ||
+              !publishLinkDialogItem ||
+              !canCreateCampaignCalendarItemPublishLink(publishLinkDialogItem) ||
+              !(publishLinkDialogItem.mediaAccountId || publishLinkForm.mediaAccountId) ||
+              !publishLinkForm.nextRunAt
+            }
+          >
+            {submitting ? '创建中' : '确认创建'}
           </Button>
         </DialogActions>
       </Dialog>

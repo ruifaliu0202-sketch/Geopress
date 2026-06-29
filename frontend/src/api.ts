@@ -65,12 +65,14 @@ import type {
   Campaign,
   CampaignCalendarItem,
   CampaignContentEnrollmentResponse,
+  CampaignCalendarItemPublishLinkResponse,
   CampaignPlanDraftResponse,
   CampaignReportSummary,
   CampaignTopic,
   CreateCampaignPayload,
   UpdateCampaignPayload,
   CreateCampaignCalendarItemPayload,
+  CreateCampaignCalendarItemPublishLinkPayload,
   CreateCampaignPlanDraftPayload,
   CreateCampaignTopicPayload,
   EnrollCampaignContentPayload,
@@ -860,6 +862,24 @@ export async function generateCampaignCalendarItemContent(
 ): Promise<GenerateCampaignCalendarItemContentResponse> {
   return request<GenerateCampaignCalendarItemContentResponse>(
     `/campaigns/${campaignId}/calendar-items/${itemId}/generate-content`,
+    token,
+    workspaceId,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export async function createCampaignCalendarItemPublishLink(
+  token: string,
+  workspaceId: string,
+  campaignId: string,
+  itemId: string,
+  payload: CreateCampaignCalendarItemPublishLinkPayload,
+): Promise<CampaignCalendarItemPublishLinkResponse> {
+  return request<CampaignCalendarItemPublishLinkResponse>(
+    `/campaigns/${campaignId}/calendar-items/${itemId}/publish-link`,
     token,
     workspaceId,
     {

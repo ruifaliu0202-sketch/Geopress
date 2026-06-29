@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"geopress/backend/internal/ai"
+	"geopress/backend/internal/database"
 	"geopress/backend/internal/http/middleware"
 	"geopress/backend/internal/model"
 
@@ -1200,6 +1202,205 @@ func (h *WorkspaceHandler) GenerateCampaignCalendarItemContent(c *gin.Context) {
 	})
 }
 
+func (h *WorkspaceHandler) CreateCampaignCalendarItemPublishLink(c *gin.Context) {
+	workspaceID, ok := h.authorizedWorkspaceID(c)
+	if !ok {
+		return
+	}
+	campaignID := strings.TrimSpace(c.Param("campaignId"))
+	itemID := strings.TrimSpace(c.Param("itemId"))
+	if campaignID == "" || itemID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "campaignId and itemId are required"})
+		return
+	}
+
+	publishLinkLock := h.campaignCalendarItemPublishLinkLock(workspaceID, campaignID, itemID)
+	publishLinkLock.Lock()
+	defer publishLinkLock.Unlock()
+
+	var req campaignCalendarItemPublishLinkRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
+		return
+	}
+
+	frequency := req.Frequency
+	if frequency == "" {
+		frequency = model.PublishScheduleOnce
+	}
+	if !validPublishScheduleFrequency(frequency) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid publish schedule frequency"})
+		return
+	}
+	attribution := normalizeCampaignAttribution(req.Attribution, "workspace_campaign_workbench", "campaign_calendar_item_publish_link", "campaign-item-publish-link.v1")
+	requestedAccountID := strings.TrimSpace(req.MediaAccountID)
+
+	h.mu.RLock()
+	campaign, found := h.campaignByID(workspaceID, campaignID)
+	if !found {
+		h.mu.RUnlock()
+		c.JSON(http.StatusNotFound, gin.H{"error": "campaign not found"})
+		return
+	}
+	item, found := h.campaignCalendarItemByID(workspaceID, campaignID, itemID)
+	if !found {
+		h.mu.RUnlock()
+		c.JSON(http.StatusNotFound, gin.H{"error": "campaign calendar item not found"})
+		return
+	}
+	if strings.TrimSpace(item.ContentID) == "" {
+		h.mu.RUnlock()
+		c.JSON(http.StatusConflict, gin.H{"error": "calendar item requires content before scheduling"})
+		return
+	}
+	content, contentOK := h.contentByID(workspaceID, strings.TrimSpace(item.ContentID))
+	if !contentOK {
+		h.mu.RUnlock()
+		c.JSON(http.StatusNotFound, gin.H{"error": "content not found"})
+		return
+	}
+	if strings.TrimSpace(item.PublishScheduleID) != "" || strings.TrimSpace(item.PublishJobID) != "" {
+		h.mu.RUnlock()
+		c.JSON(http.StatusConflict, gin.H{"error": "calendar item already has publish links"})
+		return
+	}
+	if campaignCalendarItemPublishLinkBlocked(item.Status) {
+		h.mu.RUnlock()
+		c.JSON(http.StatusConflict, gin.H{"error": "calendar item status does not allow publish scheduling"})
+		return
+	}
+	if item.ApprovalRequired && strings.TrimSpace(item.ApprovalStatus) != "approved" {
+		h.mu.RUnlock()
+		c.JSON(http.StatusConflict, gin.H{"error": "calendar item approval is required before scheduling"})
+		return
+	}
+	effectiveAccountID := strings.TrimSpace(item.MediaAccountID)
+	if requestedAccountID != "" {
+		if effectiveAccountID != "" && effectiveAccountID != requestedAccountID {
+			h.mu.RUnlock()
+			c.JSON(http.StatusConflict, gin.H{"error": "mediaAccountId cannot override calendar item media account"})
+			return
+		}
+		effectiveAccountID = requestedAccountID
+	}
+	if effectiveAccountID == "" {
+		h.mu.RUnlock()
+		c.JSON(http.StatusBadRequest, gin.H{"error": "mediaAccountId is required"})
+		return
+	}
+	account, accountOK := h.mediaAccountByID(workspaceID, effectiveAccountID)
+	if !accountOK {
+		h.mu.RUnlock()
+		c.JSON(http.StatusNotFound, gin.H{"error": "media account not found"})
+		return
+	}
+	if len(campaign.MediaAccountIDs) > 0 && !containsString(campaign.MediaAccountIDs, effectiveAccountID) {
+		h.mu.RUnlock()
+		c.JSON(http.StatusBadRequest, gin.H{"error": "mediaAccountId is outside campaign scope"})
+		return
+	}
+	if strings.TrimSpace(item.Channel) != "" && len(campaign.Channels) > 0 && !containsString(campaign.Channels, strings.TrimSpace(item.Channel)) {
+		h.mu.RUnlock()
+		c.JSON(http.StatusBadRequest, gin.H{"error": "channel is outside campaign scope"})
+		return
+	}
+	topic, topicFound := model.CampaignTopic{}, false
+	if strings.TrimSpace(item.TopicID) != "" {
+		topic, topicFound = h.campaignTopicByID(workspaceID, campaignID, item.TopicID)
+		if !topicFound {
+			h.mu.RUnlock()
+			c.JSON(http.StatusNotFound, gin.H{"error": "campaign topic not found"})
+			return
+		}
+	}
+	platform, _ := h.mediaPlatformByID(account.PlatformID)
+	h.mu.RUnlock()
+
+	now := time.Now().UTC()
+	nextRunAt := req.NextRunAt
+	if nextRunAt.IsZero() {
+		if item.PublishWindowStartAt != nil {
+			nextRunAt = item.PublishWindowStartAt.UTC()
+		} else {
+			nextRunAt = now.Add(time.Hour)
+		}
+	} else {
+		nextRunAt = nextRunAt.UTC()
+	}
+	if !campaignPublishLinkTimeInBounds(nextRunAt, campaign.StartAt, campaign.EndAt) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "nextRunAt is outside campaign window"})
+		return
+	}
+	if !campaignPublishLinkTimeInBounds(nextRunAt, item.PublishWindowStartAt, item.PublishWindowEndAt) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "nextRunAt is outside item publish window"})
+		return
+	}
+
+	schedule := model.PublishSchedule{
+		ID:             fmt.Sprintf("sch_%d", now.UnixNano()),
+		WorkspaceID:    workspaceID,
+		Name:           defaultString(strings.TrimSpace(req.Name), defaultString(strings.TrimSpace(item.Title), "未命名发布计划")),
+		ContentID:      content.ID,
+		MediaAccountID: account.ID,
+		Frequency:      frequency,
+		NextRunAt:      nextRunAt,
+		Enabled:        true,
+		CreatedAt:      now,
+	}
+	job := model.PublishJob{
+		ID:                  fmt.Sprintf("job_%d", now.UnixNano()),
+		WorkspaceID:         workspaceID,
+		ScheduleID:          schedule.ID,
+		ContentID:           content.ID,
+		MediaAccountID:      account.ID,
+		Status:              model.PublishJobQueued,
+		ScheduledAt:         schedule.NextRunAt,
+		LastMessage:         "Waiting for scheduled publish window.",
+		AttributionMetadata: campaignPublishLinkJobAttributionMetadata(content.ID, account.ID, platform.ID, schedule.ID, campaign, item, topic, topicFound, attribution, now),
+	}
+
+	updatedItem := item
+	updatedItem.PublishScheduleID = schedule.ID
+	updatedItem.PublishJobID = job.ID
+	updatedItem.MediaAccountID = account.ID
+	updatedItem.Status = model.CampaignCalendarScheduled
+	updatedItem.Metadata = campaignCalendarItemPublishLinkMetadata(item.Metadata, req.Metadata, attribution, schedule.ID, job.ID, now)
+	updatedItem.UpdatedAt = now
+
+	// 发布链接创建要么三个资源一起落库，要么全部失败，避免 Campaign 日历指向不存在的发布任务。
+	if err := h.savePublishScheduleJobAndCampaignCalendarItem(c.Request.Context(), schedule, job, updatedItem); err != nil {
+		if errors.Is(err, database.ErrCampaignCalendarItemPublishLinkConflict) {
+			c.JSON(http.StatusConflict, gin.H{"error": "calendar item already has publish links"})
+			return
+		}
+		if errors.Is(err, database.ErrCampaignCalendarItemPublishLinkNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "campaign calendar item not found"})
+			return
+		}
+		log.Printf("campaign publish link persistence failed: campaignId=%s itemId=%s scheduleId=%s jobId=%s error=%v", campaign.ID, item.ID, schedule.ID, job.ID, err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "campaign publish link was not persisted"})
+		return
+	}
+
+	h.mu.Lock()
+	h.schedules = append([]model.PublishSchedule{schedule}, h.schedules...)
+	h.jobs = append([]model.PublishJob{job}, h.jobs...)
+	for index := range h.campaignCalendarItems {
+		if h.campaignCalendarItems[index].WorkspaceID == workspaceID && h.campaignCalendarItems[index].CampaignID == campaignID && h.campaignCalendarItems[index].ID == itemID {
+			h.campaignCalendarItems[index] = updatedItem
+			break
+		}
+	}
+	h.mu.Unlock()
+
+	c.JSON(http.StatusCreated, campaignCalendarItemPublishLinkResponse{
+		CalendarItem: updatedItem,
+		Schedule:     schedule,
+		Job:          job,
+		Attribution:  attribution,
+	})
+}
+
 func (h *WorkspaceHandler) CampaignReportSummary(c *gin.Context) {
 	workspaceID, ok := h.authorizedWorkspaceID(c)
 	if !ok {
@@ -1264,6 +1465,21 @@ func (h *WorkspaceHandler) campaignCalendarItemGenerationLock(workspaceID, campa
 	if !ok {
 		lock = &sync.Mutex{}
 		h.campaignGenerationLocks[key] = lock
+	}
+	return lock
+}
+
+func (h *WorkspaceHandler) campaignCalendarItemPublishLinkLock(workspaceID, campaignID, itemID string) *sync.Mutex {
+	key := strings.Join([]string{workspaceID, campaignID, itemID}, "\x00")
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.campaignPublishLinkLocks == nil {
+		h.campaignPublishLinkLocks = map[string]*sync.Mutex{}
+	}
+	lock, ok := h.campaignPublishLinkLocks[key]
+	if !ok {
+		lock = &sync.Mutex{}
+		h.campaignPublishLinkLocks[key] = lock
 	}
 	return lock
 }
@@ -1340,6 +1556,15 @@ func canTransitionCampaignStatus(from, to model.CampaignStatus) bool {
 func validCampaignCalendarItemStatus(status model.CampaignCalendarItemStatus) bool {
 	switch status {
 	case model.CampaignCalendarPlanned, model.CampaignCalendarDrafting, model.CampaignCalendarReview, model.CampaignCalendarScheduled, model.CampaignCalendarPublished, model.CampaignCalendarSkipped, model.CampaignCalendarCanceled:
+		return true
+	default:
+		return false
+	}
+}
+
+func validPublishScheduleFrequency(frequency model.PublishScheduleFrequency) bool {
+	switch frequency {
+	case model.PublishScheduleOnce, model.PublishScheduleDaily, model.PublishScheduleWeekly, model.PublishScheduleMonthly:
 		return true
 	default:
 		return false
@@ -1425,6 +1650,15 @@ func campaignMetadataWithAttribution(metadata map[string]any, attribution model.
 }
 
 func campaignCalendarItemGenerationBlocked(status model.CampaignCalendarItemStatus) bool {
+	switch status {
+	case model.CampaignCalendarScheduled, model.CampaignCalendarPublished, model.CampaignCalendarSkipped, model.CampaignCalendarCanceled:
+		return true
+	default:
+		return false
+	}
+}
+
+func campaignCalendarItemPublishLinkBlocked(status model.CampaignCalendarItemStatus) bool {
 	switch status {
 	case model.CampaignCalendarScheduled, model.CampaignCalendarPublished, model.CampaignCalendarSkipped, model.CampaignCalendarCanceled:
 		return true
@@ -1537,6 +1771,20 @@ func campaignContentGenerationAttributionMetadata(campaign model.Campaign, item 
 	return metadata
 }
 
+func campaignPublishLinkJobAttributionMetadata(contentID string, accountID string, platformID string, scheduleID string, campaign model.Campaign, item model.CampaignCalendarItem, topic model.CampaignTopic, topicFound bool, attribution model.CampaignAttributionMetadata, now time.Time) map[string]any {
+	metadata := publishAttributionMetadata(contentID, accountID, platformID, scheduleID, "campaign_calendar_item_publish_link", now)
+	metadata = mergeAnyMaps(metadata, map[string]any{
+		"campaignId":             campaign.ID,
+		"campaignCalendarItemId": item.ID,
+		"campaignEntryPoint":     "campaign_calendar_item_publish_link",
+		"campaignAttribution":    campaignAttributionMap(attribution),
+	})
+	if topicFound {
+		metadata["campaignTopicId"] = topic.ID
+	}
+	return metadata
+}
+
 func campaignCalendarItemGenerationMetadata(metadata map[string]any, attribution model.CampaignAttributionMetadata, contentID string, knowledgeBaseIDs []string, skillPackageVersionID string, trace ai.GenerationTrace, now time.Time) map[string]any {
 	result := campaignMetadataWithAttribution(metadata, attribution)
 	result["generation"] = map[string]any{
@@ -1549,6 +1797,40 @@ func campaignCalendarItemGenerationMetadata(metadata map[string]any, attribution
 		"retrievedKnowledgeIds": append([]string{}, trace.RetrievedIDs...),
 	}
 	return result
+}
+
+func campaignCalendarItemPublishLinkMetadata(metadata map[string]any, requestMetadata map[string]any, attribution model.CampaignAttributionMetadata, scheduleID string, jobID string, now time.Time) map[string]any {
+	result := mergeAnyMaps(nonNilMap(metadata), nonNilMap(requestMetadata))
+	result = campaignMetadataWithAttribution(result, attribution)
+	result["publishLink"] = map[string]any{
+		"source":      "campaign-item-publish-link.v1",
+		"scheduleId":  scheduleID,
+		"jobId":       jobID,
+		"attribution": campaignAttributionMap(attribution),
+		"linkedAt":    now.UTC().Format(time.RFC3339Nano),
+	}
+	return result
+}
+
+func campaignAttributionMap(attribution model.CampaignAttributionMetadata) map[string]any {
+	return map[string]any{
+		"source":                attribution.Source,
+		"entryPoint":            attribution.EntryPoint,
+		"requestId":             attribution.RequestID,
+		"skillPackageVersionId": attribution.SkillPackageVersionID,
+		"knowledgeBaseIds":      append([]string{}, attribution.KnowledgeBaseIDs...),
+		"operatorNotes":         attribution.OperatorNotes,
+	}
+}
+
+func campaignPublishLinkTimeInBounds(value time.Time, startAt *time.Time, endAt *time.Time) bool {
+	if startAt != nil && value.Before(startAt.UTC()) {
+		return false
+	}
+	if endAt != nil && value.After(endAt.UTC()) {
+		return false
+	}
+	return true
 }
 
 func campaignPlanDraftResponseMetadata(metadata map[string]any, attribution model.CampaignAttributionMetadata, result ai.CampaignPlanDraftResult) map[string]any {
