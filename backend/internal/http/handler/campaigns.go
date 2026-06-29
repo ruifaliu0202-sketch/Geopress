@@ -1505,6 +1505,7 @@ func (h *WorkspaceHandler) CampaignReportSummary(c *gin.Context) {
 		Jobs:            filterByWorkspace(h.jobs, workspaceID, func(item model.PublishJob) string { return item.WorkspaceID }),
 		Accounts:        filterByWorkspace(h.accounts, workspaceID, func(item model.MediaAccount) string { return item.WorkspaceID }),
 		Platforms:       append([]model.MediaPlatform{}, h.platforms...),
+		ContentMetrics:  filterCampaignReportContentMetrics(h.contentMetrics, workspaceID),
 		CampaignMetrics: filterCampaignMetrics(h.campaignMetrics, workspaceID, campaignID),
 		CampaignRollups: filterCampaignRollups(h.campaignRollups, workspaceID, campaignID),
 		Now:             time.Now().UTC(),

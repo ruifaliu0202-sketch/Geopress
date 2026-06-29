@@ -64,11 +64,14 @@ import type {
   PublishSchedule,
   Campaign,
   CampaignCalendarItem,
+  ApplyCampaignOptimizationSuggestionPayload,
+  ApplyCampaignOptimizationSuggestionResponse,
   CampaignContentEnrollmentResponse,
   CampaignCopyResponse,
   CampaignCalendarItemPublishLinkResponse,
   CampaignPlanConfirmationResponse,
   CampaignPlanDraftResponse,
+  CampaignOptimizationSuggestionsResponse,
   CampaignReportSummary,
   CampaignTopic,
   CreateCampaignPayload,
@@ -923,6 +926,32 @@ export async function fetchCampaignReportSummary(
   campaignId: string,
 ): Promise<CampaignReportSummary> {
   return request<CampaignReportSummary>(`/campaigns/${campaignId}/report-summary`, token, workspaceId);
+}
+
+export async function fetchCampaignOptimizationSuggestions(
+  token: string,
+  workspaceId: string,
+  campaignId: string,
+): Promise<CampaignOptimizationSuggestionsResponse> {
+  return request<CampaignOptimizationSuggestionsResponse>(`/campaigns/${campaignId}/optimization-suggestions`, token, workspaceId);
+}
+
+export async function applyCampaignOptimizationSuggestion(
+  token: string,
+  workspaceId: string,
+  campaignId: string,
+  suggestionId: string,
+  payload: ApplyCampaignOptimizationSuggestionPayload,
+): Promise<ApplyCampaignOptimizationSuggestionResponse> {
+  return request<ApplyCampaignOptimizationSuggestionResponse>(
+    `/campaigns/${campaignId}/optimization-suggestions/${suggestionId}/apply`,
+    token,
+    workspaceId,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
 }
 
 export async function preparePublish(

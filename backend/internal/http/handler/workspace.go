@@ -49,6 +49,7 @@ type WorkspaceHandler struct {
 	platforms                    []model.MediaPlatform
 	accounts                     []model.MediaAccount
 	contents                     []model.Content
+	contentMetrics               []model.ContentMetric
 	schedules                    []model.PublishSchedule
 	jobs                         []model.PublishJob
 	generations                  []model.GenerationRequest
@@ -856,6 +857,8 @@ func (h *WorkspaceHandler) Register(router gin.IRouter, auth gin.HandlerFunc) {
 	protected.POST("/campaigns/:campaignId/calendar-items/:itemId/publish-link", h.CreateCampaignCalendarItemPublishLink)
 	protected.POST("/campaigns/:campaignId/content-enrollments", h.EnrollCampaignContent)
 	protected.GET("/campaigns/:campaignId/report-summary", h.CampaignReportSummary)
+	protected.GET("/campaigns/:campaignId/optimization-suggestions", h.CampaignOptimizationSuggestions)
+	protected.POST("/campaigns/:campaignId/optimization-suggestions/:suggestionId/apply", h.ApplyCampaignOptimizationSuggestion)
 	protected.GET("/creators", h.ListCreators)
 	protected.GET("/creators/:creatorId", h.GetCreator)
 	protected.GET("/creator-shortlists", h.ListCreatorShortlists)
@@ -4225,6 +4228,15 @@ func (h *WorkspaceHandler) saveCampaignCopy(ctx context.Context, campaign model.
 	dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	return h.db.SaveCampaignCopy(dbCtx, campaign, topics, items)
+}
+
+func (h *WorkspaceHandler) saveCampaignOptimizationChanges(ctx context.Context, createdTopics []model.CampaignTopic, updatedTopics []model.CampaignTopic, createdItems []model.CampaignCalendarItem, updatedItems []model.CampaignCalendarItem) error {
+	if h.db == nil || h.db.SQL() == nil {
+		return nil
+	}
+	dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return h.db.SaveCampaignOptimizationChanges(dbCtx, createdTopics, updatedTopics, createdItems, updatedItems)
 }
 
 func (h *WorkspaceHandler) updateUserSubscription(ctx context.Context, user model.User) error {

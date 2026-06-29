@@ -14,6 +14,7 @@ import (
 var (
 	ErrCampaignCalendarItemPublishLinkConflict = errors.New("campaign calendar item already has publish links")
 	ErrCampaignCalendarItemPublishLinkNotFound = errors.New("campaign calendar item not found")
+	ErrCampaignOptimizationConflict            = errors.New("campaign optimization target is no longer eligible")
 )
 
 type campaignSQLExecutor interface {
@@ -26,6 +27,7 @@ type campaignRowScanner interface {
 
 type CampaignReportData struct {
 	Campaign        model.Campaign
+	CampaignTopics  []model.CampaignTopic
 	CalendarItems   []model.CampaignCalendarItem
 	Contents        []model.Content
 	Schedules       []model.PublishSchedule
@@ -49,6 +51,7 @@ func (db *DB) LoadCampaignReportData(ctx context.Context, workspaceID string, ca
 
 	data := CampaignReportData{
 		Campaign:        campaign,
+		CampaignTopics:  []model.CampaignTopic{},
 		CalendarItems:   []model.CampaignCalendarItem{},
 		Contents:        []model.Content{},
 		Schedules:       []model.PublishSchedule{},
@@ -60,6 +63,9 @@ func (db *DB) LoadCampaignReportData(ctx context.Context, workspaceID string, ca
 		CampaignRollups: []model.CampaignRollup{},
 	}
 	if data.CalendarItems, err = db.loadCampaignCalendarItemsByCampaign(ctx, workspaceID, campaignID); err != nil {
+		return CampaignReportData{}, false, err
+	}
+	if data.CampaignTopics, err = db.loadCampaignTopicsByCampaign(ctx, workspaceID, campaignID); err != nil {
 		return CampaignReportData{}, false, err
 	}
 	if data.Contents, err = db.loadCampaignReportContents(ctx, workspaceID, campaignID); err != nil {
@@ -283,6 +289,65 @@ func (db *DB) loadCampaignTopics(ctx context.Context) ([]model.CampaignTopic, er
 		FROM campaign_topics
 		ORDER BY updated_at DESC, id ASC
 	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	items := []model.CampaignTopic{}
+	for rows.Next() {
+		var item model.CampaignTopic
+		var keywords string
+		var status string
+		var metadata string
+		if err := rows.Scan(
+			&item.ID,
+			&item.WorkspaceID,
+			&item.CampaignID,
+			&item.Title,
+			&item.Brief,
+			&item.ContentType,
+			&item.TargetAudience,
+			&item.FunnelStage,
+			&keywords,
+			&status,
+			&item.ContentID,
+			&metadata,
+			&item.CreatedAt,
+			&item.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		item.Keywords = decodeStringSlice(keywords)
+		item.Status = model.CampaignTopicStatus(status)
+		item.Metadata = decodeJSONMap(metadata)
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
+func (db *DB) loadCampaignTopicsByCampaign(ctx context.Context, workspaceID string, campaignID string) ([]model.CampaignTopic, error) {
+	rows, err := db.conn.QueryContext(ctx, `
+		SELECT
+			id,
+			workspace_id,
+			campaign_id,
+			title,
+			brief,
+			content_type,
+			target_audience,
+			funnel_stage,
+			to_json(keywords)::text,
+			status,
+			COALESCE(content_id, ''),
+			metadata::text,
+			created_at,
+			updated_at
+		FROM campaign_topics
+		WHERE workspace_id = $1
+		  AND campaign_id = $2
+		ORDER BY updated_at DESC, id ASC
+	`, workspaceID, campaignID)
 	if err != nil {
 		return nil, err
 	}
@@ -1498,6 +1563,133 @@ func (db *DB) SaveCampaignCopy(ctx context.Context, campaign model.Campaign, top
 		}
 	}
 	return tx.Commit()
+}
+
+func (db *DB) SaveCampaignOptimizationChanges(ctx context.Context, createdTopics []model.CampaignTopic, updatedTopics []model.CampaignTopic, createdItems []model.CampaignCalendarItem, updatedItems []model.CampaignCalendarItem) error {
+	if db == nil || db.conn == nil {
+		return nil
+	}
+
+	tx, err := db.conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	for _, topic := range createdTopics {
+		if err := saveCampaignTopicTx(ctx, tx, topic); err != nil {
+			return err
+		}
+	}
+	for _, topic := range updatedTopics {
+		if err := saveCampaignTopicTx(ctx, tx, topic); err != nil {
+			return err
+		}
+	}
+	for _, item := range createdItems {
+		if err := saveCampaignCalendarItemTx(ctx, tx, item); err != nil {
+			return err
+		}
+	}
+	for _, item := range updatedItems {
+		switch item.Status {
+		case model.CampaignCalendarSkipped:
+			if err := updateCampaignOptimizationPausedCalendarItemTx(ctx, tx, item); err != nil {
+				return err
+			}
+		case model.CampaignCalendarPlanned, model.CampaignCalendarDrafting, model.CampaignCalendarReview:
+			if err := updateCampaignOptimizationRescheduledCalendarItemTx(ctx, tx, item); err != nil {
+				return err
+			}
+		default:
+			return ErrCampaignOptimizationConflict
+		}
+	}
+	return tx.Commit()
+}
+
+func updateCampaignOptimizationPausedCalendarItemTx(ctx context.Context, tx *sql.Tx, item model.CampaignCalendarItem) error {
+	return updateCampaignOptimizationPausedCalendarItemExec(ctx, tx, item)
+}
+
+func updateCampaignOptimizationPausedCalendarItemExec(ctx context.Context, exec campaignSQLExecutor, item model.CampaignCalendarItem) error {
+	metadata, err := json.Marshal(defaultJSONMap(item.Metadata))
+	if err != nil {
+		return err
+	}
+	updatedAt := item.UpdatedAt
+	if updatedAt.IsZero() {
+		updatedAt = time.Now().UTC()
+	}
+	// 优化暂停只能修改规划态行的状态和元数据，不能用整行 upsert 覆盖并发产生的执行链路。
+	result, err := exec.ExecContext(ctx, `
+		UPDATE campaign_calendar_items
+		SET
+			status = $4,
+			metadata = $5::jsonb,
+			updated_at = $6
+		WHERE id = $1
+		  AND workspace_id = $2
+		  AND campaign_id = $3
+		  AND (content_id IS NULL OR content_id = '')
+		  AND (publish_schedule_id IS NULL OR publish_schedule_id = '')
+		  AND (publish_job_id IS NULL OR publish_job_id = '')
+		  AND status IN ('planned', 'drafting', 'review')
+		  AND (publish_window_start_at IS NULL OR publish_window_start_at >= $6)
+	`, item.ID, item.WorkspaceID, item.CampaignID, item.Status, string(metadata), updatedAt)
+	if err != nil {
+		return err
+	}
+	return campaignOptimizationRowsAffectedConflict(result)
+}
+
+func updateCampaignOptimizationRescheduledCalendarItemTx(ctx context.Context, tx *sql.Tx, item model.CampaignCalendarItem) error {
+	return updateCampaignOptimizationRescheduledCalendarItemExec(ctx, tx, item)
+}
+
+func updateCampaignOptimizationRescheduledCalendarItemExec(ctx context.Context, exec campaignSQLExecutor, item model.CampaignCalendarItem) error {
+	metadata, err := json.Marshal(defaultJSONMap(item.Metadata))
+	if err != nil {
+		return err
+	}
+	updatedAt := item.UpdatedAt
+	if updatedAt.IsZero() {
+		updatedAt = time.Now().UTC()
+	}
+	// 优化改期只允许改窗口和元数据；若行已被内容/发布链路认领，交给 handler 作为 stale conflict 返回。
+	result, err := exec.ExecContext(ctx, `
+		UPDATE campaign_calendar_items
+		SET
+			publish_window_start_at = $4,
+			publish_window_end_at = $5,
+			metadata = $6::jsonb,
+			updated_at = $7
+		WHERE id = $1
+		  AND workspace_id = $2
+		  AND campaign_id = $3
+		  AND (content_id IS NULL OR content_id = '')
+		  AND (publish_schedule_id IS NULL OR publish_schedule_id = '')
+		  AND (publish_job_id IS NULL OR publish_job_id = '')
+		  AND status IN ('planned', 'drafting', 'review')
+		  AND (publish_window_start_at IS NULL OR publish_window_start_at >= $7)
+	`, item.ID, item.WorkspaceID, item.CampaignID, timePtrSQLValue(item.PublishWindowStartAt), timePtrSQLValue(item.PublishWindowEndAt), string(metadata), updatedAt)
+	if err != nil {
+		return err
+	}
+	return campaignOptimizationRowsAffectedConflict(result)
+}
+
+func campaignOptimizationRowsAffectedConflict(result sql.Result) error {
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rowsAffected == 0 {
+		return ErrCampaignOptimizationConflict
+	}
+	return nil
 }
 
 func (db *DB) SaveCampaignMetric(ctx context.Context, item model.CampaignMetric) error {

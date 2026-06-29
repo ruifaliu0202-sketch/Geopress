@@ -3,14 +3,73 @@ package database
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"geopress/backend/internal/model"
 )
+
+type fakeCampaignOptimizationExec struct {
+	query        string
+	rowsAffected int64
+}
+
+func (exec *fakeCampaignOptimizationExec) ExecContext(_ context.Context, query string, _ ...any) (sql.Result, error) {
+	exec.query = query
+	return driver.RowsAffected(exec.rowsAffected), nil
+}
+
+func TestCampaignOptimizationConditionalUpdateReturnsConflictAndUsesNarrowSQL(t *testing.T) {
+	item := model.CampaignCalendarItem{
+		ID:          "cci_conflict",
+		WorkspaceID: "wks_conflict",
+		CampaignID:  "cmp_conflict",
+		Status:      model.CampaignCalendarSkipped,
+		Metadata:    map[string]any{"optimization": map[string]any{"suggestionId": "opt_1"}},
+		UpdatedAt:   time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC),
+	}
+	pauseExec := &fakeCampaignOptimizationExec{rowsAffected: 0}
+	err := updateCampaignOptimizationPausedCalendarItemExec(context.Background(), pauseExec, item)
+	if !errors.Is(err, ErrCampaignOptimizationConflict) {
+		t.Fatalf("pause conflict error = %v, want ErrCampaignOptimizationConflict", err)
+	}
+	normalizedPauseSQL := strings.ToLower(pauseExec.query)
+	for _, fragment := range []string{"update campaign_calendar_items", "content_id is null", "publish_schedule_id is null", "publish_job_id is null", "status in ('planned', 'drafting', 'review')"} {
+		if !strings.Contains(normalizedPauseSQL, fragment) {
+			t.Fatalf("pause SQL missing %q: %s", fragment, pauseExec.query)
+		}
+	}
+	pauseSetSQL := strings.Split(normalizedPauseSQL, "where")[0]
+	if strings.Contains(normalizedPauseSQL, "insert into") || strings.Contains(normalizedPauseSQL, "on conflict") || strings.Contains(pauseSetSQL, "content_id") || strings.Contains(pauseSetSQL, "publish_schedule_id") || strings.Contains(pauseSetSQL, "publish_job_id") {
+		t.Fatalf("pause SQL is not narrow conditional update: %s", pauseExec.query)
+	}
+
+	start := time.Date(2026, 10, 2, 9, 0, 0, 0, time.UTC)
+	end := start.Add(2 * time.Hour)
+	item.Status = model.CampaignCalendarPlanned
+	item.PublishWindowStartAt = &start
+	item.PublishWindowEndAt = &end
+	rescheduleExec := &fakeCampaignOptimizationExec{rowsAffected: 0}
+	err = updateCampaignOptimizationRescheduledCalendarItemExec(context.Background(), rescheduleExec, item)
+	if !errors.Is(err, ErrCampaignOptimizationConflict) {
+		t.Fatalf("reschedule conflict error = %v, want ErrCampaignOptimizationConflict", err)
+	}
+	normalizedRescheduleSQL := strings.ToLower(rescheduleExec.query)
+	for _, fragment := range []string{"update campaign_calendar_items", "publish_window_start_at", "publish_window_end_at", "content_id is null", "publish_schedule_id is null", "publish_job_id is null", "status in ('planned', 'drafting', 'review')"} {
+		if !strings.Contains(normalizedRescheduleSQL, fragment) {
+			t.Fatalf("reschedule SQL missing %q: %s", fragment, rescheduleExec.query)
+		}
+	}
+	rescheduleSetSQL := strings.Split(normalizedRescheduleSQL, "where")[0]
+	if strings.Contains(normalizedRescheduleSQL, "insert into") || strings.Contains(normalizedRescheduleSQL, "on conflict") || strings.Contains(rescheduleSetSQL, "content_id") || strings.Contains(rescheduleSetSQL, "publish_schedule_id") || strings.Contains(rescheduleSetSQL, "publish_job_id") || strings.Contains(rescheduleSetSQL, "status =") {
+		t.Fatalf("reschedule SQL is not narrow conditional update: %s", rescheduleExec.query)
+	}
+}
 
 func TestSavePublishScheduleJobAndCampaignCalendarItemClaimsOnlyUnlinkedDBRow(t *testing.T) {
 	databaseURL := os.Getenv("DATABASE_URL")

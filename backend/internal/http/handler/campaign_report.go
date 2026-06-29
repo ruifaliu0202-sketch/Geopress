@@ -13,6 +13,7 @@ const campaignReportMetricStaleAfter = 72 * time.Hour
 
 type campaignReportInput struct {
 	Campaign        model.Campaign
+	CampaignTopics  []model.CampaignTopic
 	CalendarItems   []model.CampaignCalendarItem
 	Contents        []model.Content
 	Schedules       []model.PublishSchedule

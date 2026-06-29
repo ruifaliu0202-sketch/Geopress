@@ -46,6 +46,7 @@ import PublishOutlinedIcon from '@mui/icons-material/PublishOutlined';
 import VisibilityOutlinedIcon from '@mui/icons-material/VisibilityOutlined';
 import {
   ApiRequestError,
+  applyCampaignOptimizationSuggestion,
   copyCampaign,
   createCampaign,
   createCampaignCalendarItem,
@@ -55,6 +56,7 @@ import {
   createCampaignTopic,
   enrollCampaignContent,
   fetchCampaignCalendarItems,
+  fetchCampaignOptimizationSuggestions,
   fetchCampaignReportSummary,
   fetchCampaigns,
   fetchCampaignTopics,
@@ -66,6 +68,9 @@ import type {
   Campaign,
   CampaignCalendarItem,
   CampaignCopyResponse,
+  CampaignOptimizationAction,
+  CampaignOptimizationSuggestion,
+  CampaignOptimizationSuggestionsResponse,
   CampaignPlanDraftCalendarItem,
   CampaignPlanDraftResponse,
   CampaignPlanDraftTopic,
@@ -105,7 +110,7 @@ type ItemState<T> = {
   error: string | null;
 };
 
-type CampaignTab = 'overview' | 'plan' | 'topics' | 'content' | 'publish' | 'accounts' | 'review';
+type CampaignTab = 'overview' | 'plan' | 'topics' | 'content' | 'publish' | 'accounts' | 'review' | 'optimization';
 type AccountScopeMode = 'all' | 'custom';
 
 type CampaignFormState = {
@@ -148,6 +153,17 @@ type CampaignCopyFormState = {
   copyCalendarWindows: boolean;
   includeCanceledOrSkippedItems: boolean;
   approvalStrategy: 'reset_pending' | 'not_required';
+  operatorNotes: string;
+};
+
+type OptimizationApplyFormState = {
+  title: string;
+  brief: string;
+  contentType: string;
+  channel: string;
+  mediaAccountId: string;
+  publishWindowStartAt: string;
+  publishWindowEndAt: string;
   operatorNotes: string;
 };
 
@@ -272,6 +288,7 @@ const campaignTabLabels: Record<CampaignTab, string> = {
   publish: '发布',
   accounts: '账号',
   review: '审核/复盘',
+  optimization: '优化',
 };
 
 function commaValue(value: string) {
@@ -377,6 +394,61 @@ function isoToDatetimeLocalInput(value?: string | null) {
   }
   const timezoneOffset = date.getTimezoneOffset() * 60000;
   return new Date(date.getTime() - timezoneOffset).toISOString().slice(0, 16);
+}
+
+function optimizationActionLabel(action: CampaignOptimizationAction) {
+  switch (action) {
+    case 'add_topic':
+      return '新增选题';
+    case 'reuse_topic':
+      return '复用选题';
+    case 'pause_topic':
+      return '暂停规划';
+    case 'reschedule_item':
+      return '调整窗口';
+    case 'diagnostic':
+      return '诊断';
+    default:
+      return action;
+  }
+}
+
+function optimizationSeverityColor(severity: string): 'default' | 'info' | 'warning' | 'error' {
+  if (severity === 'critical') {
+    return 'error';
+  }
+  if (severity === 'warning') {
+    return 'warning';
+  }
+  if (severity === 'info') {
+    return 'info';
+  }
+  return 'default';
+}
+
+function defaultOptimizationApplyForm(suggestion?: CampaignOptimizationSuggestion | null): OptimizationApplyFormState {
+  return {
+    title: suggestion?.proposedChange.title ?? '',
+    brief: suggestion?.proposedChange.brief ?? '',
+    contentType: suggestion?.proposedChange.contentType ?? '',
+    channel: suggestion?.proposedChange.channel ?? '',
+    mediaAccountId: suggestion?.proposedChange.mediaAccountId ?? '',
+    publishWindowStartAt: isoToDatetimeLocalInput(suggestion?.proposedChange.publishWindowStartAt),
+    publishWindowEndAt: isoToDatetimeLocalInput(suggestion?.proposedChange.publishWindowEndAt),
+    operatorNotes: '',
+  };
+}
+
+function optimizationTargetText(suggestion: CampaignOptimizationSuggestion) {
+  const target = suggestion.target;
+  return [
+    target.topicId ? `topic:${target.topicId}` : '',
+    target.calendarItemId ? `item:${target.calendarItemId}` : '',
+    target.contentId ? `content:${target.contentId}` : '',
+    target.publishJobId ? `job:${target.publishJobId}` : '',
+    target.mediaAccountId ? `account:${target.mediaAccountId}` : '',
+    target.windowKey ? `window:${target.windowKey}` : '',
+  ].filter(Boolean).join(' / ') || '-';
 }
 
 function campaignGenerationDialogKeywords(campaign: Campaign | null, item: CampaignCalendarItem) {
@@ -505,6 +577,7 @@ export function CampaignWorkbench({ token, workspaceId, data, onChanged }: Campa
   const [topicsState, setTopicsState] = useState<ListState<CampaignTopic>>(() => emptyListState<CampaignTopic>());
   const [calendarState, setCalendarState] = useState<ListState<CampaignCalendarItem>>(() => emptyListState<CampaignCalendarItem>());
   const [reportState, setReportState] = useState<ItemState<CampaignReportSummary>>(() => emptyItemState<CampaignReportSummary>());
+  const [optimizationState, setOptimizationState] = useState<ItemState<CampaignOptimizationSuggestionsResponse>>(() => emptyItemState<CampaignOptimizationSuggestionsResponse>());
   const [selectedCampaignId, setSelectedCampaignId] = useState('');
   const [loadedCampaignId, setLoadedCampaignId] = useState('');
   const [activeTab, setActiveTab] = useState<CampaignTab>('overview');
@@ -529,6 +602,10 @@ export function CampaignWorkbench({ token, workspaceId, data, onChanged }: Campa
   const [copyDialogOpen, setCopyDialogOpen] = useState(false);
   const [copyDialogError, setCopyDialogError] = useState<string | null>(null);
   const [copyForm, setCopyForm] = useState<CampaignCopyFormState>(() => defaultCampaignCopyForm());
+  const [optimizationDialogSuggestion, setOptimizationDialogSuggestion] = useState<CampaignOptimizationSuggestion | null>(null);
+  const [optimizationDialogError, setOptimizationDialogError] = useState<string | null>(null);
+  const [optimizationWarnings, setOptimizationWarnings] = useState<string[]>([]);
+  const [optimizationForm, setOptimizationForm] = useState<OptimizationApplyFormState>(() => defaultOptimizationApplyForm());
   const [topicForm, setTopicForm] = useState({
     title: '',
     brief: '',
@@ -594,16 +671,44 @@ export function CampaignWorkbench({ token, workspaceId, data, onChanged }: Campa
 
   const selectedCampaign = campaignState.items.find((item) => item.id === selectedCampaignId) ?? null;
   const report = reportState.item;
+  const optimization = optimizationState.item;
   const detailLoading =
     topicsState.loading ||
     calendarState.loading ||
     reportState.loading ||
+    optimizationState.loading ||
     Boolean(selectedCampaignId && loadedCampaignId !== selectedCampaignId);
   const selectedCampaignBusy = campaignState.loading || detailLoading;
   const hasUsableSelectedCampaign = Boolean(selectedCampaignId) && !selectedCampaignBusy;
   const planDraftMismatched = Boolean(planDraft && planDraftCampaignId && planDraftCampaignId !== selectedCampaignId);
-  const detailErrors = [topicsState.error, calendarState.error, reportState.error].filter(Boolean) as string[];
+  const detailErrors = [topicsState.error, calendarState.error, reportState.error, optimizationState.error].filter(Boolean) as string[];
   const canCopySelectedCampaign = hasUsableSelectedCampaign && detailErrors.length === 0;
+  const optimizationApplyUnavailable =
+    !selectedCampaignId ||
+    detailLoading ||
+    detailErrors.length > 0 ||
+    !optimization ||
+    optimization.campaignId !== selectedCampaignId ||
+    loadedCampaignId !== selectedCampaignId;
+  const optimizationWindowInvalid = useMemo(() => {
+    if (!optimizationDialogSuggestion) {
+      return false;
+    }
+    const startRaw = optimizationForm.publishWindowStartAt;
+    const endRaw = optimizationForm.publishWindowEndAt;
+    if (optimizationDialogSuggestion.action === 'reschedule_item' && (!startRaw || !endRaw)) {
+      return true;
+    }
+    if (!startRaw && !endRaw) {
+      return false;
+    }
+    if (!startRaw || !endRaw) {
+      return true;
+    }
+    const start = new Date(startRaw).getTime();
+    const end = new Date(endRaw).getTime();
+    return Number.isNaN(start) || Number.isNaN(end) || end <= start;
+  }, [optimizationDialogSuggestion, optimizationForm.publishWindowEndAt, optimizationForm.publishWindowStartAt]);
 
   const campaignScopedAccounts = useMemo(
     () =>
@@ -715,6 +820,8 @@ export function CampaignWorkbench({ token, workspaceId, data, onChanged }: Campa
     setGenerationDialogError(null);
     setPublishLinkDialogItem(null);
     setPublishLinkError(null);
+    setOptimizationDialogSuggestion(null);
+    setOptimizationDialogError(null);
   }, []);
 
   useLayoutEffect(() => {
@@ -723,6 +830,7 @@ export function CampaignWorkbench({ token, workspaceId, data, onChanged }: Campa
     setTopicsState(emptyListState<CampaignTopic>());
     setCalendarState(emptyListState<CampaignCalendarItem>());
     setReportState(emptyItemState<CampaignReportSummary>());
+    setOptimizationState(emptyItemState<CampaignOptimizationSuggestionsResponse>());
     setSelectedCampaignId('');
     setLoadedCampaignId('');
     setActiveTab('overview');
@@ -730,6 +838,7 @@ export function CampaignWorkbench({ token, workspaceId, data, onChanged }: Campa
     setPageError(null);
     setSuccessNotice(null);
     setCopyWarnings([]);
+    setOptimizationWarnings([]);
     setSubmitting(false);
     setCopyForm(defaultCampaignCopyForm());
     clearDraftState(true);
@@ -770,6 +879,7 @@ export function CampaignWorkbench({ token, workspaceId, data, onChanged }: Campa
         setTopicsState(emptyListState<CampaignTopic>());
         setCalendarState(emptyListState<CampaignCalendarItem>());
         setReportState(emptyItemState<CampaignReportSummary>());
+        setOptimizationState(emptyItemState<CampaignOptimizationSuggestionsResponse>());
         setLoadedCampaignId('');
         return;
       }
@@ -777,16 +887,19 @@ export function CampaignWorkbench({ token, workspaceId, data, onChanged }: Campa
         setTopicsState((current) => ({ ...current, loading: true, error: null }));
         setCalendarState((current) => ({ ...current, loading: true, error: null }));
         setReportState((current) => ({ ...current, loading: true, error: null }));
+        setOptimizationState((current) => ({ ...current, loading: true, error: null }));
       } else {
         setTopicsState((current) => ({ ...current, error: null }));
         setCalendarState((current) => ({ ...current, error: null }));
         setReportState((current) => ({ ...current, error: null }));
+        setOptimizationState((current) => ({ ...current, error: null }));
       }
       try {
-        const [topics, calendarItems, summary] = await Promise.all([
+        const [topics, calendarItems, summary, optimizationSuggestions] = await Promise.all([
           fetchCampaignTopics(token, workspaceId, campaignId),
           fetchCampaignCalendarItems(token, workspaceId, campaignId),
           fetchCampaignReportSummary(token, workspaceId, campaignId),
+          fetchCampaignOptimizationSuggestions(token, workspaceId, campaignId),
         ]);
         if (detailRequestRef.current !== requestId) {
           return;
@@ -794,6 +907,7 @@ export function CampaignWorkbench({ token, workspaceId, data, onChanged }: Campa
         setTopicsState({ items: topics, loading: false, error: null });
         setCalendarState({ items: calendarItems, loading: false, error: null });
         setReportState({ item: summary, loading: false, error: null });
+        setOptimizationState({ item: optimizationSuggestions, loading: false, error: null });
         setLoadedCampaignId(campaignId);
       } catch (err) {
         if (detailRequestRef.current !== requestId) {
@@ -803,6 +917,8 @@ export function CampaignWorkbench({ token, workspaceId, data, onChanged }: Campa
         setTopicsState((current) => ({ ...current, loading: false, error: message }));
         setCalendarState((current) => ({ ...current, loading: false, error: message }));
         setReportState((current) => ({ ...current, loading: false, error: message }));
+        setOptimizationState({ item: null, loading: false, error: message });
+        setLoadedCampaignId('');
         setPageError(message);
       }
     },
@@ -927,6 +1043,7 @@ export function CampaignWorkbench({ token, workspaceId, data, onChanged }: Campa
     setTopicsState({ items: response.topics ?? [], loading: false, error: null });
     setCalendarState({ items: response.calendarItems ?? [], loading: false, error: null });
     setReportState(emptyItemState<CampaignReportSummary>());
+    setOptimizationState(emptyItemState<CampaignOptimizationSuggestionsResponse>());
     setLoadedCampaignId(response.campaign.id);
   };
 
@@ -1259,6 +1376,22 @@ export function CampaignWorkbench({ token, workspaceId, data, onChanged }: Campa
     setCopyDialogOpen(false);
   };
 
+  const openOptimizationDialog = (suggestion: CampaignOptimizationSuggestion) => {
+    if (optimizationApplyUnavailable) {
+      setPageError('战役优化数据尚未完整加载，请刷新后再应用。');
+      return;
+    }
+    setOptimizationDialogSuggestion(suggestion);
+    setOptimizationDialogError(null);
+    setOptimizationForm(defaultOptimizationApplyForm(suggestion));
+  };
+
+  const closeOptimizationDialog = () => {
+    setOptimizationDialogSuggestion(null);
+    setOptimizationDialogError(null);
+    setOptimizationForm(defaultOptimizationApplyForm());
+  };
+
   const closeCalendarDialog = () => {
     setCalendarDialogError(null);
     setCalendarDialogOpen(false);
@@ -1277,6 +1410,72 @@ export function CampaignWorkbench({ token, workspaceId, data, onChanged }: Campa
   const closeGenerationDialog = () => {
     setGenerationDialogError(null);
     setGenerationDialogItem(null);
+  };
+
+  const submitOptimizationApply = async () => {
+    if (!selectedCampaignId || !optimizationDialogSuggestion) {
+      setOptimizationDialogError('请选择可应用的优化建议');
+      return;
+    }
+    if (optimizationApplyUnavailable) {
+      setOptimizationDialogError('战役优化数据尚未完整加载，请刷新后再应用。');
+      return;
+    }
+    if (optimizationWindowInvalid) {
+      setOptimizationDialogError('发布时间窗口无效');
+      return;
+    }
+    const suggestion = optimizationDialogSuggestion;
+    const proposedChange: Partial<CampaignOptimizationSuggestion['proposedChange']> = {};
+    if (suggestion.action === 'add_topic' || suggestion.action === 'reuse_topic') {
+      proposedChange.title = optimizationForm.title.trim() || undefined;
+      proposedChange.brief = optimizationForm.brief.trim() || undefined;
+      proposedChange.contentType = optimizationForm.contentType.trim() || undefined;
+      proposedChange.channel = optimizationForm.channel.trim() || undefined;
+      proposedChange.mediaAccountId = optimizationForm.mediaAccountId.trim() || undefined;
+      proposedChange.publishWindowStartAt = datetimeLocalToISOString(optimizationForm.publishWindowStartAt);
+      proposedChange.publishWindowEndAt = datetimeLocalToISOString(optimizationForm.publishWindowEndAt);
+    }
+    if (suggestion.action === 'reschedule_item') {
+      proposedChange.publishWindowStartAt = datetimeLocalToISOString(optimizationForm.publishWindowStartAt);
+      proposedChange.publishWindowEndAt = datetimeLocalToISOString(optimizationForm.publishWindowEndAt);
+      if (!proposedChange.publishWindowStartAt || !proposedChange.publishWindowEndAt) {
+        setOptimizationDialogError('请填写新的发布时间窗口');
+        return;
+      }
+    }
+    if ((suggestion.action === 'pause_topic' || suggestion.action === 'reschedule_item') && !optimizationForm.operatorNotes.trim()) {
+      setOptimizationDialogError('请填写操作备注');
+      return;
+    }
+    setSubmitting(true);
+    setOptimizationDialogError(null);
+    setPageError(null);
+    try {
+      const response = await applyCampaignOptimizationSuggestion(token, workspaceId, selectedCampaignId, suggestion.id, {
+        confirmation: true,
+        action: suggestion.action,
+        proposedChange,
+        metadata: {
+          uiSource: 'campaigns_view',
+        },
+        attribution: {
+          source: 'workspace_campaign_workbench',
+          entryPoint: suggestion.action,
+          operatorNotes: optimizationForm.operatorNotes.trim(),
+        },
+      });
+      setOptimizationWarnings(response.warnings ?? []);
+      setSuccessNotice(`已应用优化建议：${suggestion.title}`);
+      closeOptimizationDialog();
+      await refreshSelectedCampaignDetails(false);
+      onChanged();
+    } catch (err) {
+      await refreshDetailsOnConflict(err);
+      setOptimizationDialogError(errorMessage(err, '应用优化建议失败'));
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const openPublishLinkDialog = (item: CampaignCalendarItem) => {
@@ -2644,6 +2843,109 @@ export function CampaignWorkbench({ token, workspaceId, data, onChanged }: Campa
     </Grid>
   );
 
+  const renderOptimizationTab = () => {
+    const suggestions = optimization?.suggestions ?? [];
+    const applicableCount = suggestions.filter((item) => !item.blocked && item.action !== 'diagnostic').length;
+    const blockedCount = suggestions.filter((item) => item.blocked).length;
+    return (
+      <Grid container spacing={2}>
+        <MetricCard label="建议" value={suggestions.length} helper="基于归因报表实时生成" />
+        <MetricCard label="可应用" value={applicableCount} helper="需要人工确认" tone="primary" />
+        <MetricCard label="受阻" value={blockedCount} helper="数据或状态不足" tone={blockedCount > 0 ? 'error' : 'primary'} />
+        <MetricCard label="指标快照" value={optimization?.sourceReport.metricSnapshotCount ?? 0} helper={`归因 ${optimization?.sourceReport.attributedMetricRowCount ?? 0}`} />
+        <Grid size={{ xs: 12 }}>
+          <Section title="数据就绪">
+            {optimizationState.loading ? (
+              <LoadingRow label="正在加载优化建议" />
+            ) : optimizationState.error ? (
+              <Alert severity="error">{optimizationState.error}</Alert>
+            ) : !optimization ? (
+              <EmptyText>暂无优化数据</EmptyText>
+            ) : (
+              <Stack spacing={1.5}>
+                <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+                  <Chip size="small" color={optimization.dataReadiness.hasAttribution ? 'success' : 'warning'} label={`归因 ${optimization.dataReadiness.hasAttribution ? '已就绪' : '不足'}`} />
+                  <Chip size="small" color={optimization.dataReadiness.hasMetricBackedContent ? 'success' : 'warning'} label={`指标内容 ${optimization.dataReadiness.hasMetricBackedContent ? '已就绪' : '不足'}`} />
+                  <Chip size="small" color={optimization.dataReadiness.hasEnoughComparisons ? 'success' : 'warning'} label={`对比样本 ${optimization.dataReadiness.hasEnoughComparisons ? '可用' : '偏少'}`} />
+                  <Chip size="small" label={`生成 ${formatDate(optimization.generatedAt)}`} />
+                </Stack>
+                {[...(optimization.warnings ?? []), ...(optimization.sourceReport.warnings ?? [])].length > 0 && (
+                  <Alert severity="warning">{[...(optimization.warnings ?? []), ...(optimization.sourceReport.warnings ?? [])].join(' / ')}</Alert>
+                )}
+              </Stack>
+            )}
+          </Section>
+        </Grid>
+        <Grid size={{ xs: 12 }}>
+          <Section title="优化建议">
+            {optimizationState.loading ? (
+              <LoadingRow label="正在加载优化建议" />
+            ) : detailErrors.length > 0 || optimizationState.error ? (
+              <Alert severity="error">{optimizationState.error || detailErrors[0]}</Alert>
+            ) : suggestions.length === 0 ? (
+              <EmptyText>暂无优化建议</EmptyText>
+            ) : (
+              <Stack spacing={1.5}>
+                {suggestions.map((suggestion) => (
+                  <Card key={suggestion.id} variant="outlined" sx={{ borderRadius: 1 }}>
+                    <CardContent>
+                      <Stack spacing={1.5}>
+                        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} justifyContent="space-between" alignItems={{ xs: 'stretch', sm: 'center' }}>
+                          <Box sx={{ minWidth: 0 }}>
+                            <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap alignItems="center">
+                              <Chip size="small" color={optimizationSeverityColor(suggestion.severity)} label={suggestion.severity} />
+                              <Chip size="small" label={optimizationActionLabel(suggestion.action)} />
+                              <Chip size="small" variant="outlined" label={suggestion.ruleId} />
+                              {suggestion.blocked && <Chip size="small" color="warning" label="blocked" />}
+                            </Stack>
+                            <Typography fontWeight={700} sx={{ ...wrappingTextSx, mt: 1 }}>
+                              {suggestion.title}
+                            </Typography>
+                            <Typography variant="body2" color="text.secondary" sx={secondaryTextSx}>
+                              {suggestion.reason}
+                            </Typography>
+                          </Box>
+                          <Button
+                            variant="contained"
+                            size="small"
+                            onClick={() => openOptimizationDialog(suggestion)}
+                            disabled={submitting || optimizationApplyUnavailable || suggestion.blocked || suggestion.action === 'diagnostic'}
+                          >
+                            确认应用
+                          </Button>
+                        </Stack>
+                        {suggestion.blockedReason && <Alert severity="warning">{suggestion.blockedReason}</Alert>}
+                        {suggestion.warnings.length > 0 && <Alert severity="warning">{suggestion.warnings.join(' / ')}</Alert>}
+                        <Grid container spacing={1.5}>
+                          <Grid size={{ xs: 12, md: 4 }}>
+                            <InfoRow label="目标" value={optimizationTargetText(suggestion)} />
+                          </Grid>
+                          <Grid size={{ xs: 12, md: 4 }}>
+                            <InfoRow label="置信度" value={`${Math.round(suggestion.confidence * 100)}%`} />
+                          </Grid>
+                          <Grid size={{ xs: 12, md: 4 }}>
+                            <InfoRow label="变更" value={suggestion.proposedChange.status || suggestion.proposedChange.title || suggestion.proposedChange.publishWindowStartAt || '-'} />
+                          </Grid>
+                        </Grid>
+                        {suggestion.evidence.length > 0 && (
+                          <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+                            {suggestion.evidence.map((item) => (
+                              <Chip key={item} size="small" variant="outlined" label={item} sx={{ maxWidth: '100%', '& .MuiChip-label': { whiteSpace: 'normal' } }} />
+                            ))}
+                          </Stack>
+                        )}
+                      </Stack>
+                    </CardContent>
+                  </Card>
+                ))}
+              </Stack>
+            )}
+          </Section>
+        </Grid>
+      </Grid>
+    );
+  };
+
   const renderActiveTab = () => {
     switch (activeTab) {
       case 'overview':
@@ -2660,6 +2962,8 @@ export function CampaignWorkbench({ token, workspaceId, data, onChanged }: Campa
         return renderAccountsTab();
       case 'review':
         return renderReviewTab();
+      case 'optimization':
+        return renderOptimizationTab();
       default:
         return null;
     }
@@ -2709,6 +3013,11 @@ export function CampaignWorkbench({ token, workspaceId, data, onChanged }: Campa
           {copyWarnings.length > 0 && (
             <Alert severity="warning" onClose={() => setCopyWarnings([])}>
               {copyWarnings.join(' / ')}
+            </Alert>
+          )}
+          {optimizationWarnings.length > 0 && (
+            <Alert severity="warning" onClose={() => setOptimizationWarnings([])}>
+              {optimizationWarnings.join(' / ')}
             </Alert>
           )}
           <Grid container spacing={2} alignItems="stretch">
@@ -2975,6 +3284,109 @@ export function CampaignWorkbench({ token, workspaceId, data, onChanged }: Campa
           </Button>
           <Button startIcon={<ContentCopyOutlinedIcon />} variant="contained" onClick={submitCampaignCopy} disabled={submitting || !selectedCampaign || !canCopySelectedCampaign || !copyForm.name.trim()}>
             {submitting ? '复制中' : '复制战役结构'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog open={Boolean(optimizationDialogSuggestion)} onClose={() => !submitting && closeOptimizationDialog()} fullWidth maxWidth="sm" fullScreen={fullScreenDialog}>
+        <DialogTitle>确认应用优化建议</DialogTitle>
+        <DialogContent>
+          <Stack spacing={2} sx={{ pt: 1 }}>
+            {optimizationDialogError && <Alert severity="error">{optimizationDialogError}</Alert>}
+            {optimizationDialogSuggestion && (
+              <>
+                <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+                  <Chip size="small" color={optimizationSeverityColor(optimizationDialogSuggestion.severity)} label={optimizationDialogSuggestion.severity} />
+                  <Chip size="small" label={optimizationActionLabel(optimizationDialogSuggestion.action)} />
+                  <Chip size="small" variant="outlined" label={optimizationDialogSuggestion.ruleId} />
+                </Stack>
+                <Box>
+                  <Typography fontWeight={700} sx={wrappingTextSx}>
+                    {optimizationDialogSuggestion.title}
+                  </Typography>
+                  <Typography variant="body2" color="text.secondary" sx={secondaryTextSx}>
+                    {optimizationDialogSuggestion.reason}
+                  </Typography>
+                </Box>
+                <Alert severity="info">
+                  {optimizationDialogSuggestion.action === 'pause_topic'
+                    ? '只会把符合条件的未来未链接排期设为 skipped，不取消选题。'
+                    : optimizationDialogSuggestion.action === 'reschedule_item'
+                      ? '只会更新目标排期的发布时间窗口和优化元数据。'
+                      : '只会创建新的选题和 planned 排期，不创建内容、发布计划或发布任务。'}
+                </Alert>
+                {(optimizationDialogSuggestion.action === 'add_topic' || optimizationDialogSuggestion.action === 'reuse_topic') && (
+                  <>
+                    <TextField size="small" label="标题" value={optimizationForm.title} onChange={(event) => setOptimizationForm((current) => ({ ...current, title: event.target.value }))} disabled={submitting} />
+                    <TextField size="small" label="摘要" value={optimizationForm.brief} onChange={(event) => setOptimizationForm((current) => ({ ...current, brief: event.target.value }))} multiline minRows={2} disabled={submitting} />
+                    <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
+                      <TextField size="small" label="内容类型" value={optimizationForm.contentType} onChange={(event) => setOptimizationForm((current) => ({ ...current, contentType: event.target.value }))} disabled={submitting} />
+                      <TextField size="small" label="渠道" value={optimizationForm.channel} onChange={(event) => setOptimizationForm((current) => ({ ...current, channel: event.target.value }))} disabled={submitting} />
+                    </Stack>
+                    <FormControl size="small" fullWidth disabled={submitting || campaignScopedAccounts.length === 0}>
+                      <InputLabel>媒体账号</InputLabel>
+                      <Select label="媒体账号" value={optimizationForm.mediaAccountId} onChange={(event) => setOptimizationForm((current) => ({ ...current, mediaAccountId: String(event.target.value) }))}>
+                        <MenuItem value="">不指定</MenuItem>
+                        {campaignScopedAccounts.map((account) => (
+                          <MenuItem key={account.id} value={account.id}>
+                            {account.name}
+                          </MenuItem>
+                        ))}
+                      </Select>
+                    </FormControl>
+                  </>
+                )}
+                {(optimizationDialogSuggestion.action === 'add_topic' || optimizationDialogSuggestion.action === 'reuse_topic' || optimizationDialogSuggestion.action === 'reschedule_item') && (
+                  <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
+                    <TextField
+                      size="small"
+                      label="窗口开始"
+                      type="datetime-local"
+                      value={optimizationForm.publishWindowStartAt}
+                      onChange={(event) => setOptimizationForm((current) => ({ ...current, publishWindowStartAt: event.target.value }))}
+                      InputLabelProps={{ shrink: true }}
+                      disabled={submitting}
+                      fullWidth
+                    />
+                    <TextField
+                      size="small"
+                      label="窗口结束"
+                      type="datetime-local"
+                      value={optimizationForm.publishWindowEndAt}
+                      onChange={(event) => setOptimizationForm((current) => ({ ...current, publishWindowEndAt: event.target.value }))}
+                      InputLabelProps={{ shrink: true }}
+                      disabled={submitting}
+                      fullWidth
+                    />
+                  </Stack>
+                )}
+                <TextField
+                  size="small"
+                  label="操作备注"
+                  value={optimizationForm.operatorNotes}
+                  onChange={(event) => setOptimizationForm((current) => ({ ...current, operatorNotes: event.target.value }))}
+                  multiline
+                  minRows={2}
+                  required={optimizationDialogSuggestion.action === 'pause_topic' || optimizationDialogSuggestion.action === 'reschedule_item'}
+                  disabled={submitting}
+                />
+                {optimizationDialogSuggestion.evidence.length > 0 && (
+                  <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+                    {optimizationDialogSuggestion.evidence.map((item) => (
+                      <Chip key={item} size="small" variant="outlined" label={item} sx={{ maxWidth: '100%', '& .MuiChip-label': { whiteSpace: 'normal' } }} />
+                    ))}
+                  </Stack>
+                )}
+              </>
+            )}
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={closeOptimizationDialog} disabled={submitting}>
+            取消
+          </Button>
+          <Button variant="contained" onClick={submitOptimizationApply} disabled={submitting || !optimizationDialogSuggestion || optimizationApplyUnavailable || optimizationWindowInvalid}>
+            {submitting ? '应用中' : '确认应用'}
           </Button>
         </DialogActions>
       </Dialog>

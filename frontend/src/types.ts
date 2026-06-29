@@ -980,6 +980,68 @@ export type CampaignReportSummary = {
   attributionReport?: CampaignAttributionReportMeta;
 };
 
+export type CampaignOptimizationAction = 'add_topic' | 'pause_topic' | 'reschedule_item' | 'reuse_topic' | 'diagnostic';
+
+export type CampaignOptimizationSuggestion = {
+  id: string;
+  ruleId: string;
+  action: CampaignOptimizationAction;
+  severity: 'info' | 'warning' | 'critical';
+  title: string;
+  reason: string;
+  evidence: string[];
+  confidence: number;
+  target: {
+    topicId?: string;
+    calendarItemId?: string;
+    contentId?: string;
+    publishJobId?: string;
+    mediaAccountId?: string;
+    platformId?: string;
+    windowKey?: string;
+  };
+  proposedChange: {
+    title?: string;
+    brief?: string;
+    contentType?: string;
+    channel?: string;
+    mediaAccountId?: string;
+    publishWindowStartAt?: string | null;
+    publishWindowEndAt?: string | null;
+    status?: string;
+    sourceTopicId?: string;
+    sourceCalendarItemId?: string;
+  };
+  previewOnly: boolean;
+  requiresConfirmation: boolean;
+  blocked: boolean;
+  blockedReason: string;
+  warnings: string[];
+  metadata: Record<string, unknown>;
+};
+
+export type CampaignOptimizationSuggestionsResponse = {
+  workspaceId: string;
+  campaignId: string;
+  generatedAt: string;
+  sourceReport: {
+    metricSource: string;
+    metricSnapshotCount: number;
+    attributedMetricRowCount: number;
+    reportingWindowFrom?: string;
+    reportingWindowTo?: string;
+    warnings: string[];
+  };
+  dataReadiness: {
+    hasAttribution: boolean;
+    hasMetricBackedContent: boolean;
+    hasEnoughComparisons: boolean;
+    warnings: string[];
+  };
+  suggestions: CampaignOptimizationSuggestion[];
+  warnings: string[];
+};
+
 export type BrandAssetStatus = 'active' | 'archived';
 
 export type BrandAsset = {
@@ -1604,6 +1666,28 @@ export type CampaignCopyResponse = {
   copiedCalendarItemCount: number;
   skippedTopicCount: number;
   skippedCalendarItemCount: number;
+  warnings: string[];
+  attribution: CampaignAttributionMetadata;
+  metadata: Record<string, unknown>;
+};
+
+export type ApplyCampaignOptimizationSuggestionPayload = {
+  confirmation: boolean;
+  action: CampaignOptimizationAction;
+  proposedChange?: Partial<CampaignOptimizationSuggestion['proposedChange']>;
+  attribution?: CampaignAttributionPayload;
+  metadata?: Record<string, unknown>;
+};
+
+export type ApplyCampaignOptimizationSuggestionResponse = {
+  workspaceId: string;
+  campaignId: string;
+  suggestion: CampaignOptimizationSuggestion;
+  createdTopics: CampaignTopic[];
+  updatedTopics: CampaignTopic[];
+  createdCalendarItems: CampaignCalendarItem[];
+  updatedCalendarItems: CampaignCalendarItem[];
+  reportSummary?: CampaignReportSummary;
   warnings: string[];
   attribution: CampaignAttributionMetadata;
   metadata: Record<string, unknown>;
