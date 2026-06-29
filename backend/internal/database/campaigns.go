@@ -1110,7 +1110,14 @@ func (db *DB) SaveCampaign(ctx context.Context, item model.Campaign) error {
 	if db == nil || db.conn == nil {
 		return nil
 	}
+	return saveCampaignExec(ctx, db.conn, item)
+}
 
+func saveCampaignTx(ctx context.Context, tx *sql.Tx, item model.Campaign) error {
+	return saveCampaignExec(ctx, tx, item)
+}
+
+func saveCampaignExec(ctx context.Context, exec campaignSQLExecutor, item model.Campaign) error {
 	metadata, err := json.Marshal(defaultJSONMap(item.Metadata))
 	if err != nil {
 		return err
@@ -1124,7 +1131,7 @@ func (db *DB) SaveCampaign(ctx context.Context, item model.Campaign) error {
 		updatedAt = time.Now().UTC()
 	}
 
-	_, err = db.conn.ExecContext(ctx, `
+	_, err = exec.ExecContext(ctx, `
 		INSERT INTO campaigns (
 			id,
 			workspace_id,
@@ -1451,6 +1458,35 @@ func (db *DB) SaveCampaignPlanConfirmation(ctx context.Context, topics []model.C
 		_ = tx.Rollback()
 	}()
 
+	for _, topic := range topics {
+		if err := saveCampaignTopicTx(ctx, tx, topic); err != nil {
+			return err
+		}
+	}
+	for _, item := range items {
+		if err := saveCampaignCalendarItemTx(ctx, tx, item); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (db *DB) SaveCampaignCopy(ctx context.Context, campaign model.Campaign, topics []model.CampaignTopic, items []model.CampaignCalendarItem) error {
+	if db == nil || db.conn == nil {
+		return nil
+	}
+
+	tx, err := db.conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	if err := saveCampaignTx(ctx, tx, campaign); err != nil {
+		return err
+	}
 	for _, topic := range topics {
 		if err := saveCampaignTopicTx(ctx, tx, topic); err != nil {
 			return err

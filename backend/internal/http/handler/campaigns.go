@@ -171,6 +171,35 @@ type campaignPlanConfirmationBuildResult struct {
 	metadata                 map[string]any
 }
 
+type campaignCopyRequest struct {
+	Name                          *string                    `json:"name"`
+	Description                   *string                    `json:"description"`
+	Goal                          *string                    `json:"goal"`
+	Status                        model.CampaignStatus       `json:"status"`
+	CopyTopics                    *bool                      `json:"copyTopics"`
+	CopyCalendarItems             *bool                      `json:"copyCalendarItems"`
+	CopyAccountScope              *bool                      `json:"copyAccountScope"`
+	CopyCampaignWindow            *bool                      `json:"copyCampaignWindow"`
+	CopyCalendarWindows           *bool                      `json:"copyCalendarWindows"`
+	IncludeCanceledOrSkippedItems *bool                      `json:"includeCanceledOrSkippedItems"`
+	ApprovalStrategy              string                     `json:"approvalStrategy"`
+	Metadata                      map[string]any             `json:"metadata"`
+	Attribution                   campaignAttributionRequest `json:"attribution"`
+}
+
+type campaignCopyBuildResult struct {
+	response model.CampaignCopyResponse
+}
+
+type campaignCopyBuildError struct {
+	status  int
+	message string
+}
+
+func (err campaignCopyBuildError) Error() string {
+	return err.message
+}
+
 type campaignPlanConfirmationBuildError struct {
 	status  int
 	message string
@@ -432,6 +461,58 @@ func (h *WorkspaceHandler) UpdateCampaign(c *gin.Context) {
 	}
 	h.mu.Unlock()
 	c.JSON(http.StatusOK, campaign)
+}
+
+func (h *WorkspaceHandler) CopyCampaign(c *gin.Context) {
+	workspaceID, ok := h.authorizedWorkspaceID(c)
+	if !ok {
+		return
+	}
+	userID := middleware.CurrentUserID(c)
+	campaignID := strings.TrimSpace(c.Param("campaignId"))
+	if campaignID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "campaignId is required"})
+		return
+	}
+
+	var req campaignCopyRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
+		return
+	}
+
+	h.mu.RLock()
+	source, found := h.campaignByID(workspaceID, campaignID)
+	if !found {
+		h.mu.RUnlock()
+		c.JSON(http.StatusNotFound, gin.H{"error": "campaign not found"})
+		return
+	}
+	topicsSnapshot := filterCampaignTopics(h.campaignTopics, workspaceID, campaignID)
+	itemsSnapshot := filterCampaignCalendarItems(h.campaignCalendarItems, workspaceID, campaignID)
+	accountsSnapshot := append([]model.MediaAccount(nil), h.accounts...)
+	h.mu.RUnlock()
+
+	now := time.Now().UTC()
+	result, buildErr := buildCampaignCopy(workspaceID, userID, source, topicsSnapshot, itemsSnapshot, accountsSnapshot, req, now)
+	if buildErr != nil {
+		c.JSON(buildErr.status, gin.H{"error": buildErr.message})
+		return
+	}
+
+	// 复制战役会一次性创建多个规划资源；DB 模式必须先事务落库，再刷新内存快照，避免出现只在内存里成功的半成品。
+	if err := h.saveCampaignCopy(c.Request.Context(), result.response.Campaign, result.response.Topics, result.response.CalendarItems); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "campaign copy was not persisted"})
+		return
+	}
+
+	h.mu.Lock()
+	h.campaigns = append([]model.Campaign{result.response.Campaign}, h.campaigns...)
+	h.campaignTopics = append(h.campaignTopics, result.response.Topics...)
+	h.campaignCalendarItems = append(h.campaignCalendarItems, result.response.CalendarItems...)
+	h.mu.Unlock()
+
+	c.JSON(http.StatusCreated, result.response)
 }
 
 func (h *WorkspaceHandler) ListCampaignTopics(c *gin.Context) {
@@ -2140,6 +2221,451 @@ func buildCampaignPlanConfirmation(
 
 func campaignPlanConfirmationError(status int, message string) *campaignPlanConfirmationBuildError {
 	return &campaignPlanConfirmationBuildError{status: status, message: message}
+}
+
+func buildCampaignCopy(
+	workspaceID string,
+	userID string,
+	source model.Campaign,
+	sourceTopics []model.CampaignTopic,
+	sourceItems []model.CampaignCalendarItem,
+	accounts []model.MediaAccount,
+	req campaignCopyRequest,
+	now time.Time,
+) (campaignCopyBuildResult, *campaignCopyBuildError) {
+	copyTopics := boolDefault(req.CopyTopics, true)
+	copyCalendarItems := boolDefault(req.CopyCalendarItems, true)
+	copyAccountScope := boolDefault(req.CopyAccountScope, true)
+	copyCampaignWindow := boolDefault(req.CopyCampaignWindow, false)
+	copyCalendarWindows := boolDefault(req.CopyCalendarWindows, false)
+	includeCanceledOrSkipped := boolDefault(req.IncludeCanceledOrSkippedItems, false)
+	status := req.Status
+	if status == "" {
+		status = model.CampaignDraft
+	}
+	if status != model.CampaignDraft && status != model.CampaignPlanned {
+		return campaignCopyBuildResult{}, campaignCopyError(http.StatusBadRequest, "campaign copy status must be draft or planned")
+	}
+	approvalStrategy := defaultString(strings.TrimSpace(req.ApprovalStrategy), "reset_pending")
+	if approvalStrategy != "reset_pending" && approvalStrategy != "not_required" {
+		return campaignCopyBuildResult{}, campaignCopyError(http.StatusBadRequest, "approvalStrategy is invalid")
+	}
+	name := strings.TrimSpace(source.Name) + " 复制"
+	if req.Name != nil {
+		name = strings.TrimSpace(*req.Name)
+		if name == "" {
+			return campaignCopyBuildResult{}, campaignCopyError(http.StatusBadRequest, "name cannot be blank")
+		}
+	}
+	description := source.Description
+	if req.Description != nil {
+		description = strings.TrimSpace(*req.Description)
+	}
+	goal := source.Goal
+	if req.Goal != nil {
+		goal = strings.TrimSpace(*req.Goal)
+	}
+	if copyCampaignWindow && !validCampaignTimeline(source.StartAt, source.EndAt) {
+		copyCampaignWindow = false
+	}
+
+	attribution := normalizeCampaignAttribution(req.Attribution, "campaign_copy", "campaign_copy", "campaign-copy.v1")
+	metadata := campaignCopyResponseMetadata(req.Metadata, attribution, source.ID, userID, now)
+	warnings := []string{}
+	validAccountIDs := sameWorkspaceAccountSet(accounts, workspaceID)
+	campaignAccountIDs := []string{}
+	if copyAccountScope {
+		for _, accountID := range uniqueStrings(cleanKeywords(source.MediaAccountIDs)) {
+			if validAccountIDs[accountID] {
+				campaignAccountIDs = append(campaignAccountIDs, accountID)
+			} else {
+				warnings = append(warnings, fmt.Sprintf("campaign_account_cleared:%s", accountID))
+			}
+		}
+	}
+	channels := uniqueStrings(cleanKeywords(source.Channels))
+	channelScope := map[string]bool{}
+	for _, channel := range channels {
+		channelScope[channel] = true
+	}
+	campaign := model.Campaign{
+		ID:              fmt.Sprintf("cmp_%d_copy", now.UnixNano()),
+		WorkspaceID:     workspaceID,
+		Name:            name,
+		Description:     description,
+		Status:          status,
+		Goal:            goal,
+		Products:        append([]string{}, source.Products...),
+		TargetAudiences: append([]string{}, source.TargetAudiences...),
+		Channels:        channels,
+		MediaAccountIDs: campaignAccountIDs,
+		BudgetCents:     source.BudgetCents,
+		Currency:        defaultString(strings.TrimSpace(source.Currency), "CNY"),
+		ContentQuota:    source.ContentQuota,
+		ApprovalPolicy:  defaultString(strings.TrimSpace(source.ApprovalPolicy), "manual"),
+		SuccessMetrics:  append([]string{}, source.SuccessMetrics...),
+		Metadata:        metadata,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	if copyCampaignWindow {
+		campaign.StartAt = utcTimePtr(source.StartAt)
+		campaign.EndAt = utcTimePtr(source.EndAt)
+	} else if source.StartAt != nil || source.EndAt != nil {
+		warnings = append(warnings, "campaign_window_cleared")
+	}
+
+	result := model.CampaignCopyResponse{
+		SourceCampaignID:         source.ID,
+		Campaign:                 campaign,
+		Topics:                   []model.CampaignTopic{},
+		CalendarItems:            []model.CampaignCalendarItem{},
+		TopicIDBySourceID:        map[string]string{},
+		CalendarItemIDBySourceID: map[string]string{},
+		Warnings:                 []string{},
+		Attribution:              attribution,
+		Metadata:                 metadata,
+	}
+
+	topicBySourceID := map[string]model.CampaignTopic{}
+	for _, topic := range sourceTopics {
+		if topic.WorkspaceID == workspaceID && topic.CampaignID == source.ID {
+			topicBySourceID[topic.ID] = topic
+		}
+	}
+	neededCanceledTopicIDs := map[string]bool{}
+	if copyTopics && copyCalendarItems {
+		for _, item := range sourceItems {
+			if item.WorkspaceID != workspaceID || item.CampaignID != source.ID {
+				continue
+			}
+			if !includeCanceledOrSkipped && campaignCopyCalendarItemSkippable(item.Status) {
+				continue
+			}
+			if topic, ok := topicBySourceID[item.TopicID]; ok && topic.Status == model.CampaignTopicCanceled {
+				neededCanceledTopicIDs[topic.ID] = true
+			}
+		}
+	}
+
+	if copyTopics {
+		for index, sourceTopic := range sourceTopics {
+			if sourceTopic.WorkspaceID != workspaceID || sourceTopic.CampaignID != source.ID {
+				continue
+			}
+			if sourceTopic.Status == model.CampaignTopicCanceled && !neededCanceledTopicIDs[sourceTopic.ID] {
+				result.SkippedTopicCount++
+				warnings = append(warnings, fmt.Sprintf("topic_skipped_canceled:%s", sourceTopic.ID))
+				continue
+			}
+			topicStatus, downgraded := campaignCopyTopicStatus(sourceTopic.Status)
+			if downgraded {
+				warnings = append(warnings, fmt.Sprintf("topic_status_downgraded:%s:%s", sourceTopic.ID, sourceTopic.Status))
+			}
+			topicID := fmt.Sprintf("ct_%d_copy_%d", now.UnixNano(), index+1)
+			result.TopicIDBySourceID[sourceTopic.ID] = topicID
+			result.Topics = append(result.Topics, model.CampaignTopic{
+				ID:             topicID,
+				WorkspaceID:    workspaceID,
+				CampaignID:     campaign.ID,
+				Title:          strings.TrimSpace(sourceTopic.Title),
+				Brief:          strings.TrimSpace(sourceTopic.Brief),
+				ContentType:    defaultString(strings.TrimSpace(sourceTopic.ContentType), "article"),
+				TargetAudience: strings.TrimSpace(sourceTopic.TargetAudience),
+				FunnelStage:    strings.TrimSpace(sourceTopic.FunnelStage),
+				Keywords:       uniqueStrings(cleanKeywords(sourceTopic.Keywords)),
+				Status:         topicStatus,
+				ContentID:      "",
+				Metadata:       campaignCopyTopicMetadata(sourceTopic, attribution, now),
+				CreatedAt:      now,
+				UpdatedAt:      now,
+			})
+		}
+	}
+
+	if copyCalendarItems {
+		for index, sourceItem := range sourceItems {
+			if sourceItem.WorkspaceID != workspaceID || sourceItem.CampaignID != source.ID {
+				continue
+			}
+			if campaignCopyCalendarItemSkippable(sourceItem.Status) && !includeCanceledOrSkipped {
+				result.SkippedCalendarItemCount++
+				warnings = append(warnings, fmt.Sprintf("calendar_item_skipped:%s:%s", sourceItem.ID, sourceItem.Status))
+				continue
+			}
+			if sourceItem.Status != "" && sourceItem.Status != model.CampaignCalendarPlanned {
+				warnings = append(warnings, fmt.Sprintf("calendar_item_status_downgraded:%s:%s", sourceItem.ID, sourceItem.Status))
+			}
+			topicID := ""
+			if sourceItem.TopicID != "" {
+				var ok bool
+				topicID, ok = result.TopicIDBySourceID[sourceItem.TopicID]
+				if !ok {
+					warnings = append(warnings, fmt.Sprintf("calendar_item_topic_reference_dropped:%s:%s", sourceItem.ID, sourceItem.TopicID))
+				}
+			}
+			mediaAccountID := ""
+			if copyAccountScope && sourceItem.MediaAccountID != "" {
+				if validAccountIDs[sourceItem.MediaAccountID] {
+					mediaAccountID = sourceItem.MediaAccountID
+				} else {
+					warnings = append(warnings, fmt.Sprintf("calendar_item_account_cleared:%s:%s", sourceItem.ID, sourceItem.MediaAccountID))
+				}
+			}
+			channel := strings.TrimSpace(sourceItem.Channel)
+			if channel != "" && len(channelScope) > 0 && !channelScope[channel] {
+				warnings = append(warnings, fmt.Sprintf("calendar_item_channel_cleared:%s:%s", sourceItem.ID, channel))
+				channel = ""
+			}
+			itemID := fmt.Sprintf("cci_%d_copy_%d", now.UnixNano(), index+1)
+			result.CalendarItemIDBySourceID[sourceItem.ID] = itemID
+			approvalRequired := sourceItem.ApprovalRequired
+			approvalStatus := "not_required"
+			if approvalStrategy == "not_required" {
+				approvalRequired = false
+			} else if approvalRequired {
+				approvalStatus = "pending"
+			}
+			item := model.CampaignCalendarItem{
+				ID:                itemID,
+				WorkspaceID:       workspaceID,
+				CampaignID:        campaign.ID,
+				TopicID:           topicID,
+				ContentID:         "",
+				PublishScheduleID: "",
+				PublishJobID:      "",
+				MediaAccountID:    mediaAccountID,
+				AssignedUserID:    "",
+				Title:             strings.TrimSpace(sourceItem.Title),
+				Brief:             strings.TrimSpace(sourceItem.Brief),
+				ContentType:       defaultString(strings.TrimSpace(sourceItem.ContentType), "article"),
+				Channel:           channel,
+				Status:            model.CampaignCalendarPlanned,
+				DependencyItemIDs: []string{},
+				ApprovalRequired:  approvalRequired,
+				ApprovalStatus:    approvalStatus,
+				Metadata:          campaignCopyCalendarItemMetadata(sourceItem, attribution, now),
+				CreatedAt:         now,
+				UpdatedAt:         now,
+			}
+			if copyCalendarWindows {
+				if validCampaignCalendarWindow(sourceItem.PublishWindowStartAt, sourceItem.PublishWindowEndAt) {
+					item.PublishWindowStartAt = utcTimePtr(sourceItem.PublishWindowStartAt)
+					item.PublishWindowEndAt = utcTimePtr(sourceItem.PublishWindowEndAt)
+				} else {
+					warnings = append(warnings, fmt.Sprintf("calendar_item_window_cleared:%s", sourceItem.ID))
+				}
+			} else if sourceItem.PublishWindowStartAt != nil || sourceItem.PublishWindowEndAt != nil {
+				warnings = append(warnings, fmt.Sprintf("calendar_item_window_cleared:%s", sourceItem.ID))
+			}
+			result.CalendarItems = append(result.CalendarItems, item)
+		}
+
+		for index := range result.CalendarItems {
+			sourceID := ""
+			for originalID, copiedID := range result.CalendarItemIDBySourceID {
+				if copiedID == result.CalendarItems[index].ID {
+					sourceID = originalID
+					break
+				}
+			}
+			if sourceID == "" {
+				continue
+			}
+			sourceItem, ok := campaignCopySourceItemByID(sourceItems, workspaceID, source.ID, sourceID)
+			if !ok {
+				continue
+			}
+			dependencies := []string{}
+			for _, dependencyID := range uniqueStrings(cleanKeywords(sourceItem.DependencyItemIDs)) {
+				if copiedDependencyID, ok := result.CalendarItemIDBySourceID[dependencyID]; ok {
+					dependencies = append(dependencies, copiedDependencyID)
+				} else {
+					warnings = append(warnings, fmt.Sprintf("calendar_item_dependency_dropped:%s:%s", sourceItem.ID, dependencyID))
+				}
+			}
+			result.CalendarItems[index].DependencyItemIDs = dependencies
+		}
+	}
+
+	result.CopiedTopicCount = len(result.Topics)
+	result.CopiedCalendarItemCount = len(result.CalendarItems)
+	result.Warnings = uniqueStrings(warnings)
+	return campaignCopyBuildResult{response: result}, nil
+}
+
+func campaignCopyError(status int, message string) *campaignCopyBuildError {
+	return &campaignCopyBuildError{status: status, message: message}
+}
+
+func boolDefault(value *bool, fallback bool) bool {
+	if value == nil {
+		return fallback
+	}
+	return *value
+}
+
+func sameWorkspaceAccountSet(accounts []model.MediaAccount, workspaceID string) map[string]bool {
+	result := map[string]bool{}
+	for _, account := range accounts {
+		if account.WorkspaceID == workspaceID && strings.TrimSpace(account.ID) != "" {
+			result[account.ID] = true
+		}
+	}
+	return result
+}
+
+func campaignCopyTopicStatus(status model.CampaignTopicStatus) (model.CampaignTopicStatus, bool) {
+	switch status {
+	case model.CampaignTopicIdea:
+		return model.CampaignTopicIdea, false
+	case model.CampaignTopicPlanned, "":
+		return model.CampaignTopicPlanned, false
+	default:
+		return model.CampaignTopicPlanned, true
+	}
+}
+
+func campaignCopyCalendarItemSkippable(status model.CampaignCalendarItemStatus) bool {
+	return status == model.CampaignCalendarSkipped || status == model.CampaignCalendarCanceled
+}
+
+func campaignCopySourceItemByID(items []model.CampaignCalendarItem, workspaceID, campaignID, itemID string) (model.CampaignCalendarItem, bool) {
+	for _, item := range items {
+		if item.WorkspaceID == workspaceID && item.CampaignID == campaignID && item.ID == itemID {
+			return item, true
+		}
+	}
+	return model.CampaignCalendarItem{}, false
+}
+
+func campaignCopyResponseMetadata(metadata map[string]any, attribution model.CampaignAttributionMetadata, sourceCampaignID string, userID string, now time.Time) map[string]any {
+	result := campaignMetadataWithAttribution(sanitizeCampaignCopyMetadata(metadata), attribution)
+	result["copy"] = map[string]any{
+		"source":               "campaign-copy.v1",
+		"sourceCampaignId":     sourceCampaignID,
+		"copiedAt":             now.Format(time.RFC3339Nano),
+		"copiedByUserId":       userID,
+		"executionStateCopied": false,
+	}
+	return result
+}
+
+func campaignCopyTopicMetadata(sourceTopic model.CampaignTopic, attribution model.CampaignAttributionMetadata, now time.Time) map[string]any {
+	metadata := campaignMetadataWithAttribution(map[string]any{}, attribution)
+	metadata["copy"] = map[string]any{
+		"source":               "campaign-copy.v1",
+		"sourceTopicId":        sourceTopic.ID,
+		"sourceStatus":         sourceTopic.Status,
+		"copiedAt":             now.Format(time.RFC3339Nano),
+		"executionStateCopied": false,
+	}
+	return metadata
+}
+
+func campaignCopyCalendarItemMetadata(sourceItem model.CampaignCalendarItem, attribution model.CampaignAttributionMetadata, now time.Time) map[string]any {
+	metadata := campaignMetadataWithAttribution(map[string]any{}, attribution)
+	metadata["copy"] = map[string]any{
+		"source":                    "campaign-copy.v1",
+		"sourceCalendarItemId":      sourceItem.ID,
+		"sourceTopicId":             sourceItem.TopicID,
+		"sourceStatus":              sourceItem.Status,
+		"copiedAt":                  now.Format(time.RFC3339Nano),
+		"executionStateCopied":      false,
+		"sourceHadContent":          sourceItem.ContentID != "",
+		"sourceHadPublishSchedule":  sourceItem.PublishScheduleID != "",
+		"sourceHadPublishJob":       sourceItem.PublishJobID != "",
+		"sourceHadAssignedOperator": sourceItem.AssignedUserID != "",
+	}
+	return metadata
+}
+
+func sanitizeCampaignCopyMetadata(metadata map[string]any) map[string]any {
+	sanitized, ok := sanitizeCampaignCopyMetadataValue(metadata).(map[string]any)
+	if !ok {
+		return map[string]any{}
+	}
+	return sanitized
+}
+
+func sanitizeCampaignCopyMetadataValue(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		result := map[string]any{}
+		for key, nested := range typed {
+			cleanKey := strings.TrimSpace(key)
+			if cleanKey == "" || campaignCopyMetadataKeyBlocked(cleanKey) {
+				continue
+			}
+			result[cleanKey] = sanitizeCampaignCopyMetadataValue(nested)
+		}
+		return result
+	case []any:
+		result := make([]any, 0, len(typed))
+		for _, nested := range typed {
+			result = append(result, sanitizeCampaignCopyMetadataValue(nested))
+		}
+		return result
+	case []map[string]any:
+		result := make([]any, 0, len(typed))
+		for _, nested := range typed {
+			result = append(result, sanitizeCampaignCopyMetadataValue(nested))
+		}
+		return result
+	case []string:
+		result := make([]any, 0, len(typed))
+		for _, nested := range typed {
+			result = append(result, nested)
+		}
+		return result
+	case []int:
+		result := make([]any, 0, len(typed))
+		for _, nested := range typed {
+			result = append(result, nested)
+		}
+		return result
+	case []int64:
+		result := make([]any, 0, len(typed))
+		for _, nested := range typed {
+			result = append(result, nested)
+		}
+		return result
+	case []float64:
+		result := make([]any, 0, len(typed))
+		for _, nested := range typed {
+			result = append(result, nested)
+		}
+		return result
+	case []bool:
+		result := make([]any, 0, len(typed))
+		for _, nested := range typed {
+			result = append(result, nested)
+		}
+		return result
+	case nil, string, bool, float64, float32, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
+		return typed
+	default:
+		// 复制请求 metadata 只允许 JSON 安全值，未知 Go 类型不进入响应或持久化。
+		return nil
+	}
+}
+
+func campaignCopyMetadataKeyBlocked(key string) bool {
+	normalized := strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(key, "_", ""), "-", ""))
+	if strings.Contains(normalized, "contentid") ||
+		strings.Contains(normalized, "scheduleid") ||
+		strings.Contains(normalized, "jobid") ||
+		strings.Contains(normalized, "generationid") ||
+		strings.Contains(normalized, "externalcontentid") ||
+		strings.Contains(normalized, "metricid") {
+		return true
+	}
+	switch normalized {
+	case "copy", "attribution", "confirmation", "generation", "publishlink", "aidraft", "report", "metrics", "rollup", "publish", "browserstate", "optimizationhistory":
+		return true
+	default:
+		return false
+	}
 }
 
 func campaignTopicReferenceExists(topics []model.CampaignTopic, workspaceID, campaignID, topicID string) bool {

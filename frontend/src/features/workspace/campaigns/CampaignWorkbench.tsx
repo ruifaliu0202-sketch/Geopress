@@ -15,6 +15,7 @@ import {
   DialogTitle,
   Divider,
   FormControl,
+  FormControlLabel,
   Grid,
   InputLabel,
   ListItemText,
@@ -38,12 +39,14 @@ import type { SxProps, Theme } from '@mui/material/styles';
 import AddIcon from '@mui/icons-material/Add';
 import AutoAwesomeOutlinedIcon from '@mui/icons-material/AutoAwesomeOutlined';
 import AutorenewIcon from '@mui/icons-material/Autorenew';
+import ContentCopyOutlinedIcon from '@mui/icons-material/ContentCopyOutlined';
 import FactCheckOutlinedIcon from '@mui/icons-material/FactCheckOutlined';
 import PlaylistAddCheckOutlinedIcon from '@mui/icons-material/PlaylistAddCheckOutlined';
 import PublishOutlinedIcon from '@mui/icons-material/PublishOutlined';
 import VisibilityOutlinedIcon from '@mui/icons-material/VisibilityOutlined';
 import {
   ApiRequestError,
+  copyCampaign,
   createCampaign,
   createCampaignCalendarItem,
   createCampaignCalendarItemPublishLink,
@@ -62,6 +65,7 @@ import { InfoRow, MetricCard, Section } from '../../../components/common';
 import type {
   Campaign,
   CampaignCalendarItem,
+  CampaignCopyResponse,
   CampaignPlanDraftCalendarItem,
   CampaignPlanDraftResponse,
   CampaignPlanDraftTopic,
@@ -129,6 +133,21 @@ type PlanFormState = {
   accountScopeChannels: string;
   planningStartAt: string;
   planningEndAt: string;
+  operatorNotes: string;
+};
+
+type CampaignCopyFormState = {
+  name: string;
+  description: string;
+  goal: string;
+  status: 'draft' | 'planned';
+  copyTopics: boolean;
+  copyCalendarItems: boolean;
+  copyAccountScope: boolean;
+  copyCampaignWindow: boolean;
+  copyCalendarWindows: boolean;
+  includeCanceledOrSkippedItems: boolean;
+  approvalStrategy: 'reset_pending' | 'not_required';
   operatorNotes: string;
 };
 
@@ -461,6 +480,23 @@ function defaultPlanForm(campaign?: Campaign | null, accountIds: string[] = []):
   };
 }
 
+function defaultCampaignCopyForm(campaign?: Campaign | null): CampaignCopyFormState {
+  return {
+    name: campaign?.name ? `${campaign.name} 复制` : '',
+    description: '',
+    goal: '',
+    status: 'draft',
+    copyTopics: true,
+    copyCalendarItems: true,
+    copyAccountScope: true,
+    copyCampaignWindow: false,
+    copyCalendarWindows: false,
+    includeCanceledOrSkippedItems: false,
+    approvalStrategy: 'reset_pending',
+    operatorNotes: '',
+  };
+}
+
 export function CampaignWorkbench({ token, workspaceId, data, onChanged }: CampaignWorkbenchProps) {
   const theme = useTheme();
   const fullScreenDialog = useMediaQuery(theme.breakpoints.down('sm'));
@@ -474,6 +510,8 @@ export function CampaignWorkbench({ token, workspaceId, data, onChanged }: Campa
   const [activeTab, setActiveTab] = useState<CampaignTab>('overview');
   const [installedSkillPackages, setInstalledSkillPackages] = useState<InstalledSkillPackage[]>([]);
   const [pageError, setPageError] = useState<string | null>(null);
+  const [successNotice, setSuccessNotice] = useState<string | null>(null);
+  const [copyWarnings, setCopyWarnings] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
 
   const [campaignDialogOpen, setCampaignDialogOpen] = useState(false);
@@ -488,6 +526,9 @@ export function CampaignWorkbench({ token, workspaceId, data, onChanged }: Campa
     accountScopeMode: 'all',
     mediaAccountIds: [],
   });
+  const [copyDialogOpen, setCopyDialogOpen] = useState(false);
+  const [copyDialogError, setCopyDialogError] = useState<string | null>(null);
+  const [copyForm, setCopyForm] = useState<CampaignCopyFormState>(() => defaultCampaignCopyForm());
   const [topicForm, setTopicForm] = useState({
     title: '',
     brief: '',
@@ -562,6 +603,7 @@ export function CampaignWorkbench({ token, workspaceId, data, onChanged }: Campa
   const hasUsableSelectedCampaign = Boolean(selectedCampaignId) && !selectedCampaignBusy;
   const planDraftMismatched = Boolean(planDraft && planDraftCampaignId && planDraftCampaignId !== selectedCampaignId);
   const detailErrors = [topicsState.error, calendarState.error, reportState.error].filter(Boolean) as string[];
+  const canCopySelectedCampaign = hasUsableSelectedCampaign && detailErrors.length === 0;
 
   const campaignScopedAccounts = useMemo(
     () =>
@@ -621,6 +663,16 @@ export function CampaignWorkbench({ token, workspaceId, data, onChanged }: Campa
       })),
     [calendarState.items, selectedCampaign],
   );
+  const copySourceCounts = useMemo(
+    () => ({
+      topics: topicsState.items.length,
+      calendarItems: calendarState.items.length,
+      contentLinked: calendarState.items.filter((item) => Boolean(item.contentId)).length,
+      publishLinked: calendarState.items.filter((item) => Boolean(item.publishScheduleId || item.publishJobId)).length,
+      terminalRows: calendarState.items.filter((item) => ['scheduled', 'published', 'skipped', 'canceled'].includes(item.status)).length,
+    }),
+    [calendarState.items, topicsState.items],
+  );
   const nextActions = useMemo(() => {
     const actions: Array<{ id: string; title: string; detail: string; item?: CampaignCalendarItem; action?: 'generate' | 'publish' }> = [];
     rowsWithoutContent.filter((item) => canGenerateCalendarItem(item)).slice(0, 4).forEach((item) => {
@@ -652,6 +704,8 @@ export function CampaignWorkbench({ token, workspaceId, data, onChanged }: Campa
 
   const clearWorkflowDialogs = useCallback(() => {
     setCampaignDialogOpen(false);
+    setCopyDialogOpen(false);
+    setCopyDialogError(null);
     setCalendarDialogOpen(false);
     setCalendarDialogError(null);
     setEnrollDialogOpen(false);
@@ -674,7 +728,10 @@ export function CampaignWorkbench({ token, workspaceId, data, onChanged }: Campa
     setActiveTab('overview');
     setInstalledSkillPackages([]);
     setPageError(null);
+    setSuccessNotice(null);
+    setCopyWarnings([]);
     setSubmitting(false);
+    setCopyForm(defaultCampaignCopyForm());
     clearDraftState(true);
     clearWorkflowDialogs();
   }, [token, workspaceId, clearDraftState, clearWorkflowDialogs]);
@@ -862,6 +919,66 @@ export function CampaignWorkbench({ token, workspaceId, data, onChanged }: Campa
   const refreshDetailsOnConflict = async (err: unknown) => {
     if (isConflictError(err)) {
       await refreshSelectedCampaignDetails(false);
+    }
+  };
+
+  const applyCopiedCampaignDetails = (response: CampaignCopyResponse) => {
+    detailRequestRef.current += 1;
+    setTopicsState({ items: response.topics ?? [], loading: false, error: null });
+    setCalendarState({ items: response.calendarItems ?? [], loading: false, error: null });
+    setReportState(emptyItemState<CampaignReportSummary>());
+    setLoadedCampaignId(response.campaign.id);
+  };
+
+  const submitCampaignCopy = async () => {
+    if (!selectedCampaign) {
+      setCopyDialogError('请先选择战役');
+      return;
+    }
+    if (!canCopySelectedCampaign) {
+      setCopyDialogError('战役详情尚未完整加载，请刷新后再复制。');
+      return;
+    }
+    if (!copyForm.name.trim()) {
+      setCopyDialogError('请填写新战役名称');
+      return;
+    }
+    setSubmitting(true);
+    setCopyDialogError(null);
+    setPageError(null);
+    try {
+      const response = await copyCampaign(token, workspaceId, selectedCampaign.id, {
+        name: copyForm.name.trim(),
+        description: copyForm.description.trim() || undefined,
+        goal: copyForm.goal.trim() || undefined,
+        status: copyForm.status,
+        copyTopics: copyForm.copyTopics,
+        copyCalendarItems: copyForm.copyCalendarItems,
+        copyAccountScope: copyForm.copyAccountScope,
+        copyCampaignWindow: copyForm.copyCampaignWindow,
+        copyCalendarWindows: copyForm.copyCalendarWindows,
+        includeCanceledOrSkippedItems: copyForm.includeCanceledOrSkippedItems,
+        approvalStrategy: copyForm.approvalStrategy,
+        metadata: {
+          uiSource: 'campaigns_view',
+        },
+        attribution: {
+          source: 'workspace_campaign_workbench',
+          entryPoint: 'campaign_copy',
+          operatorNotes: copyForm.operatorNotes.trim(),
+        },
+      });
+      setCopyDialogOpen(false);
+      setCopyForm(defaultCampaignCopyForm(response.campaign));
+      setSuccessNotice(`已复制为安全草稿：${response.campaign.name}`);
+      setCopyWarnings(response.warnings ?? []);
+      await loadCampaigns(response.campaign.id);
+      applyCopiedCampaignDetails(response);
+      setActiveTab(response.calendarItems.length > 0 ? 'plan' : 'topics');
+    } catch (err) {
+      setCopyDialogError(errorMessage(err, '复制战役失败'));
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -1123,6 +1240,23 @@ export function CampaignWorkbench({ token, workspaceId, data, onChanged }: Campa
   const openCalendarDialog = () => {
     setCalendarDialogError(null);
     setCalendarDialogOpen(true);
+  };
+
+  const openCopyDialog = () => {
+    if (!canCopySelectedCampaign) {
+      setPageError('战役详情尚未完整加载，请刷新后再复制。');
+      return;
+    }
+    setCopyDialogError(null);
+    setCopyWarnings([]);
+    setSuccessNotice(null);
+    setCopyForm(defaultCampaignCopyForm(selectedCampaign));
+    setCopyDialogOpen(true);
+  };
+
+  const closeCopyDialog = () => {
+    setCopyDialogError(null);
+    setCopyDialogOpen(false);
   };
 
   const closeCalendarDialog = () => {
@@ -2542,6 +2676,9 @@ export function CampaignWorkbench({ token, workspaceId, data, onChanged }: Campa
             <Button startIcon={<AddIcon />} variant="contained" onClick={() => setCampaignDialogOpen(true)} disabled={campaignState.loading}>
               新建战役
             </Button>
+            <Button startIcon={<ContentCopyOutlinedIcon />} variant="outlined" onClick={openCopyDialog} disabled={!canCopySelectedCampaign}>
+              复制战役
+            </Button>
             <Button
               startIcon={<AutoAwesomeOutlinedIcon />}
               variant="outlined"
@@ -2568,6 +2705,12 @@ export function CampaignWorkbench({ token, workspaceId, data, onChanged }: Campa
               {message}
             </Alert>
           ))}
+          {successNotice && <Alert severity="success" onClose={() => setSuccessNotice(null)}>{successNotice}</Alert>}
+          {copyWarnings.length > 0 && (
+            <Alert severity="warning" onClose={() => setCopyWarnings([])}>
+              {copyWarnings.join(' / ')}
+            </Alert>
+          )}
           <Grid container spacing={2} alignItems="stretch">
             <Grid size={{ xs: 12, md: 4 }}>
               <FormControl size="small" fullWidth disabled={campaignState.loading || campaignState.items.length === 0}>
@@ -2691,6 +2834,147 @@ export function CampaignWorkbench({ token, workspaceId, data, onChanged }: Campa
           </Button>
           <Button startIcon={<AddIcon />} variant="contained" onClick={submitCampaign} disabled={submitting || !campaignForm.name.trim()}>
             {submitting ? '创建中' : '创建战役'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog open={copyDialogOpen} onClose={() => !submitting && closeCopyDialog()} fullWidth maxWidth="sm" fullScreen={fullScreenDialog}>
+        <DialogTitle>复制为安全草稿</DialogTitle>
+        <DialogContent>
+          <Stack spacing={2} sx={{ pt: 1 }}>
+            {copyDialogError && <Alert severity="error">{copyDialogError}</Alert>}
+            {selectedCampaign && (
+              <Box>
+                <Typography variant="caption" color="text.secondary">
+                  来源战役
+                </Typography>
+                <Typography fontWeight={700} sx={wrappingTextSx}>
+                  {selectedCampaign.name}
+                </Typography>
+              </Box>
+            )}
+            <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+              <Chip size="small" label="不复制内容" color="info" />
+              <Chip size="small" label="不复制发布计划" color="info" />
+              <Chip size="small" label="不复制发布任务" color="info" />
+              <Chip size="small" label="不复制指标" color="info" />
+            </Stack>
+            <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+              <Chip size="small" label={`选题 ${copySourceCounts.topics}`} />
+              <Chip size="small" label={`排期 ${copySourceCounts.calendarItems}`} />
+              <Chip size="small" label={`含内容 ${copySourceCounts.contentLinked}`} />
+              <Chip size="small" label={`含发布链路 ${copySourceCounts.publishLinked}`} />
+              <Chip size="small" label={`终态/跳过 ${copySourceCounts.terminalRows}`} />
+            </Stack>
+            <TextField
+              size="small"
+              label="新战役名称"
+              value={copyForm.name}
+              onChange={(event) => {
+                setCopyDialogError(null);
+                setCopyForm((current) => ({ ...current, name: event.target.value }));
+              }}
+              disabled={submitting}
+            />
+            <TextField
+              size="small"
+              label="描述覆盖"
+              value={copyForm.description}
+              onChange={(event) => setCopyForm((current) => ({ ...current, description: event.target.value }))}
+              multiline
+              minRows={2}
+              disabled={submitting}
+            />
+            <TextField
+              size="small"
+              label="目标覆盖"
+              value={copyForm.goal}
+              onChange={(event) => setCopyForm((current) => ({ ...current, goal: event.target.value }))}
+              multiline
+              minRows={2}
+              disabled={submitting}
+            />
+            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
+              <FormControl size="small" fullWidth disabled={submitting}>
+                <InputLabel>新状态</InputLabel>
+                <Select label="新状态" value={copyForm.status} onChange={(event) => setCopyForm((current) => ({ ...current, status: event.target.value as 'draft' | 'planned' }))}>
+                  <MenuItem value="draft">draft</MenuItem>
+                  <MenuItem value="planned">planned</MenuItem>
+                </Select>
+              </FormControl>
+              <FormControl size="small" fullWidth disabled={submitting}>
+                <InputLabel>审核策略</InputLabel>
+                <Select
+                  label="审核策略"
+                  value={copyForm.approvalStrategy}
+                  onChange={(event) => setCopyForm((current) => ({ ...current, approvalStrategy: event.target.value as CampaignCopyFormState['approvalStrategy'] }))}
+                >
+                  <MenuItem value="reset_pending">重置为待审核</MenuItem>
+                  <MenuItem value="not_required">不需要审核</MenuItem>
+                </Select>
+              </FormControl>
+            </Stack>
+            <Grid container spacing={0.5}>
+              <Grid size={{ xs: 12, sm: 6 }}>
+                <FormControlLabel
+                  control={<Checkbox checked={copyForm.copyTopics} onChange={(event) => setCopyForm((current) => ({ ...current, copyTopics: event.target.checked }))} />}
+                  label="复制选题"
+                  disabled={submitting}
+                />
+              </Grid>
+              <Grid size={{ xs: 12, sm: 6 }}>
+                <FormControlLabel
+                  control={<Checkbox checked={copyForm.copyCalendarItems} onChange={(event) => setCopyForm((current) => ({ ...current, copyCalendarItems: event.target.checked }))} />}
+                  label="复制排期"
+                  disabled={submitting}
+                />
+              </Grid>
+              <Grid size={{ xs: 12, sm: 6 }}>
+                <FormControlLabel
+                  control={<Checkbox checked={copyForm.copyAccountScope} onChange={(event) => setCopyForm((current) => ({ ...current, copyAccountScope: event.target.checked }))} />}
+                  label="保留账号范围"
+                  disabled={submitting}
+                />
+              </Grid>
+              <Grid size={{ xs: 12, sm: 6 }}>
+                <FormControlLabel
+                  control={<Checkbox checked={copyForm.includeCanceledOrSkippedItems} onChange={(event) => setCopyForm((current) => ({ ...current, includeCanceledOrSkippedItems: event.target.checked }))} />}
+                  label="包含取消/跳过排期"
+                  disabled={submitting}
+                />
+              </Grid>
+              <Grid size={{ xs: 12, sm: 6 }}>
+                <FormControlLabel
+                  control={<Checkbox checked={copyForm.copyCampaignWindow} onChange={(event) => setCopyForm((current) => ({ ...current, copyCampaignWindow: event.target.checked }))} />}
+                  label="复制战役时间窗"
+                  disabled={submitting}
+                />
+              </Grid>
+              <Grid size={{ xs: 12, sm: 6 }}>
+                <FormControlLabel
+                  control={<Checkbox checked={copyForm.copyCalendarWindows} onChange={(event) => setCopyForm((current) => ({ ...current, copyCalendarWindows: event.target.checked }))} />}
+                  label="复制排期时间窗"
+                  disabled={submitting}
+                />
+              </Grid>
+            </Grid>
+            <TextField
+              size="small"
+              label="操作备注"
+              value={copyForm.operatorNotes}
+              onChange={(event) => setCopyForm((current) => ({ ...current, operatorNotes: event.target.value }))}
+              multiline
+              minRows={2}
+              disabled={submitting}
+            />
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={closeCopyDialog} disabled={submitting}>
+            取消
+          </Button>
+          <Button startIcon={<ContentCopyOutlinedIcon />} variant="contained" onClick={submitCampaignCopy} disabled={submitting || !selectedCampaign || !canCopySelectedCampaign || !copyForm.name.trim()}>
+            {submitting ? '复制中' : '复制战役结构'}
           </Button>
         </DialogActions>
       </Dialog>

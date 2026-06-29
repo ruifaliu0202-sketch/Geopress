@@ -808,6 +808,22 @@ type CampaignPlanConfirmationResponse struct {
 	Metadata                 map[string]any              `json:"metadata"`
 }
 
+type CampaignCopyResponse struct {
+	SourceCampaignID         string                      `json:"sourceCampaignId"`
+	Campaign                 Campaign                    `json:"campaign"`
+	Topics                   []CampaignTopic             `json:"topics"`
+	CalendarItems            []CampaignCalendarItem      `json:"calendarItems"`
+	TopicIDBySourceID        map[string]string           `json:"topicIdBySourceId"`
+	CalendarItemIDBySourceID map[string]string           `json:"calendarItemIdBySourceId"`
+	CopiedTopicCount         int                         `json:"copiedTopicCount"`
+	CopiedCalendarItemCount  int                         `json:"copiedCalendarItemCount"`
+	SkippedTopicCount        int                         `json:"skippedTopicCount"`
+	SkippedCalendarItemCount int                         `json:"skippedCalendarItemCount"`
+	Warnings                 []string                    `json:"warnings"`
+	Attribution              CampaignAttributionMetadata `json:"attribution"`
+	Metadata                 map[string]any              `json:"metadata"`
+}
+
 type CampaignContentEnrollmentResponse struct {
 	CalendarItem CampaignCalendarItem        `json:"calendarItem"`
 	Attribution  CampaignAttributionMetadata `json:"attribution"`

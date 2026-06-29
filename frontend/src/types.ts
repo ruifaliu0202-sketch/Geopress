@@ -1577,6 +1577,38 @@ export type CampaignPlanConfirmationResponse = {
   metadata: Record<string, unknown>;
 };
 
+export type CreateCampaignCopyPayload = {
+  name?: string;
+  description?: string;
+  goal?: string;
+  status?: Extract<CampaignStatus, 'draft' | 'planned'>;
+  copyTopics?: boolean;
+  copyCalendarItems?: boolean;
+  copyAccountScope?: boolean;
+  copyCampaignWindow?: boolean;
+  copyCalendarWindows?: boolean;
+  includeCanceledOrSkippedItems?: boolean;
+  approvalStrategy?: 'reset_pending' | 'not_required';
+  metadata?: Record<string, unknown>;
+  attribution?: CampaignAttributionPayload;
+};
+
+export type CampaignCopyResponse = {
+  sourceCampaignId: string;
+  campaign: Campaign;
+  topics: CampaignTopic[];
+  calendarItems: CampaignCalendarItem[];
+  topicIdBySourceId: Record<string, string>;
+  calendarItemIdBySourceId: Record<string, string>;
+  copiedTopicCount: number;
+  copiedCalendarItemCount: number;
+  skippedTopicCount: number;
+  skippedCalendarItemCount: number;
+  warnings: string[];
+  attribution: CampaignAttributionMetadata;
+  metadata: Record<string, unknown>;
+};
+
 export type EnrollCampaignContentPayload = {
   topicId?: string;
   contentId: string;
