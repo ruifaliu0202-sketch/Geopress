@@ -86,6 +86,7 @@ type WorkspaceHandler struct {
 	browserLogin                 xiaohongshu.BrowserLoginService
 	interactiveLoginForPlatform  func(platformType string) (interactiveLoginService, bool)
 	interactiveLoginStartLocks   map[string]*sync.Mutex
+	campaignGenerationLocks      map[string]*sync.Mutex
 	knowledgeAssetAIQueue        chan knowledgeAssetAIEnhancementJob
 	knowledgeAssetAIWorkerCancel context.CancelFunc
 }
@@ -182,6 +183,33 @@ type generateContentRequest struct {
 type generateContentResponse struct {
 	Content model.Content      `json:"content"`
 	Trace   ai.GenerationTrace `json:"trace"`
+}
+
+type contentGenerationInput struct {
+	Keywords              []string
+	KeywordPrompt         string
+	ContentType           string
+	KnowledgeBaseID       string
+	KnowledgeBaseIDs      []string
+	PublishFormatID       string
+	MediaAccountID        string
+	SkillPackageVersionID string
+	AttributionMetadata   map[string]any
+	CampaignContext       *ai.CampaignGenerationContext
+}
+
+type contentGenerationResult struct {
+	Content model.Content
+	Trace   ai.GenerationTrace
+}
+
+type contentGenerationError struct {
+	status  int
+	message string
+}
+
+func (err contentGenerationError) Error() string {
+	return err.message
 }
 
 type createContentRequest struct {
@@ -281,6 +309,7 @@ func NewWorkspaceHandlerWithError(db *database.DB, aiConfig *ai.RuntimeConfig) (
 		browserLogin:                xiaohongshu.NewPlaywrightBrowserLoginService(),
 		interactiveLoginForPlatform: nil,
 		interactiveLoginStartLocks:  map[string]*sync.Mutex{},
+		campaignGenerationLocks:     map[string]*sync.Mutex{},
 		knowledgeAssetAIQueue:       make(chan knowledgeAssetAIEnhancementJob, knowledgeAssetAIEnhancementQueueSize),
 		subscriptionPlans: []model.SubscriptionPlan{
 			{
@@ -804,6 +833,7 @@ func (h *WorkspaceHandler) Register(router gin.IRouter, auth gin.HandlerFunc) {
 	protected.POST("/campaigns/:campaignId/topics", h.CreateCampaignTopic)
 	protected.GET("/campaigns/:campaignId/calendar-items", h.ListCampaignCalendarItems)
 	protected.POST("/campaigns/:campaignId/calendar-items", h.CreateCampaignCalendarItem)
+	protected.POST("/campaigns/:campaignId/calendar-items/:itemId/generate-content", h.GenerateCampaignCalendarItemContent)
 	protected.POST("/campaigns/:campaignId/content-enrollments", h.EnrollCampaignContent)
 	protected.GET("/campaigns/:campaignId/report-summary", h.CampaignReportSummary)
 	protected.GET("/creators", h.ListCreators)
@@ -1932,27 +1962,44 @@ func (h *WorkspaceHandler) GenerateContent(c *gin.Context) {
 		return
 	}
 
-	keywords := cleanKeywords(req.Keywords)
-	keywordPrompt := strings.TrimSpace(req.KeywordPrompt)
+	result, generationErr := h.generateContentFromInput(c.Request.Context(), workspaceID, userID, contentGenerationInput{
+		Keywords:              req.Keywords,
+		KeywordPrompt:         req.KeywordPrompt,
+		ContentType:           req.ContentType,
+		KnowledgeBaseID:       req.KnowledgeBaseID,
+		KnowledgeBaseIDs:      req.KnowledgeBaseIDs,
+		PublishFormatID:       req.PublishFormatID,
+		MediaAccountID:        req.MediaAccountID,
+		SkillPackageVersionID: req.SkillPackageVersionID,
+	})
+	if generationErr != nil {
+		c.JSON(generationErr.status, gin.H{"error": generationErr.message})
+		return
+	}
+
+	c.JSON(http.StatusCreated, generateContentResponse{Content: result.Content, Trace: result.Trace})
+}
+
+func (h *WorkspaceHandler) generateContentFromInput(ctx context.Context, workspaceID, userID string, input contentGenerationInput) (contentGenerationResult, *contentGenerationError) {
+	keywords := cleanKeywords(input.Keywords)
+	keywordPrompt := strings.TrimSpace(input.KeywordPrompt)
 	if len(keywords) == 0 {
 		keywords = extractKeywordsFromMarkdownPrompt(keywordPrompt)
 	}
 	if len(keywords) == 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "at least one keyword is required"})
-		return
+		return contentGenerationResult{}, &contentGenerationError{status: http.StatusBadRequest, message: "at least one keyword is required"}
 	}
 
 	now := time.Now().UTC()
-	knowledgeBaseIDs := cleanKnowledgeBaseIDs(req.KnowledgeBaseID, req.KnowledgeBaseIDs)
-	attributedAccountID := strings.TrimSpace(req.MediaAccountID)
-	contentType, ok := ai.NormalizeContentType(publishFormatOrContentType(req.PublishFormatID, req.ContentType, ai.FormatGenericArticle))
+	knowledgeBaseIDs := cleanKnowledgeBaseIDs(input.KnowledgeBaseID, input.KnowledgeBaseIDs)
+	attributedAccountID := strings.TrimSpace(input.MediaAccountID)
+	contentType, ok := ai.NormalizeContentType(publishFormatOrContentType(input.PublishFormatID, input.ContentType, ai.FormatGenericArticle))
 	if !ok {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "unsupported content type"})
-		return
+		return contentGenerationResult{}, &contentGenerationError{status: http.StatusBadRequest, message: "unsupported content type"}
 	}
 	skill := ai.SelectWritingSkill(contentType)
 	publishFormat := ai.SelectPublishFormat(skill.ContentType)
-	skillPackageVersionID := strings.TrimSpace(req.SkillPackageVersionID)
+	skillPackageVersionID := strings.TrimSpace(input.SkillPackageVersionID)
 	var skillPackageContext ai.SkillPackageContext
 	var selectedSkillPackage model.SkillPackage
 	var selectedSkillPackageVersion model.SkillPackageVersion
@@ -1961,43 +2008,36 @@ func (h *WorkspaceHandler) GenerateContent(c *gin.Context) {
 	user, userOK := h.userByID(userID)
 	if !userOK {
 		h.mu.RUnlock()
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "user not found"})
-		return
+		return contentGenerationResult{}, &contentGenerationError{status: http.StatusUnauthorized, message: "user not found"}
 	}
 	if !h.hasKnowledgeBasesLocked(workspaceID, knowledgeBaseIDs) {
 		h.mu.RUnlock()
-		c.JSON(http.StatusNotFound, gin.H{"error": "knowledge base not found"})
-		return
+		return contentGenerationResult{}, &contentGenerationError{status: http.StatusNotFound, message: "knowledge base not found"}
 	}
 	if attributedAccountID != "" && !hasMediaAccount(h.accounts, workspaceID, attributedAccountID) {
 		h.mu.RUnlock()
-		c.JSON(http.StatusNotFound, gin.H{"error": "media account not found"})
-		return
+		return contentGenerationResult{}, &contentGenerationError{status: http.StatusNotFound, message: "media account not found"}
 	}
 	if skillPackageVersionID != "" {
 		// 技能包会改变 AI 行为，所以只接受已发布版本且当前工作区拥有 active 权益；未授权请求直接拒绝，避免静默降级造成付费能力归因不清。
 		version, versionOK := h.skillPackageVersionByIDLocked(skillPackageVersionID)
 		if !versionOK || version.Status != model.SkillPackageVersionPublished {
 			h.mu.RUnlock()
-			c.JSON(http.StatusForbidden, gin.H{"error": "skill package version is not available"})
-			return
+			return contentGenerationResult{}, &contentGenerationError{status: http.StatusForbidden, message: "skill package version is not available"}
 		}
 		entitlement, entitlementOK := h.activeSkillEntitlementLocked(workspaceID, skillPackageVersionID)
 		if !entitlementOK {
 			h.mu.RUnlock()
-			c.JSON(http.StatusForbidden, gin.H{"error": "skill package is not installed for this workspace"})
-			return
+			return contentGenerationResult{}, &contentGenerationError{status: http.StatusForbidden, message: "skill package is not installed for this workspace"}
 		}
 		if entitlement.PackageID != version.PackageID {
 			h.mu.RUnlock()
-			c.JSON(http.StatusForbidden, gin.H{"error": "skill package entitlement is invalid"})
-			return
+			return contentGenerationResult{}, &contentGenerationError{status: http.StatusForbidden, message: "skill package entitlement is invalid"}
 		}
 		contextValue, pkg, packageVersion, contextOK := h.skillPackageContextLocked(version.PackageID, version.ID)
 		if !contextOK {
 			h.mu.RUnlock()
-			c.JSON(http.StatusForbidden, gin.H{"error": "skill package is not available"})
-			return
+			return contentGenerationResult{}, &contentGenerationError{status: http.StatusForbidden, message: "skill package is not available"}
 		}
 		skillPackageContext = contextValue
 		selectedSkillPackage = pkg
@@ -2027,6 +2067,7 @@ func (h *WorkspaceHandler) GenerateContent(c *gin.Context) {
 		SkillPackage:    skillPackageContext,
 		PublishFormat:   publishFormat,
 		KnowledgeChunks: chunks,
+		Campaign:        input.CampaignContext,
 	}
 
 	provider := h.aiConfig.Provider()
@@ -2041,12 +2082,11 @@ func (h *WorkspaceHandler) GenerateContent(c *gin.Context) {
 	var analysis ai.GenerationStageResponse
 	var generationUsage ai.TokenUsage
 	if pipeline.InputAnalysis {
-		stage, err := provider.AnalyzeGenerationInput(c.Request.Context(), aiReq)
+		stage, err := provider.AnalyzeGenerationInput(ctx, aiReq)
 		if err != nil {
 			trace.AddStep(ai.GenerationStageInputAnalysis, "输入分析", "failed", "输入分析失败", nil, []string{err.Error()})
-			h.recordGeneration(c.Request.Context(), failedGenerationLog(now, workspaceID, userID, primaryKnowledgeBaseID, skillPackageVersionID, provider, skill, keywords, chunks, trace, err))
-			c.JSON(http.StatusBadGateway, gin.H{"error": "content generation input analysis failed"})
-			return
+			h.recordGeneration(ctx, failedGenerationLog(now, workspaceID, userID, primaryKnowledgeBaseID, skillPackageVersionID, provider, skill, keywords, chunks, trace, err))
+			return contentGenerationResult{}, &contentGenerationError{status: http.StatusBadGateway, message: "content generation input analysis failed"}
 		}
 		analysis = stage
 		generationUsage = addTokenUsage(generationUsage, stage.TokenUsage)
@@ -2058,12 +2098,11 @@ func (h *WorkspaceHandler) GenerateContent(c *gin.Context) {
 	trace.AddStep(ai.GenerationStageRetrieval, "知识检索", "succeeded", fmt.Sprintf("已检索 %d 个知识片段。", len(chunks)), knowledgeTraceDetails(chunks, knowledgeBaseIDs), warningsForRetrievedChunks(chunks))
 
 	if pipeline.ContentPlan {
-		stage, err := provider.PlanGeneration(c.Request.Context(), aiReq, analysis)
+		stage, err := provider.PlanGeneration(ctx, aiReq, analysis)
 		if err != nil {
 			trace.AddStep(ai.GenerationStagePlan, "创作计划", "failed", "创作计划失败", nil, []string{err.Error()})
-			h.recordGeneration(c.Request.Context(), failedGenerationLog(now, workspaceID, userID, primaryKnowledgeBaseID, skillPackageVersionID, provider, skill, keywords, chunks, trace, err))
-			c.JSON(http.StatusBadGateway, gin.H{"error": "content generation planning failed"})
-			return
+			h.recordGeneration(ctx, failedGenerationLog(now, workspaceID, userID, primaryKnowledgeBaseID, skillPackageVersionID, provider, skill, keywords, chunks, trace, err))
+			return contentGenerationResult{}, &contentGenerationError{status: http.StatusBadGateway, message: "content generation planning failed"}
 		}
 		generationUsage = addTokenUsage(generationUsage, stage.TokenUsage)
 		trace.AddStage(ai.GenerationStagePlan, "创作计划", stage)
@@ -2071,12 +2110,11 @@ func (h *WorkspaceHandler) GenerateContent(c *gin.Context) {
 		trace.AddStep(ai.GenerationStagePlan, "创作计划", "skipped", "当前订阅链路未启用独立创作计划。", nil, nil)
 	}
 
-	response, err := provider.Generate(c.Request.Context(), aiReq)
+	response, err := provider.Generate(ctx, aiReq)
 	if err != nil {
 		trace.AddStep(ai.GenerationStageDraft, "草稿生成", "failed", "草稿生成失败", nil, []string{err.Error()})
-		h.recordGeneration(c.Request.Context(), failedGenerationLog(now, workspaceID, userID, primaryKnowledgeBaseID, skillPackageVersionID, provider, skill, keywords, chunks, trace, err))
-		c.JSON(http.StatusBadGateway, gin.H{"error": "content generation failed"})
-		return
+		h.recordGeneration(ctx, failedGenerationLog(now, workspaceID, userID, primaryKnowledgeBaseID, skillPackageVersionID, provider, skill, keywords, chunks, trace, err))
+		return contentGenerationResult{}, &contentGenerationError{status: http.StatusBadGateway, message: "content generation failed"}
 	}
 	generationUsage = addTokenUsage(generationUsage, response.TokenUsage)
 	trace.AddStep(ai.GenerationStageDraft, "草稿生成", "succeeded", "已生成结构化草稿。", []string{
@@ -2087,19 +2125,17 @@ func (h *WorkspaceHandler) GenerateContent(c *gin.Context) {
 
 	if err := response.Draft.Validate(); err != nil {
 		trace.AddStep(ai.GenerationStageDraft, "草稿结构校验", "failed", "生成结果未通过结构校验。", nil, []string{err.Error()})
-		h.recordGeneration(c.Request.Context(), failedGenerationLog(now, workspaceID, userID, primaryKnowledgeBaseID, skillPackageVersionID, provider, skill, keywords, chunks, trace, err))
-		c.JSON(http.StatusBadGateway, gin.H{"error": "generated content is invalid"})
-		return
+		h.recordGeneration(ctx, failedGenerationLog(now, workspaceID, userID, primaryKnowledgeBaseID, skillPackageVersionID, provider, skill, keywords, chunks, trace, err))
+		return contentGenerationResult{}, &contentGenerationError{status: http.StatusBadGateway, message: "generated content is invalid"}
 	}
 
 	var quality ai.GenerationStageResponse
 	if pipeline.QualityCheck {
-		stage, err := provider.CheckGeneratedDraft(c.Request.Context(), aiReq, response.Draft)
+		stage, err := provider.CheckGeneratedDraft(ctx, aiReq, response.Draft)
 		if err != nil {
 			trace.AddStep(ai.GenerationStageQualityCheck, "质量检查", "failed", "质量检查失败", nil, []string{err.Error()})
-			h.recordGeneration(c.Request.Context(), failedGenerationLog(now, workspaceID, userID, primaryKnowledgeBaseID, skillPackageVersionID, provider, skill, keywords, chunks, trace, err))
-			c.JSON(http.StatusBadGateway, gin.H{"error": "content quality check failed"})
-			return
+			h.recordGeneration(ctx, failedGenerationLog(now, workspaceID, userID, primaryKnowledgeBaseID, skillPackageVersionID, provider, skill, keywords, chunks, trace, err))
+			return contentGenerationResult{}, &contentGenerationError{status: http.StatusBadGateway, message: "content quality check failed"}
 		}
 		quality = stage
 		generationUsage = addTokenUsage(generationUsage, stage.TokenUsage)
@@ -2113,12 +2149,11 @@ func (h *WorkspaceHandler) GenerateContent(c *gin.Context) {
 		rewriteRounds = 0
 	}
 	for round := 0; round < rewriteRounds; round++ {
-		rewritten, err := provider.RewriteGeneratedDraft(c.Request.Context(), aiReq, response.Draft, quality)
+		rewritten, err := provider.RewriteGeneratedDraft(ctx, aiReq, response.Draft, quality)
 		if err != nil {
 			trace.AddStep(ai.GenerationStageRewrite, "草稿重写", "failed", fmt.Sprintf("第 %d 轮重写失败。", round+1), nil, []string{err.Error()})
-			h.recordGeneration(c.Request.Context(), failedGenerationLog(now, workspaceID, userID, primaryKnowledgeBaseID, skillPackageVersionID, provider, skill, keywords, chunks, trace, err))
-			c.JSON(http.StatusBadGateway, gin.H{"error": "content rewrite failed"})
-			return
+			h.recordGeneration(ctx, failedGenerationLog(now, workspaceID, userID, primaryKnowledgeBaseID, skillPackageVersionID, provider, skill, keywords, chunks, trace, err))
+			return contentGenerationResult{}, &contentGenerationError{status: http.StatusBadGateway, message: "content rewrite failed"}
 		}
 		response = mergeGenerateResponses(response, rewritten)
 		generationUsage = addTokenUsage(generationUsage, rewritten.TokenUsage)
@@ -2131,6 +2166,11 @@ func (h *WorkspaceHandler) GenerateContent(c *gin.Context) {
 		trace.AddStep(ai.GenerationStageRewrite, "草稿重写", "skipped", "当前订阅链路未启用自动重写。", nil, nil)
 	}
 
+	attributionMetadata := mergeAnyMaps(map[string]any{
+		"publishFormatId": publishFormat.ID,
+		"writingSkillId":  skill.ID,
+		"contentType":     skill.ContentType,
+	}, nonNilMap(input.AttributionMetadata))
 	content := model.Content{
 		ID:                       fmt.Sprintf("cnt_%d", now.UnixNano()),
 		WorkspaceID:              workspaceID,
@@ -2143,19 +2183,14 @@ func (h *WorkspaceHandler) GenerateContent(c *gin.Context) {
 		Status:                   model.ContentDraft,
 		Author:                   "AI Writer",
 		Source:                   "ai_" + defaultString(response.Provider, "mock") + ":" + publishFormat.ID,
-		AttributionMetadata: contentAttributionMetadata(map[string]any{
-			"publishFormatId": publishFormat.ID,
-			"writingSkillId":  skill.ID,
-			"contentType":     skill.ContentType,
-		}, attributedAccountID, "ai_generation", now),
-		UpdatedAt: now,
+		AttributionMetadata:      contentAttributionMetadata(attributionMetadata, attributedAccountID, "ai_generation", now),
+		UpdatedAt:                now,
 	}
 
-	if err := h.saveContent(c.Request.Context(), content); err != nil {
+	if err := h.saveContent(ctx, content); err != nil {
 		trace.AddStep(ai.GenerationStagePersist, "保存草稿", "failed", "AI 输出保存数据库失败。", nil, []string{err.Error()})
-		h.recordGeneration(c.Request.Context(), failedGenerationLog(now, workspaceID, userID, primaryKnowledgeBaseID, skillPackageVersionID, provider, skill, keywords, chunks, trace, err))
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "generated content was not persisted"})
-		return
+		h.recordGeneration(ctx, failedGenerationLog(now, workspaceID, userID, primaryKnowledgeBaseID, skillPackageVersionID, provider, skill, keywords, chunks, trace, err))
+		return contentGenerationResult{}, &contentGenerationError{status: http.StatusInternalServerError, message: "generated content was not persisted"}
 	}
 
 	h.mu.Lock()
@@ -2166,7 +2201,7 @@ func (h *WorkspaceHandler) GenerateContent(c *gin.Context) {
 	trace.AddStep(ai.GenerationStagePersist, "保存草稿", "succeeded", "AI 输出已保存为草稿，未自动发布。", []string{"内容 ID：" + content.ID}, nil)
 	trace.Warnings = collectTraceWarnings(trace)
 
-	h.recordGeneration(c.Request.Context(), model.GenerationRequest{
+	h.recordGeneration(ctx, model.GenerationRequest{
 		ID:                    generationID,
 		WorkspaceID:           workspaceID,
 		UserID:                userID,
@@ -2192,10 +2227,10 @@ func (h *WorkspaceHandler) GenerateContent(c *gin.Context) {
 	})
 	if generationUsage.TotalTokens > 0 {
 		response.TokenUsage = generationUsage
-		h.recordAITokenUsage(c.Request.Context(), h.buildAITokenUsageEvent(generationID, workspaceID, userID, response, now))
+		h.recordAITokenUsage(ctx, h.buildAITokenUsageEvent(generationID, workspaceID, userID, response, now))
 	}
 	if skillPackageVersionID != "" {
-		h.recordSkillPackageUsage(c.Request.Context(), model.SkillPackageUsageMetric{
+		h.recordSkillPackageUsage(ctx, model.SkillPackageUsageMetric{
 			ID:                  fmt.Sprintf("spu_%d", now.UnixNano()),
 			WorkspaceID:         workspaceID,
 			PackageID:           selectedSkillPackage.ID,
@@ -2209,7 +2244,7 @@ func (h *WorkspaceHandler) GenerateContent(c *gin.Context) {
 		})
 	}
 
-	c.JSON(http.StatusCreated, generateContentResponse{Content: content, Trace: trace})
+	return contentGenerationResult{Content: content, Trace: trace}, nil
 }
 
 func (h *WorkspaceHandler) ListPublishSchedules(c *gin.Context) {

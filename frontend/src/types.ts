@@ -510,6 +510,13 @@ export type GenerateContentResponse = {
   trace: GenerationTrace;
 };
 
+export type GenerateCampaignCalendarItemContentResponse = {
+  content: Content;
+  trace: GenerationTrace;
+  calendarItem: CampaignCalendarItem;
+  attribution: CampaignAttributionMetadata;
+};
+
 export type SkillPackageStatus = 'draft' | 'in_review' | 'approved' | 'published' | 'rejected' | 'deprecated';
 
 export type SkillPackageVersionStatus = 'draft' | 'submitted' | 'approved' | 'rejected' | 'published' | 'deprecated';
@@ -1439,6 +1446,18 @@ export type EnrollCampaignContentPayload = {
   approvalRequired?: boolean;
   approvalStatus?: string;
   metadata?: Record<string, unknown>;
+  attribution?: CampaignAttributionPayload;
+};
+
+export type GenerateCampaignCalendarItemContentPayload = {
+  keywords?: string[];
+  keywordPrompt?: string;
+  contentType?: string;
+  knowledgeBaseId?: string;
+  knowledgeBaseIds?: string[];
+  publishFormatId?: string;
+  mediaAccountId?: string;
+  skillPackageVersionId?: string;
   attribution?: CampaignAttributionPayload;
 };
 

@@ -21,6 +21,8 @@ import type {
   GenerateReportPackagePayload,
   GenerateContentPayload,
   GenerateContentResponse,
+  GenerateCampaignCalendarItemContentPayload,
+  GenerateCampaignCalendarItemContentResponse,
   InstalledSkillPackage,
   CreateKnowledgeAssetFromTextPayload,
   CreateKnowledgeAssetResponse,
@@ -847,6 +849,24 @@ export async function enrollCampaignContent(
     method: 'POST',
     body: JSON.stringify(payload),
   });
+}
+
+export async function generateCampaignCalendarItemContent(
+  token: string,
+  workspaceId: string,
+  campaignId: string,
+  itemId: string,
+  payload: GenerateCampaignCalendarItemContentPayload,
+): Promise<GenerateCampaignCalendarItemContentResponse> {
+  return request<GenerateCampaignCalendarItemContentResponse>(
+    `/campaigns/${campaignId}/calendar-items/${itemId}/generate-content`,
+    token,
+    workspaceId,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
 }
 
 export async function fetchCampaignReportSummary(

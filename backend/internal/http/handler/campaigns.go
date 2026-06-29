@@ -3,8 +3,10 @@ package handler
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"geopress/backend/internal/ai"
@@ -191,6 +193,25 @@ type enrollCampaignContentRequest struct {
 	ApprovalStatus       string                     `json:"approvalStatus"`
 	Metadata             map[string]any             `json:"metadata"`
 	Attribution          campaignAttributionRequest `json:"attribution"`
+}
+
+type generateCampaignCalendarItemContentRequest struct {
+	Keywords              []string                   `json:"keywords"`
+	KeywordPrompt         string                     `json:"keywordPrompt"`
+	ContentType           string                     `json:"contentType"`
+	KnowledgeBaseID       string                     `json:"knowledgeBaseId"`
+	KnowledgeBaseIDs      []string                   `json:"knowledgeBaseIds"`
+	PublishFormatID       string                     `json:"publishFormatId"`
+	MediaAccountID        string                     `json:"mediaAccountId"`
+	SkillPackageVersionID string                     `json:"skillPackageVersionId"`
+	Attribution           campaignAttributionRequest `json:"attribution"`
+}
+
+type generateCampaignCalendarItemContentResponse struct {
+	Content      model.Content                     `json:"content"`
+	Trace        ai.GenerationTrace                `json:"trace"`
+	CalendarItem model.CampaignCalendarItem        `json:"calendarItem"`
+	Attribution  model.CampaignAttributionMetadata `json:"attribution"`
 }
 
 func (h *WorkspaceHandler) ListCampaigns(c *gin.Context) {
@@ -996,6 +1017,189 @@ func (h *WorkspaceHandler) CreateCampaignCalendarItem(c *gin.Context) {
 	c.JSON(http.StatusCreated, item)
 }
 
+func (h *WorkspaceHandler) GenerateCampaignCalendarItemContent(c *gin.Context) {
+	workspaceID, ok := h.authorizedWorkspaceID(c)
+	if !ok {
+		return
+	}
+	userID := middleware.CurrentUserID(c)
+	campaignID := strings.TrimSpace(c.Param("campaignId"))
+	itemID := strings.TrimSpace(c.Param("itemId"))
+	if campaignID == "" || itemID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "campaignId and itemId are required"})
+		return
+	}
+	generationLock := h.campaignCalendarItemGenerationLock(workspaceID, campaignID, itemID)
+	generationLock.Lock()
+	defer generationLock.Unlock()
+
+	var req generateCampaignCalendarItemContentRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
+		return
+	}
+
+	knowledgeBaseIDs := cleanKnowledgeBaseIDs(req.KnowledgeBaseID, req.KnowledgeBaseIDs)
+	skillPackageVersionID := strings.TrimSpace(req.SkillPackageVersionID)
+	attribution := normalizeCampaignAttribution(req.Attribution, "workspace_campaign_workbench", "campaign_calendar_item_generation", "campaign-item-content-generation.v1")
+	attribution.SkillPackageVersionID = skillPackageVersionID
+	attribution.KnowledgeBaseIDs = append([]string{}, knowledgeBaseIDs...)
+
+	var campaign model.Campaign
+	var item model.CampaignCalendarItem
+	var topic model.CampaignTopic
+	topicFound := false
+	requestedMediaAccountID := strings.TrimSpace(req.MediaAccountID)
+	effectiveMediaAccountID := requestedMediaAccountID
+
+	h.mu.RLock()
+	var found bool
+	campaign, found = h.campaignByID(workspaceID, campaignID)
+	if !found {
+		h.mu.RUnlock()
+		c.JSON(http.StatusNotFound, gin.H{"error": "campaign not found"})
+		return
+	}
+	item, found = h.campaignCalendarItemByID(workspaceID, campaignID, itemID)
+	if !found {
+		h.mu.RUnlock()
+		c.JSON(http.StatusNotFound, gin.H{"error": "campaign calendar item not found"})
+		return
+	}
+	if strings.TrimSpace(item.ContentID) != "" {
+		h.mu.RUnlock()
+		c.JSON(http.StatusConflict, gin.H{"error": "calendar item already has content"})
+		return
+	}
+	if strings.TrimSpace(item.PublishScheduleID) != "" || strings.TrimSpace(item.PublishJobID) != "" {
+		h.mu.RUnlock()
+		c.JSON(http.StatusConflict, gin.H{"error": "calendar item already has publish links"})
+		return
+	}
+	if campaignCalendarItemGenerationBlocked(item.Status) {
+		h.mu.RUnlock()
+		c.JSON(http.StatusConflict, gin.H{"error": "calendar item status does not allow content generation"})
+		return
+	}
+	if effectiveMediaAccountID == "" {
+		effectiveMediaAccountID = strings.TrimSpace(item.MediaAccountID)
+	} else if strings.TrimSpace(item.MediaAccountID) != "" && effectiveMediaAccountID != strings.TrimSpace(item.MediaAccountID) {
+		h.mu.RUnlock()
+		c.JSON(http.StatusConflict, gin.H{"error": "mediaAccountId cannot override calendar item media account"})
+		return
+	}
+	if effectiveMediaAccountID != "" && !hasMediaAccount(h.accounts, workspaceID, effectiveMediaAccountID) {
+		h.mu.RUnlock()
+		c.JSON(http.StatusNotFound, gin.H{"error": "media account not found"})
+		return
+	}
+	if effectiveMediaAccountID == "" && len(campaign.MediaAccountIDs) > 0 {
+		h.mu.RUnlock()
+		c.JSON(http.StatusBadRequest, gin.H{"error": "mediaAccountId is required for campaign account scope"})
+		return
+	}
+	if effectiveMediaAccountID != "" && len(campaign.MediaAccountIDs) > 0 && !containsString(campaign.MediaAccountIDs, effectiveMediaAccountID) {
+		h.mu.RUnlock()
+		c.JSON(http.StatusBadRequest, gin.H{"error": "mediaAccountId is outside campaign scope"})
+		return
+	}
+	if strings.TrimSpace(item.Channel) != "" && len(campaign.Channels) > 0 && !containsString(campaign.Channels, strings.TrimSpace(item.Channel)) {
+		h.mu.RUnlock()
+		c.JSON(http.StatusBadRequest, gin.H{"error": "channel is outside campaign scope"})
+		return
+	}
+	if strings.TrimSpace(item.TopicID) != "" {
+		topic, topicFound = h.campaignTopicByID(workspaceID, campaignID, item.TopicID)
+		if !topicFound {
+			h.mu.RUnlock()
+			c.JSON(http.StatusNotFound, gin.H{"error": "campaign topic not found"})
+			return
+		}
+	}
+	h.mu.RUnlock()
+
+	keywords := campaignGenerationKeywords(req.Keywords, campaign, item, topic, topicFound)
+	contentType := defaultString(strings.TrimSpace(req.ContentType), defaultString(strings.TrimSpace(item.ContentType), ai.FormatGenericArticle))
+	keywordPrompt := campaignGenerationKeywordPrompt(req.KeywordPrompt, campaign, item, topic, topicFound)
+	campaignContext := campaignGenerationContext(campaign, item, topic, topicFound, effectiveMediaAccountID)
+
+	// 战役日历生成只在校验通过后复用统一生成链路，确保知识检索、权益校验、Token 计费和生成日志只有一个事实来源。
+	result, generationErr := h.generateContentFromInput(c.Request.Context(), workspaceID, userID, contentGenerationInput{
+		Keywords:              keywords,
+		KeywordPrompt:         keywordPrompt,
+		ContentType:           contentType,
+		KnowledgeBaseID:       req.KnowledgeBaseID,
+		KnowledgeBaseIDs:      req.KnowledgeBaseIDs,
+		PublishFormatID:       req.PublishFormatID,
+		MediaAccountID:        effectiveMediaAccountID,
+		SkillPackageVersionID: skillPackageVersionID,
+		AttributionMetadata:   campaignContentGenerationAttributionMetadata(campaign, item, topic, topicFound, attribution),
+		CampaignContext:       campaignContext,
+	})
+	if generationErr != nil {
+		c.JSON(generationErr.status, gin.H{"error": generationErr.message})
+		return
+	}
+
+	h.mu.RLock()
+	latestItem, latestFound := h.campaignCalendarItemByID(workspaceID, campaignID, itemID)
+	if !latestFound {
+		h.mu.RUnlock()
+		c.JSON(http.StatusNotFound, gin.H{"error": "campaign calendar item not found"})
+		return
+	}
+	if strings.TrimSpace(latestItem.ContentID) != "" {
+		h.mu.RUnlock()
+		c.JSON(http.StatusConflict, gin.H{"error": "calendar item already has content"})
+		return
+	}
+	if strings.TrimSpace(latestItem.PublishScheduleID) != "" || strings.TrimSpace(latestItem.PublishJobID) != "" {
+		h.mu.RUnlock()
+		c.JSON(http.StatusConflict, gin.H{"error": "calendar item already has publish links"})
+		return
+	}
+	if campaignCalendarItemGenerationBlocked(latestItem.Status) {
+		h.mu.RUnlock()
+		c.JSON(http.StatusConflict, gin.H{"error": "calendar item status does not allow content generation"})
+		return
+	}
+	h.mu.RUnlock()
+
+	now := time.Now().UTC()
+	updatedItem := latestItem
+	updatedItem.ContentID = result.Content.ID
+	if updatedItem.ApprovalRequired {
+		updatedItem.Status = model.CampaignCalendarReview
+	} else {
+		updatedItem.Status = model.CampaignCalendarDrafting
+	}
+	updatedItem.MediaAccountID = effectiveMediaAccountID
+	updatedItem.Metadata = campaignCalendarItemGenerationMetadata(latestItem.Metadata, attribution, result.Content.ID, knowledgeBaseIDs, skillPackageVersionID, result.Trace, now)
+	updatedItem.UpdatedAt = now
+
+	if err := h.saveCampaignCalendarItem(c.Request.Context(), updatedItem); err != nil {
+		log.Printf("campaign calendar item generation link failed: campaignId=%s itemId=%s contentId=%s error=%v", campaign.ID, item.ID, result.Content.ID, err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "campaign calendar item was not persisted"})
+		return
+	}
+
+	h.mu.Lock()
+	for index := range h.campaignCalendarItems {
+		if h.campaignCalendarItems[index].WorkspaceID == workspaceID && h.campaignCalendarItems[index].CampaignID == campaignID && h.campaignCalendarItems[index].ID == itemID {
+			h.campaignCalendarItems[index] = updatedItem
+			break
+		}
+	}
+	h.mu.Unlock()
+
+	c.JSON(http.StatusCreated, generateCampaignCalendarItemContentResponse{
+		Content:      result.Content,
+		Trace:        result.Trace,
+		CalendarItem: updatedItem,
+		Attribution:  attribution,
+	})
+}
+
 func (h *WorkspaceHandler) CampaignReportSummary(c *gin.Context) {
 	workspaceID, ok := h.authorizedWorkspaceID(c)
 	if !ok {
@@ -1029,6 +1233,39 @@ func (h *WorkspaceHandler) campaignByID(workspaceID string, campaignID string) (
 		}
 	}
 	return model.Campaign{}, false
+}
+
+func (h *WorkspaceHandler) campaignCalendarItemByID(workspaceID, campaignID, itemID string) (model.CampaignCalendarItem, bool) {
+	for _, item := range h.campaignCalendarItems {
+		if item.WorkspaceID == workspaceID && item.CampaignID == campaignID && item.ID == itemID {
+			return item, true
+		}
+	}
+	return model.CampaignCalendarItem{}, false
+}
+
+func (h *WorkspaceHandler) campaignTopicByID(workspaceID, campaignID, topicID string) (model.CampaignTopic, bool) {
+	for _, topic := range h.campaignTopics {
+		if topic.WorkspaceID == workspaceID && topic.CampaignID == campaignID && topic.ID == topicID {
+			return topic, true
+		}
+	}
+	return model.CampaignTopic{}, false
+}
+
+func (h *WorkspaceHandler) campaignCalendarItemGenerationLock(workspaceID, campaignID, itemID string) *sync.Mutex {
+	key := strings.Join([]string{workspaceID, campaignID, itemID}, "\x00")
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.campaignGenerationLocks == nil {
+		h.campaignGenerationLocks = map[string]*sync.Mutex{}
+	}
+	lock, ok := h.campaignGenerationLocks[key]
+	if !ok {
+		lock = &sync.Mutex{}
+		h.campaignGenerationLocks[key] = lock
+	}
+	return lock
 }
 
 func (h *WorkspaceHandler) campaignTopicExists(workspaceID, campaignID, topicID string) bool {
@@ -1183,6 +1420,133 @@ func campaignMetadataWithAttribution(metadata map[string]any, attribution model.
 		"skillPackageVersionId": attribution.SkillPackageVersionID,
 		"knowledgeBaseIds":      attribution.KnowledgeBaseIDs,
 		"operatorNotes":         attribution.OperatorNotes,
+	}
+	return result
+}
+
+func campaignCalendarItemGenerationBlocked(status model.CampaignCalendarItemStatus) bool {
+	switch status {
+	case model.CampaignCalendarScheduled, model.CampaignCalendarPublished, model.CampaignCalendarSkipped, model.CampaignCalendarCanceled:
+		return true
+	default:
+		return false
+	}
+}
+
+func campaignGenerationKeywords(reqKeywords []string, campaign model.Campaign, item model.CampaignCalendarItem, topic model.CampaignTopic, topicFound bool) []string {
+	if keywords := cleanKeywords(reqKeywords); len(keywords) > 0 {
+		return keywords
+	}
+	values := []string{
+		item.Title,
+		item.Brief,
+		item.Channel,
+		item.ContentType,
+		campaign.Name,
+		campaign.Goal,
+	}
+	if topicFound {
+		values = append(values, topic.Title, topic.Brief, topic.TargetAudience, topic.FunnelStage)
+		values = append(values, topic.Keywords...)
+	}
+	values = append(values, campaign.Products...)
+	values = append(values, campaign.TargetAudiences...)
+	values = append(values, campaign.SuccessMetrics...)
+	return uniqueStrings(cleanKeywords(values))
+}
+
+func campaignGenerationKeywordPrompt(callerPrompt string, campaign model.Campaign, item model.CampaignCalendarItem, topic model.CampaignTopic, topicFound bool) string {
+	blocks := []string{}
+	if prompt := strings.TrimSpace(callerPrompt); prompt != "" {
+		blocks = append(blocks, prompt)
+	}
+	lines := []string{
+		"## 战役上下文",
+		fmt.Sprintf("- 战役：%s", campaignPromptValue(campaign.Name, campaign.ID)),
+		fmt.Sprintf("- 目标：%s", campaignPromptValue(campaign.Goal, "未设置")),
+		fmt.Sprintf("- 排期项：%s", campaignPromptValue(item.Title, item.ID)),
+		fmt.Sprintf("- 排期简述：%s", campaignPromptValue(item.Brief, "未设置")),
+		fmt.Sprintf("- 渠道：%s", campaignPromptValue(item.Channel, "未设置")),
+		fmt.Sprintf("- 内容类型：%s", campaignPromptValue(item.ContentType, ai.FormatGenericArticle)),
+	}
+	if len(campaign.Products) > 0 {
+		lines = append(lines, "- 产品："+strings.Join(campaign.Products, "、"))
+	}
+	if len(campaign.TargetAudiences) > 0 {
+		lines = append(lines, "- 目标受众："+strings.Join(campaign.TargetAudiences, "、"))
+	}
+	if len(campaign.SuccessMetrics) > 0 {
+		lines = append(lines, "- 成功指标："+strings.Join(campaign.SuccessMetrics, "、"))
+	}
+	if topicFound {
+		lines = append(lines,
+			fmt.Sprintf("- 选题：%s", campaignPromptValue(topic.Title, topic.ID)),
+			fmt.Sprintf("- 选题简述：%s", campaignPromptValue(topic.Brief, "未设置")),
+		)
+		if len(topic.Keywords) > 0 {
+			lines = append(lines, "- 选题关键词："+strings.Join(topic.Keywords, "、"))
+		}
+	}
+	blocks = append(blocks, strings.Join(lines, "\n"))
+	return strings.Join(blocks, "\n\n")
+}
+
+func campaignPromptValue(value, fallback string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return fallback
+	}
+	return value
+}
+
+func campaignGenerationContext(campaign model.Campaign, item model.CampaignCalendarItem, topic model.CampaignTopic, topicFound bool, mediaAccountID string) *ai.CampaignGenerationContext {
+	context := &ai.CampaignGenerationContext{
+		CampaignID:           campaign.ID,
+		CampaignName:         campaign.Name,
+		CampaignGoal:         campaign.Goal,
+		Products:             append([]string{}, campaign.Products...),
+		TargetAudiences:      append([]string{}, campaign.TargetAudiences...),
+		Channels:             append([]string{}, campaign.Channels...),
+		SuccessMetrics:       append([]string{}, campaign.SuccessMetrics...),
+		CalendarItemID:       item.ID,
+		CalendarItemTitle:    item.Title,
+		CalendarItemBrief:    item.Brief,
+		CalendarItemChannel:  item.Channel,
+		MediaAccountID:       mediaAccountID,
+		PublishWindowStartAt: utcTimePtr(item.PublishWindowStartAt),
+		PublishWindowEndAt:   utcTimePtr(item.PublishWindowEndAt),
+	}
+	if topicFound {
+		context.TopicID = topic.ID
+		context.TopicTitle = topic.Title
+		context.TopicBrief = topic.Brief
+		context.TopicKeywords = append([]string{}, topic.Keywords...)
+	}
+	return context
+}
+
+func campaignContentGenerationAttributionMetadata(campaign model.Campaign, item model.CampaignCalendarItem, topic model.CampaignTopic, topicFound bool, attribution model.CampaignAttributionMetadata) map[string]any {
+	metadata := map[string]any{
+		"campaignId":             campaign.ID,
+		"campaignCalendarItemId": item.ID,
+		"campaignEntryPoint":     attribution.EntryPoint,
+	}
+	if topicFound {
+		metadata["campaignTopicId"] = topic.ID
+	}
+	return metadata
+}
+
+func campaignCalendarItemGenerationMetadata(metadata map[string]any, attribution model.CampaignAttributionMetadata, contentID string, knowledgeBaseIDs []string, skillPackageVersionID string, trace ai.GenerationTrace, now time.Time) map[string]any {
+	result := campaignMetadataWithAttribution(metadata, attribution)
+	result["generation"] = map[string]any{
+		"source":                "campaign-item-content-generation.v1",
+		"contentId":             contentID,
+		"generatedAt":           now.UTC().Format(time.RFC3339Nano),
+		"knowledgeBaseIds":      append([]string{}, knowledgeBaseIDs...),
+		"skillPackageVersionId": skillPackageVersionID,
+		"traceStepCount":        len(trace.Steps),
+		"retrievedKnowledgeIds": append([]string{}, trace.RetrievedIDs...),
 	}
 	return result
 }

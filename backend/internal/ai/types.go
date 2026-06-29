@@ -100,6 +100,28 @@ type GenerateRequest struct {
 	SkillPackage     SkillPackageContext
 	PublishFormat    PublishFormat
 	KnowledgeChunks  []KnowledgeChunk
+	Campaign         *CampaignGenerationContext
+}
+
+type CampaignGenerationContext struct {
+	CampaignID           string
+	CampaignName         string
+	CampaignGoal         string
+	Products             []string
+	TargetAudiences      []string
+	Channels             []string
+	SuccessMetrics       []string
+	CalendarItemID       string
+	CalendarItemTitle    string
+	CalendarItemBrief    string
+	CalendarItemChannel  string
+	MediaAccountID       string
+	PublishWindowStartAt *time.Time
+	PublishWindowEndAt   *time.Time
+	TopicID              string
+	TopicTitle           string
+	TopicBrief           string
+	TopicKeywords        []string
 }
 
 type CampaignPlanDraftRequest struct {

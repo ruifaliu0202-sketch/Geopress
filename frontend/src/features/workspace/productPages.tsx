@@ -9,9 +9,15 @@ import {
   Chip,
   CircularProgress,
   Divider,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
   FormControl,
   Grid,
   InputLabel,
+  Checkbox,
+  ListItemText,
   MenuItem,
   Select,
   Stack,
@@ -68,6 +74,7 @@ import {
   fetchSkillPackageMarketplace,
   fetchSkillPackageUsage,
   fetchStrategyRecommendations,
+  generateCampaignCalendarItemContent,
   generateReportPackage,
   installSkillPackage,
   enrollCampaignContent,
@@ -99,7 +106,7 @@ import type {
   StrategyRecommendation,
   WorkspaceData,
 } from '../../types';
-import { accountName, contentName, formatDate, formatMoney, splitKeywords } from '../../utils/formatters';
+import { accountName, contentName, formatDate, formatMoney, knowledgeBaseNames, splitKeywords } from '../../utils/formatters';
 
 type ProductPageProps = {
   token: string;
@@ -209,8 +216,24 @@ const secondaryTextSx = {
   overflow: 'hidden',
 } as const;
 
+const campaignGenerationContentTypeOptions = [
+  { value: 'xiaohongshu_long_article', label: '小红书长文' },
+  { value: 'article', label: '通用长文章' },
+  { value: 'brief', label: '短文' },
+  { value: 'case_study', label: '案例稿' },
+  { value: 'product_intro', label: '产品介绍' },
+];
+
 function commaValue(value: string) {
   return splitKeywords(value);
+}
+
+function campaignGenerationDialogKeywords(campaign: Campaign | null, item: CampaignCalendarItem) {
+  return splitKeywords([item.title, item.brief, item.channel, item.contentType, campaign?.goal ?? '', ...(campaign?.products ?? []), ...(campaign?.targetAudiences ?? [])].join(', ')).join(', ');
+}
+
+function canGenerateCampaignCalendarItemContent(item: CampaignCalendarItem) {
+  return !item.contentId && !item.publishScheduleId && !item.publishJobId && !['scheduled', 'published', 'skipped', 'canceled'].includes(item.status);
 }
 
 function datetimeLocalToISOString(value: string) {
@@ -1574,11 +1597,20 @@ export function MediaMatrixView({ data }: ProductPageProps) {
   );
 }
 
-export function CampaignsView({ token, workspaceId, data }: ProductPageProps) {
+export function CampaignsView({ token, workspaceId, data, onChanged }: ProductPageProps) {
   const [state, setState] = useState<AsyncState<Campaign[]>>({ ...emptyState, items: [] });
   const [selectedCampaignId, setSelectedCampaignId] = useState('');
   const [calendarItems, setCalendarItems] = useState<CampaignCalendarItem[]>([]);
   const [report, setReport] = useState<CampaignReportSummary | null>(null);
+  const [installedSkillPackages, setInstalledSkillPackages] = useState<InstalledSkillPackage[]>([]);
+  const [generationDialogItem, setGenerationDialogItem] = useState<CampaignCalendarItem | null>(null);
+  const [generationForm, setGenerationForm] = useState({
+    keywords: '',
+    contentType: 'article',
+    knowledgeBaseIds: [] as string[],
+    skillPackageVersionId: '',
+    operatorNotes: '',
+  });
   const [form, setForm] = useState({
     name: '',
     goal: '',
@@ -1610,6 +1642,20 @@ export function CampaignsView({ token, workspaceId, data }: ProductPageProps) {
   );
   const campaignChannelOptions = useMemo(() => selectedCampaign?.channels.filter(Boolean) ?? [], [selectedCampaign]);
 
+  const refreshSelectedCampaignDetails = useCallback(async () => {
+    if (!selectedCampaignId) {
+      setCalendarItems([]);
+      setReport(null);
+      return;
+    }
+    const [items, summary] = await Promise.all([
+      fetchCampaignCalendarItems(token, workspaceId, selectedCampaignId),
+      fetchCampaignReportSummary(token, workspaceId, selectedCampaignId),
+    ]);
+    setCalendarItems(items);
+    setReport(summary);
+  }, [selectedCampaignId, token, workspaceId]);
+
   const load = useCallback(async () => {
     setState((current) => ({ ...current, loading: true, error: null }));
     try {
@@ -1626,22 +1672,8 @@ export function CampaignsView({ token, workspaceId, data }: ProductPageProps) {
   }, [load]);
 
   useEffect(() => {
-    if (!selectedCampaignId) {
-      setCalendarItems([]);
-      setReport(null);
-      return;
-    }
     let mounted = true;
-    Promise.all([
-      fetchCampaignCalendarItems(token, workspaceId, selectedCampaignId),
-      fetchCampaignReportSummary(token, workspaceId, selectedCampaignId),
-    ])
-      .then(([items, summary]) => {
-        if (mounted) {
-          setCalendarItems(items);
-          setReport(summary);
-        }
-      })
+    refreshSelectedCampaignDetails()
       .catch((err) => {
         if (mounted) {
           setState((current) => ({ ...current, error: errorMessage(err, '战役明细加载失败') }));
@@ -1650,7 +1682,25 @@ export function CampaignsView({ token, workspaceId, data }: ProductPageProps) {
     return () => {
       mounted = false;
     };
-  }, [selectedCampaignId, token, workspaceId]);
+  }, [refreshSelectedCampaignDetails]);
+
+  useEffect(() => {
+    let mounted = true;
+    fetchInstalledSkillPackages(token, workspaceId)
+      .then((items) => {
+        if (mounted) {
+          setInstalledSkillPackages(items);
+        }
+      })
+      .catch((err) => {
+        if (mounted) {
+          setState((current) => ({ ...current, error: errorMessage(err, '技能包加载失败') }));
+        }
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [token, workspaceId]);
 
   useEffect(() => {
     setEnrollmentForm((current) => ({
@@ -1711,12 +1761,7 @@ export function CampaignsView({ token, workspaceId, data }: ProductPageProps) {
         approvalStatus: 'pending',
       });
       setCalendarForm({ title: '', channel: 'xiaohongshu', mediaAccountId: '' });
-      const [items, summary] = await Promise.all([
-        fetchCampaignCalendarItems(token, workspaceId, selectedCampaignId),
-        fetchCampaignReportSummary(token, workspaceId, selectedCampaignId),
-      ]);
-      setCalendarItems(items);
-      setReport(summary);
+      await refreshSelectedCampaignDetails();
     } catch (err) {
       setState((current) => ({ ...current, error: errorMessage(err, '排期创建失败') }));
     } finally {
@@ -1761,14 +1806,56 @@ export function CampaignsView({ token, workspaceId, data }: ProductPageProps) {
         title: '',
         brief: '',
       });
-      const [items, summary] = await Promise.all([
-        fetchCampaignCalendarItems(token, workspaceId, selectedCampaignId),
-        fetchCampaignReportSummary(token, workspaceId, selectedCampaignId),
-      ]);
-      setCalendarItems(items);
-      setReport(summary);
+      await refreshSelectedCampaignDetails();
     } catch (err) {
       setState((current) => ({ ...current, error: errorMessage(err, '加入已有内容失败') }));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const openGenerationDialog = (item: CampaignCalendarItem) => {
+    setGenerationDialogItem(item);
+    setGenerationForm({
+      keywords: campaignGenerationDialogKeywords(selectedCampaign, item),
+      contentType: item.contentType || 'article',
+      knowledgeBaseIds: data.knowledgeBases.map((base) => base.id),
+      skillPackageVersionId: '',
+      operatorNotes: '',
+    });
+  };
+
+  const submitGeneration = async () => {
+    if (!selectedCampaignId || !generationDialogItem) {
+      return;
+    }
+    const keywords = splitKeywords(generationForm.keywords);
+    if (keywords.length === 0) {
+      setState((current) => ({ ...current, error: '请至少填写一个关键词' }));
+      return;
+    }
+    setSubmitting(true);
+    setState((current) => ({ ...current, error: null }));
+    try {
+      await generateCampaignCalendarItemContent(token, workspaceId, selectedCampaignId, generationDialogItem.id, {
+        keywords,
+        contentType: generationForm.contentType,
+        knowledgeBaseIds: generationForm.knowledgeBaseIds,
+        publishFormatId: generationForm.contentType,
+        skillPackageVersionId: generationForm.skillPackageVersionId || undefined,
+        attribution: {
+          source: 'workspace_campaign_workbench',
+          entryPoint: 'campaign_calendar_item_generation',
+          knowledgeBaseIds: generationForm.knowledgeBaseIds,
+          skillPackageVersionId: generationForm.skillPackageVersionId || undefined,
+          operatorNotes: generationForm.operatorNotes.trim(),
+        },
+      });
+      setGenerationDialogItem(null);
+      await refreshSelectedCampaignDetails();
+      onChanged();
+    } catch (err) {
+      setState((current) => ({ ...current, error: errorMessage(err, 'AI 生成失败') }));
     } finally {
       setSubmitting(false);
     }
@@ -2012,7 +2099,7 @@ export function CampaignsView({ token, workspaceId, data }: ProductPageProps) {
             {calendarItems.length === 0 ? (
               <EmptyText>暂无排期</EmptyText>
             ) : (
-              <ProductTable minWidth={760}>
+              <ProductTable minWidth={920}>
                 <TableHead>
                   <TableRow>
                     <TableCell>标题</TableCell>
@@ -2022,46 +2109,164 @@ export function CampaignsView({ token, workspaceId, data }: ProductPageProps) {
                     <TableCell>状态</TableCell>
                     <TableCell>审核</TableCell>
                     <TableCell>发布时间窗</TableCell>
+                    <TableCell>操作</TableCell>
                   </TableRow>
                 </TableHead>
                 <TableBody>
-                  {calendarItems.map((item) => (
-                    <TableRow key={item.id} hover>
-                      <TableCell sx={{ minWidth: 180 }}>
-                        <Typography fontWeight={700} sx={wrappingTextSx}>
-                          {item.title}
-                        </Typography>
-                        <Typography variant="body2" color="text.secondary" sx={secondaryTextSx}>
-                          {item.brief || item.contentType}
-                        </Typography>
-                      </TableCell>
-                      <TableCell sx={{ minWidth: 160 }}>
-                        <Typography variant="body2" sx={wrappingTextSx}>
-                          {item.contentId ? contentName(data.contents, item.contentId) : '-'}
-                        </Typography>
-                      </TableCell>
-                      <TableCell sx={{ minWidth: 140 }}>{accountName(data.mediaAccounts, item.mediaAccountId)}</TableCell>
-                      <TableCell sx={{ minWidth: 120 }}>{item.channel || '-'}</TableCell>
-                      <TableCell>
-                        <Chip size="small" label={item.status} color={statusColor(item.status)} />
-                      </TableCell>
-                      <TableCell>{item.approvalRequired ? item.approvalStatus || 'required' : '无需审核'}</TableCell>
-                      <TableCell sx={{ minWidth: 150 }}>
-                        <Stack spacing={0.25}>
-                          <Typography variant="body2">{item.publishWindowStartAt ? formatDate(item.publishWindowStartAt) : '-'}</Typography>
-                          <Typography variant="body2" color="text.secondary">
-                            {item.publishWindowEndAt ? formatDate(item.publishWindowEndAt) : '未设结束'}
+                  {calendarItems.map((item) => {
+                    const requiresScopedAccount = (selectedCampaign?.mediaAccountIds.length ?? 0) > 0;
+                    const canGenerate = canGenerateCampaignCalendarItemContent(item) && (!requiresScopedAccount || Boolean(item.mediaAccountId));
+                    return (
+                      <TableRow key={item.id} hover>
+                        <TableCell sx={{ minWidth: 180 }}>
+                          <Typography fontWeight={700} sx={wrappingTextSx}>
+                            {item.title}
                           </Typography>
-                        </Stack>
-                      </TableCell>
-                    </TableRow>
-                  ))}
+                          <Typography variant="body2" color="text.secondary" sx={secondaryTextSx}>
+                            {item.brief || item.contentType}
+                          </Typography>
+                        </TableCell>
+                        <TableCell sx={{ minWidth: 160 }}>
+                          <Typography variant="body2" sx={wrappingTextSx}>
+                            {item.contentId ? contentName(data.contents, item.contentId) : '-'}
+                          </Typography>
+                        </TableCell>
+                        <TableCell sx={{ minWidth: 140 }}>{accountName(data.mediaAccounts, item.mediaAccountId)}</TableCell>
+                        <TableCell sx={{ minWidth: 120 }}>{item.channel || '-'}</TableCell>
+                        <TableCell>
+                          <Chip size="small" label={item.status} color={statusColor(item.status)} />
+                        </TableCell>
+                        <TableCell>{item.approvalRequired ? item.approvalStatus || 'required' : '无需审核'}</TableCell>
+                        <TableCell sx={{ minWidth: 150 }}>
+                          <Stack spacing={0.25}>
+                            <Typography variant="body2">{item.publishWindowStartAt ? formatDate(item.publishWindowStartAt) : '-'}</Typography>
+                            <Typography variant="body2" color="text.secondary">
+                              {item.publishWindowEndAt ? formatDate(item.publishWindowEndAt) : '未设结束'}
+                            </Typography>
+                          </Stack>
+                        </TableCell>
+                        <TableCell sx={{ minWidth: 110 }}>
+                          <Button
+                            size="small"
+                            startIcon={<AutoAwesomeOutlinedIcon />}
+                            onClick={() => openGenerationDialog(item)}
+                            disabled={submitting || !selectedCampaignId || !canGenerate}
+                          >
+                            AI生成
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
                 </TableBody>
               </ProductTable>
             )}
           </Section>
         </Grid>
       </Grid>
+
+      <Dialog open={Boolean(generationDialogItem)} onClose={() => !submitting && setGenerationDialogItem(null)} fullWidth maxWidth="sm">
+        <DialogTitle>AI 生成内容</DialogTitle>
+        <DialogContent>
+          <Stack spacing={2} sx={{ pt: 1 }}>
+            {generationDialogItem && (
+              <Box>
+                <Typography fontWeight={700} sx={wrappingTextSx}>
+                  {generationDialogItem.title}
+                </Typography>
+                <Typography variant="body2" color="text.secondary" sx={secondaryTextSx}>
+                  {generationDialogItem.brief || generationDialogItem.contentType}
+                </Typography>
+              </Box>
+            )}
+            <TextField
+              size="small"
+              label="关键词"
+              value={generationForm.keywords}
+              onChange={(event) => setGenerationForm((current) => ({ ...current, keywords: event.target.value }))}
+              placeholder="逗号分隔"
+              multiline
+              minRows={2}
+              disabled={submitting}
+            />
+            <FormControl size="small" fullWidth disabled={submitting}>
+              <InputLabel>内容类型</InputLabel>
+              <Select
+                label="内容类型"
+                value={generationForm.contentType}
+                onChange={(event) => setGenerationForm((current) => ({ ...current, contentType: String(event.target.value) }))}
+              >
+                {campaignGenerationContentTypeOptions.map((option) => (
+                  <MenuItem key={option.value} value={option.value}>
+                    {option.label}
+                  </MenuItem>
+                ))}
+              </Select>
+            </FormControl>
+            <FormControl size="small" fullWidth disabled={submitting || data.knowledgeBases.length === 0}>
+              <InputLabel>知识库</InputLabel>
+              <Select
+                multiple
+                label="知识库"
+                value={generationForm.knowledgeBaseIds}
+                renderValue={(selected) => knowledgeBaseNames(data.knowledgeBases, selected as string[])}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  setGenerationForm((current) => ({
+                    ...current,
+                    knowledgeBaseIds: typeof value === 'string' ? value.split(',') : value,
+                  }));
+                }}
+              >
+                {data.knowledgeBases.map((base) => (
+                  <MenuItem key={base.id} value={base.id}>
+                    <Checkbox checked={generationForm.knowledgeBaseIds.includes(base.id)} />
+                    <ListItemText primary={base.name} />
+                  </MenuItem>
+                ))}
+              </Select>
+            </FormControl>
+            <FormControl size="small" fullWidth disabled={submitting || installedSkillPackages.length === 0}>
+              <InputLabel>创作技能包</InputLabel>
+              <Select
+                label="创作技能包"
+                value={generationForm.skillPackageVersionId}
+                onChange={(event) => setGenerationForm((current) => ({ ...current, skillPackageVersionId: String(event.target.value) }))}
+              >
+                <MenuItem value="">不使用技能包</MenuItem>
+                {installedSkillPackages.map((item) => (
+                  <MenuItem key={item.entitlement.id} value={item.entitlement.versionId}>
+                    {item.package?.name ?? item.entitlement.packageId}
+                    {item.version?.version ? ` / ${item.version.version}` : ''}
+                  </MenuItem>
+                ))}
+              </Select>
+            </FormControl>
+            <TextField
+              size="small"
+              label="操作备注"
+              value={generationForm.operatorNotes}
+              onChange={(event) => setGenerationForm((current) => ({ ...current, operatorNotes: event.target.value }))}
+              multiline
+              minRows={2}
+              disabled={submitting}
+            />
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setGenerationDialogItem(null)} disabled={submitting}>
+            取消
+          </Button>
+          <Button
+            startIcon={<AutoAwesomeOutlinedIcon />}
+            variant="contained"
+            onClick={submitGeneration}
+            disabled={submitting || !generationDialogItem || splitKeywords(generationForm.keywords).length === 0}
+          >
+            {submitting ? '生成中' : '确认生成'}
+          </Button>
+        </DialogActions>
+      </Dialog>
     </Stack>
   );
 }

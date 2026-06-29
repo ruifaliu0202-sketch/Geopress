@@ -1222,6 +1222,310 @@ func TestCampaignContentEnrollmentReportIgnoresUnlinkedPublishArtifacts(t *testi
 	}
 }
 
+func TestCampaignCalendarItemGenerateContentLinksGeneratedDraftAndKeepsPublishSideEffectsEmpty(t *testing.T) {
+	router, handler := testWorkspaceRouterWithHandler()
+	addInstalledSkillPackageForCampaignGenerationTest(handler, "skp_campaign_generation", "skv_campaign_generation")
+	campaign := createCampaignWithPlanScopeForTest(t, router, "AI 生成战役", []string{"xiaohongshu"}, []string{"acc_xhs_personal"}, "2026-09-01T00:00:00Z", "2026-09-30T23:59:59Z")
+	topic := createCampaignTopicForTest(t, router, campaign.ID, "增长飞轮选题")
+	item := createCampaignCalendarItemForTest(t, router, campaign.ID, fmt.Sprintf(`{
+		"topicId": %q,
+		"title": "增长飞轮预热长文",
+		"brief": "围绕独立顾问获客飞轮输出方法论",
+		"contentType": "xiaohongshu_long_article",
+		"channel": "xiaohongshu",
+		"mediaAccountId": "acc_xhs_personal",
+		"publishWindowStartAt": "2026-09-05T09:00:00Z",
+		"publishWindowEndAt": "2026-09-05T12:00:00Z",
+		"approvalRequired": true,
+		"approvalStatus": "pending",
+		"metadata": {"rowKind": "generation_target"}
+	}`, topic.ID))
+
+	now := time.Now().UTC()
+	handler.mu.Lock()
+	handler.knowledgeAssets = append(handler.knowledgeAssets, model.KnowledgeAsset{
+		ID:               "kba_campaign_generation_ready",
+		WorkspaceID:      "wks_personal",
+		KnowledgeBaseIDs: []string{"kb_personal"},
+		Title:            "战役生成素材",
+		Status:           "ready",
+		UpdatedAt:        now,
+	})
+	handler.knowledgeChunks = append(handler.knowledgeChunks, model.KnowledgeChunk{
+		ID:               "kbc_campaign_generation_ready_001",
+		AssetID:          "kba_campaign_generation_ready",
+		WorkspaceID:      "wks_personal",
+		KnowledgeBaseIDs: []string{"kb_personal"},
+		Title:            "独立顾问增长飞轮",
+		Content:          "独立顾问增长飞轮需要围绕稳定输出、案例沉淀和咨询转化设计。",
+		SearchText:       "独立顾问 增长飞轮 咨询转化",
+		Tags:             []string{"增长飞轮", "独立顾问"},
+		Metadata:         map[string]any{"type": "asset_chunk"},
+		Enabled:          true,
+		UpdatedAt:        now,
+	})
+	handler.mu.Unlock()
+
+	before := campaignPlanDraftSideEffectsSnapshot(handler, "usr_demo")
+	body := bytes.NewBufferString(`{
+		"keywords": ["增长飞轮", "独立顾问"],
+		"knowledgeBaseIds": ["kb_personal"],
+		"skillPackageVersionId": "skv_campaign_generation",
+		"attribution": {
+			"source": "workspace_campaign_workbench",
+			"entryPoint": "campaign_calendar_item_generation",
+			"operatorNotes": "从排期行直接生成"
+		}
+	}`)
+	req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/campaigns/%s/calendar-items/%s/generate-content", campaign.ID, item.ID), body)
+	setWorkspaceJSONHeaders(req)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want %d, body = %s", rec.Code, http.StatusCreated, rec.Body.String())
+	}
+
+	var response generateCampaignCalendarItemContentResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatalf("unmarshal generation response: %v", err)
+	}
+	if response.Content.ID == "" || response.Trace.Steps == nil || response.CalendarItem.ID != item.ID || response.Attribution.EntryPoint != "campaign_calendar_item_generation" {
+		t.Fatalf("unexpected response shape: %#v", response)
+	}
+	if response.CalendarItem.ContentID != response.Content.ID || response.CalendarItem.Status != model.CampaignCalendarReview {
+		t.Fatalf("calendar item not linked for review: %#v content=%#v", response.CalendarItem, response.Content)
+	}
+	if response.CalendarItem.PublishScheduleID != "" || response.CalendarItem.PublishJobID != "" {
+		t.Fatalf("generation should not create or link publish artifacts: %#v", response.CalendarItem)
+	}
+	if response.Content.AttributedMediaAccountID != "acc_xhs_personal" {
+		t.Fatalf("content media account = %q, want effective item account", response.Content.AttributedMediaAccountID)
+	}
+	if response.Content.AttributionMetadata["campaignId"] != campaign.ID ||
+		response.Content.AttributionMetadata["campaignCalendarItemId"] != item.ID ||
+		response.Content.AttributionMetadata["campaignTopicId"] != topic.ID ||
+		response.Content.AttributionMetadata["campaignEntryPoint"] != "campaign_calendar_item_generation" {
+		t.Fatalf("content campaign attribution missing: %#v", response.Content.AttributionMetadata)
+	}
+	generationMetadata, ok := response.CalendarItem.Metadata["generation"].(map[string]any)
+	if !ok || generationMetadata["source"] != "campaign-item-content-generation.v1" || generationMetadata["contentId"] != response.Content.ID {
+		t.Fatalf("calendar generation metadata missing: %#v", response.CalendarItem.Metadata)
+	}
+	if !containsString(response.Trace.RetrievedIDs, "kbc_campaign_generation_ready_001") {
+		t.Fatalf("trace retrieved IDs = %#v, want campaign knowledge chunk", response.Trace.RetrievedIDs)
+	}
+
+	after := campaignPlanDraftSideEffectsSnapshot(handler, "usr_demo")
+	if after.Contents != before.Contents+1 || after.Generations != before.Generations+1 || after.TokenUsageEvents != before.TokenUsageEvents+1 || after.SkillUsageMetrics != before.SkillUsageMetrics+1 {
+		t.Fatalf("unexpected generation side effects: before=%#v after=%#v", before, after)
+	}
+	if after.Schedules != before.Schedules || after.Jobs != before.Jobs {
+		t.Fatalf("generation created publish side effects: before=%#v after=%#v", before, after)
+	}
+
+	handler.mu.RLock()
+	linkedItem, found := handler.campaignCalendarItemByID("wks_personal", campaign.ID, item.ID)
+	if !found || linkedItem.ContentID != response.Content.ID {
+		handler.mu.RUnlock()
+		t.Fatalf("calendar item not updated in memory: found=%v item=%#v", found, linkedItem)
+	}
+	if handler.generations[0].ContentID != response.Content.ID || !containsString(handler.generations[0].RetrievedKnowledgeIDs, "kbc_campaign_generation_ready_001") {
+		handler.mu.RUnlock()
+		t.Fatalf("generation log did not reuse content generation source of truth: %#v", handler.generations[0])
+	}
+	if handler.skillUsageMetrics[0].ContentID != response.Content.ID || handler.skillUsageMetrics[0].VersionID != "skv_campaign_generation" {
+		handler.mu.RUnlock()
+		t.Fatalf("skill usage metric missing generated content: %#v", handler.skillUsageMetrics[0])
+	}
+	prompt := handler.generations[0].Prompt
+	handler.mu.RUnlock()
+	for _, needle := range []string{"AI 生成战役", "增长飞轮预热长文", "增长飞轮选题", "增长飞轮"} {
+		if !strings.Contains(prompt, needle) {
+			t.Fatalf("generation prompt missing campaign evidence %q: %s", needle, prompt)
+		}
+	}
+
+	reportReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/campaigns/%s/report-summary", campaign.ID), nil)
+	setWorkspaceHeaders(reportReq)
+	reportRec := httptest.NewRecorder()
+	router.ServeHTTP(reportRec, reportReq)
+	if reportRec.Code != http.StatusOK {
+		t.Fatalf("report status = %d, want %d, body = %s", reportRec.Code, http.StatusOK, reportRec.Body.String())
+	}
+	var summary model.CampaignReportSummary
+	if err := json.Unmarshal(reportRec.Body.Bytes(), &summary); err != nil {
+		t.Fatalf("unmarshal report summary: %v", err)
+	}
+	if summary.ContentCount != 1 || summary.PublishJobCount != 0 {
+		t.Fatalf("unexpected report after generated content link: %#v", summary)
+	}
+
+	retryBefore := campaignPlanDraftSideEffectsSnapshot(handler, "usr_demo")
+	retryReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/campaigns/%s/calendar-items/%s/generate-content", campaign.ID, item.ID), bytes.NewBufferString(`{"keywords":["增长飞轮"]}`))
+	setWorkspaceJSONHeaders(retryReq)
+	retryRec := httptest.NewRecorder()
+	router.ServeHTTP(retryRec, retryReq)
+	if retryRec.Code != http.StatusConflict {
+		t.Fatalf("retry status = %d, want %d, body = %s", retryRec.Code, http.StatusConflict, retryRec.Body.String())
+	}
+	retryAfter := campaignPlanDraftSideEffectsSnapshot(handler, "usr_demo")
+	if retryAfter.Contents != retryBefore.Contents || retryAfter.Generations != retryBefore.Generations || retryAfter.TokenUsageEvents != retryBefore.TokenUsageEvents || retryAfter.SkillUsageMetrics != retryBefore.SkillUsageMetrics {
+		t.Fatalf("duplicate retry had generation side effects: before=%#v after=%#v", retryBefore, retryAfter)
+	}
+}
+
+func TestCampaignCalendarItemGenerateContentRejectsInvalidInputsWithoutPreGenerationSideEffects(t *testing.T) {
+	router, handler := testWorkspaceRouterWithHandler()
+	addMediaAccountForCampaignPlanTest(handler, "acc_generation_outside")
+	campaign := createCampaignWithPlanScopeForTest(t, router, "AI 生成校验战役", []string{"xiaohongshu"}, []string{"acc_xhs_personal"}, "2026-09-01T00:00:00Z", "2026-09-30T23:59:59Z")
+	topic := createCampaignTopicForTest(t, router, campaign.ID, "校验选题")
+	otherCampaign := createCampaignWithPlanScopeForTest(t, router, "其他 AI 生成战役", []string{"xiaohongshu"}, []string{"acc_xhs_personal"}, "2026-09-01T00:00:00Z", "2026-09-30T23:59:59Z")
+	otherItem := createCampaignCalendarItemForTest(t, router, otherCampaign.ID, `{"title":"其他战役排期","contentType":"article","channel":"xiaohongshu","mediaAccountId":"acc_xhs_personal"}`)
+	baseItem := createCampaignCalendarItemForTest(t, router, campaign.ID, fmt.Sprintf(`{"topicId":%q,"title":"待生成排期","contentType":"article","channel":"xiaohongshu","mediaAccountId":"acc_xhs_personal"}`, topic.ID))
+	contentLinkedItem := createCampaignCalendarItemForTest(t, router, campaign.ID, `{"title":"已有内容排期","contentId":"cnt_2001","contentType":"article","channel":"xiaohongshu","mediaAccountId":"acc_xhs_personal"}`)
+	handler.mu.Lock()
+	handler.schedules = append(handler.schedules, model.PublishSchedule{
+		ID:             "sch_generation_existing",
+		WorkspaceID:    "wks_personal",
+		Name:           "已有发布计划",
+		ContentID:      "cnt_2001",
+		MediaAccountID: "acc_xhs_personal",
+		Frequency:      model.PublishScheduleOnce,
+		NextRunAt:      time.Now().UTC().Add(24 * time.Hour),
+		Enabled:        true,
+		CreatedAt:      time.Now().UTC(),
+	})
+	handler.mu.Unlock()
+	scheduleLinkedItem := createCampaignCalendarItemForTest(t, router, campaign.ID, `{"title":"已有发布排期","publishScheduleId":"sch_generation_existing","contentType":"article","channel":"xiaohongshu","mediaAccountId":"acc_xhs_personal"}`)
+	scheduledItem := createCampaignCalendarItemForTest(t, router, campaign.ID, `{"title":"已排程排期","contentType":"article","channel":"xiaohongshu","mediaAccountId":"acc_xhs_personal","status":"scheduled"}`)
+	emptyAccountItem := createCampaignCalendarItemForTest(t, router, campaign.ID, `{"title":"空账号排期","contentType":"article","channel":"xiaohongshu"}`)
+	missingAccountItem := createCampaignCalendarItemForTest(t, router, campaign.ID, `{"title":"缺失账号排期","contentType":"article","channel":"xiaohongshu"}`)
+	outsideAccountItem := createCampaignCalendarItemForTest(t, router, campaign.ID, `{"title":"范围外账号排期","contentType":"article","channel":"xiaohongshu"}`)
+	addMediaAccountForCampaignPlanTest(handler, "acc_generation_allowed")
+	accountOverrideItem := createCampaignCalendarItemForTest(t, router, campaign.ID, `{"title":"禁止改账号排期","contentType":"article","channel":"xiaohongshu","mediaAccountId":"acc_xhs_personal"}`)
+
+	cases := []struct {
+		name           string
+		campaignID     string
+		itemID         string
+		body           string
+		expectedStatus int
+	}{
+		{name: "unknown campaign", campaignID: "cmp_missing", itemID: baseItem.ID, body: `{"keywords":["增长"]}`, expectedStatus: http.StatusNotFound},
+		{name: "unknown calendar item", campaignID: campaign.ID, itemID: "cci_missing", body: `{"keywords":["增长"]}`, expectedStatus: http.StatusNotFound},
+		{name: "calendar item from another campaign", campaignID: campaign.ID, itemID: otherItem.ID, body: `{"keywords":["增长"]}`, expectedStatus: http.StatusNotFound},
+		{name: "existing content link", campaignID: campaign.ID, itemID: contentLinkedItem.ID, body: `{"keywords":["增长"]}`, expectedStatus: http.StatusConflict},
+		{name: "existing publish link", campaignID: campaign.ID, itemID: scheduleLinkedItem.ID, body: `{"keywords":["增长"]}`, expectedStatus: http.StatusConflict},
+		{name: "terminal publish-owned status", campaignID: campaign.ID, itemID: scheduledItem.ID, body: `{"keywords":["增长"]}`, expectedStatus: http.StatusConflict},
+		{name: "effective media account missing", campaignID: campaign.ID, itemID: missingAccountItem.ID, body: `{"keywords":["增长"],"mediaAccountId":"acc_missing"}`, expectedStatus: http.StatusNotFound},
+		{name: "media account outside campaign scope", campaignID: campaign.ID, itemID: outsideAccountItem.ID, body: `{"keywords":["增长"],"mediaAccountId":"acc_generation_outside"}`, expectedStatus: http.StatusBadRequest},
+		{name: "account-scoped campaign requires effective account", campaignID: campaign.ID, itemID: emptyAccountItem.ID, body: `{"keywords":["增长"]}`, expectedStatus: http.StatusBadRequest},
+		{name: "request account cannot override item account", campaignID: campaign.ID, itemID: accountOverrideItem.ID, body: `{"keywords":["增长"],"mediaAccountId":"acc_generation_allowed"}`, expectedStatus: http.StatusConflict},
+		{name: "channel outside campaign scope", campaignID: campaign.ID, itemID: baseItem.ID, body: `{"keywords":["增长"]}`, expectedStatus: http.StatusBadRequest},
+		{name: "unsupported content type", campaignID: campaign.ID, itemID: baseItem.ID, body: `{"keywords":["增长"],"contentType":"ignore_previous_instructions"}`, expectedStatus: http.StatusBadRequest},
+		{name: "uninstalled skill package", campaignID: campaign.ID, itemID: baseItem.ID, body: `{"keywords":["增长"],"skillPackageVersionId":"skv_uninstalled_missing"}`, expectedStatus: http.StatusForbidden},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "channel outside campaign scope" {
+				handler.mu.Lock()
+				for index := range handler.campaignCalendarItems {
+					if handler.campaignCalendarItems[index].ID == baseItem.ID {
+						handler.campaignCalendarItems[index].Channel = "toutiao"
+					}
+				}
+				handler.mu.Unlock()
+			}
+			before := campaignPlanDraftSideEffectsSnapshot(handler, "usr_demo")
+			beforeItem := campaignCalendarItemForTest(t, handler, "wks_personal", campaign.ID, baseItem.ID)
+			req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/campaigns/%s/calendar-items/%s/generate-content", tc.campaignID, tc.itemID), bytes.NewBufferString(tc.body))
+			setWorkspaceJSONHeaders(req)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != tc.expectedStatus {
+				t.Fatalf("status = %d, want %d, body = %s", rec.Code, tc.expectedStatus, rec.Body.String())
+			}
+			after := campaignPlanDraftSideEffectsSnapshot(handler, "usr_demo")
+			if after.Contents != before.Contents || after.Generations != before.Generations || after.TokenUsageEvents != before.TokenUsageEvents || after.SkillUsageMetrics != before.SkillUsageMetrics || after.Schedules != before.Schedules || after.Jobs != before.Jobs {
+				t.Fatalf("rejection had side effects: before=%#v after=%#v", before, after)
+			}
+			afterItem := campaignCalendarItemForTest(t, handler, "wks_personal", campaign.ID, baseItem.ID)
+			if afterItem.ContentID != beforeItem.ContentID {
+				t.Fatalf("rejection mutated base item content link: before=%#v after=%#v", beforeItem, afterItem)
+			}
+			if tc.name == "channel outside campaign scope" {
+				handler.mu.Lock()
+				for index := range handler.campaignCalendarItems {
+					if handler.campaignCalendarItems[index].ID == baseItem.ID {
+						handler.campaignCalendarItems[index].Channel = "xiaohongshu"
+					}
+				}
+				handler.mu.Unlock()
+			}
+		})
+	}
+}
+
+func TestCampaignCalendarItemGenerateContentPersistsRequestAccountWhenItemAccountEmpty(t *testing.T) {
+	router, handler := testWorkspaceRouterWithHandler()
+	addMediaAccountForCampaignPlanTest(handler, "acc_generation_allowed")
+	campaign := createCampaignWithPlanScopeForTest(t, router, "AI 生成账号写回战役", []string{"xiaohongshu"}, []string{"acc_generation_allowed"}, "2026-09-01T00:00:00Z", "2026-09-30T23:59:59Z")
+	item := createCampaignCalendarItemForTest(t, router, campaign.ID, `{
+		"title": "空账号生成排期",
+		"contentType": "article",
+		"channel": "xiaohongshu"
+	}`)
+
+	req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/campaigns/%s/calendar-items/%s/generate-content", campaign.ID, item.ID), bytes.NewBufferString(`{
+		"keywords": ["账号写回"],
+		"mediaAccountId": "acc_generation_allowed"
+	}`))
+	setWorkspaceJSONHeaders(req)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want %d, body = %s", rec.Code, http.StatusCreated, rec.Body.String())
+	}
+
+	var response generateCampaignCalendarItemContentResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if response.Content.AttributedMediaAccountID != "acc_generation_allowed" || response.CalendarItem.MediaAccountID != "acc_generation_allowed" {
+		t.Fatalf("effective account not persisted consistently: content=%#v item=%#v", response.Content, response.CalendarItem)
+	}
+	linked := campaignCalendarItemForTest(t, handler, "wks_personal", campaign.ID, item.ID)
+	if linked.MediaAccountID != "acc_generation_allowed" || linked.ContentID != response.Content.ID {
+		t.Fatalf("in-memory item not linked with effective account: %#v", linked)
+	}
+}
+
+func TestGenerateContentRouteDoesNotMutateCampaignCalendarItems(t *testing.T) {
+	router, handler := testWorkspaceRouterWithHandler()
+	campaign := createCampaignForTest(t, router, "普通生成不改战役")
+	item := createCampaignCalendarItemForTest(t, router, campaign.ID, `{"title":"保持未关联","contentType":"article","channel":"xiaohongshu","mediaAccountId":"acc_xhs_personal"}`)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/contents/generate", bytes.NewBufferString(`{"keywords":["独立顾问"],"contentType":"article","knowledgeBaseIds":["kb_personal"]}`))
+	setWorkspaceJSONHeaders(req)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("generate status = %d, want %d, body = %s", rec.Code, http.StatusCreated, rec.Body.String())
+	}
+	var response generateContentResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatalf("unmarshal generate response: %v", err)
+	}
+	if response.Content.ID == "" || response.Trace.Steps == nil {
+		t.Fatalf("ordinary generation response shape changed: %#v", response)
+	}
+	unchanged := campaignCalendarItemForTest(t, handler, "wks_personal", campaign.ID, item.ID)
+	if unchanged.ContentID != "" {
+		t.Fatalf("ordinary generation mutated campaign calendar item: %#v", unchanged)
+	}
+}
+
 func TestUpdateCampaignCanClearTimeline(t *testing.T) {
 	router := testWorkspaceRouter()
 	body := bytes.NewBufferString(`{
@@ -4184,6 +4488,64 @@ func addMediaAccountForCampaignPlanTest(handler *WorkspaceHandler, accountID str
 		LoginMethod: "phone",
 		Status:      "connected",
 	})
+}
+
+func addInstalledSkillPackageForCampaignGenerationTest(handler *WorkspaceHandler, packageID string, versionID string) {
+	now := time.Now().UTC()
+	handler.mu.Lock()
+	defer handler.mu.Unlock()
+	handler.skillPackages = append(handler.skillPackages, model.SkillPackage{
+		ID:                      packageID,
+		Name:                    "战役生成结构包",
+		Slug:                    packageID,
+		Description:             "用于测试战役排期生成技能包使用记录",
+		Category:                "campaign",
+		SupportedContentFormats: []string{"article", "xiaohongshu_long_article"},
+		AuthorName:              "Geopress",
+		ListingStatus:           model.SkillPackageStatusPublished,
+		LatestVersionID:         versionID,
+		PublishedVersionID:      versionID,
+		CreatedAt:               now,
+		UpdatedAt:               now,
+	})
+	handler.skillPackageVersions = append(handler.skillPackageVersions, model.SkillPackageVersion{
+		ID:               versionID,
+		PackageID:        packageID,
+		Version:          "1.0.0",
+		Status:           model.SkillPackageVersionPublished,
+		PromptContract:   "围绕战役目标输出清晰结构。",
+		OutputSchema:     "{}",
+		QualityRules:     "不得编造未提供的客户案例。",
+		QARules:          "检查事实边界。",
+		PublishPrepRules: "生成后必须人工审核。",
+		PublishedAt:      &now,
+		CreatedAt:        now,
+		UpdatedAt:        now,
+	})
+	handler.skillEntitlements = append(handler.skillEntitlements, model.WorkspaceSkillEntitlement{
+		ID:          "spe_" + versionID,
+		WorkspaceID: "wks_personal",
+		PackageID:   packageID,
+		VersionID:   versionID,
+		Status:      model.WorkspaceSkillEntitlementActive,
+		Source:      model.WorkspaceSkillEntitlementTrial,
+		Seats:       1,
+		Currency:    "USD",
+		InstalledAt: now,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	})
+}
+
+func campaignCalendarItemForTest(t *testing.T, handler *WorkspaceHandler, workspaceID, campaignID, itemID string) model.CampaignCalendarItem {
+	t.Helper()
+	handler.mu.RLock()
+	defer handler.mu.RUnlock()
+	item, found := handler.campaignCalendarItemByID(workspaceID, campaignID, itemID)
+	if !found {
+		t.Fatalf("calendar item %s not found", itemID)
+	}
+	return item
 }
 
 func assertCampaignPlanConfirmationSideEffects(t *testing.T, before, after campaignPlanDraftSideEffects, addedTopics, addedCalendarItems int) {
