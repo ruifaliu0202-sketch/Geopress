@@ -701,8 +701,8 @@ export type CampaignCalendarItem = {
   brief: string;
   contentType: string;
   channel: string;
-  publishWindowStartAt?: string;
-  publishWindowEndAt?: string;
+  publishWindowStartAt?: string | null;
+  publishWindowEndAt?: string | null;
   status: CampaignCalendarItemStatus;
   dependencyItemIds: string[];
   approvalRequired: boolean;

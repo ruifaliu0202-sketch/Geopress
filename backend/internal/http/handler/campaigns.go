@@ -755,7 +755,8 @@ func (h *WorkspaceHandler) EnrollCampaignContent(c *gin.Context) {
 	dependencyItemIDs := uniqueStrings(cleanKeywords(req.DependencyItemIDs))
 
 	h.mu.RLock()
-	if _, found := h.campaignByID(workspaceID, campaignID); !found {
+	campaign, found := h.campaignByID(workspaceID, campaignID)
+	if !found {
 		h.mu.RUnlock()
 		c.JSON(http.StatusNotFound, gin.H{"error": "campaign not found"})
 		return
@@ -774,6 +775,30 @@ func (h *WorkspaceHandler) EnrollCampaignContent(c *gin.Context) {
 	if accountID != "" && !hasMediaAccount(h.accounts, workspaceID, accountID) {
 		h.mu.RUnlock()
 		c.JSON(http.StatusNotFound, gin.H{"error": "media account not found"})
+		return
+	}
+	if accountID != "" && len(campaign.MediaAccountIDs) > 0 && !containsString(campaign.MediaAccountIDs, accountID) {
+		h.mu.RUnlock()
+		c.JSON(http.StatusBadRequest, gin.H{"error": "mediaAccountId is outside campaign scope"})
+		return
+	}
+	channel := strings.TrimSpace(req.Channel)
+	if channel != "" && len(campaign.Channels) > 0 && !containsString(campaign.Channels, channel) {
+		h.mu.RUnlock()
+		c.JSON(http.StatusBadRequest, gin.H{"error": "channel is outside campaign scope"})
+		return
+	}
+	publishWindowStartAt := utcTimePtr(req.PublishWindowStartAt)
+	publishWindowEndAt := utcTimePtr(req.PublishWindowEndAt)
+	// 既有内容加入战役时只校验用户明确给出的投放意图，未填写的窗口字段继续保持 API 兼容。
+	if campaign.StartAt != nil && publishWindowStartAt != nil && publishWindowStartAt.Before(campaign.StartAt.UTC()) {
+		h.mu.RUnlock()
+		c.JSON(http.StatusBadRequest, gin.H{"error": "publishWindowStartAt is outside campaign window"})
+		return
+	}
+	if campaign.EndAt != nil && publishWindowEndAt != nil && publishWindowEndAt.After(campaign.EndAt.UTC()) {
+		h.mu.RUnlock()
+		c.JSON(http.StatusBadRequest, gin.H{"error": "publishWindowEndAt is outside campaign window"})
 		return
 	}
 	if assignedUserID != "" && !workspaceMemberExists(h.members, workspaceID, assignedUserID) {
@@ -802,9 +827,9 @@ func (h *WorkspaceHandler) EnrollCampaignContent(c *gin.Context) {
 		Title:                defaultString(strings.TrimSpace(req.Title), content.Title),
 		Brief:                defaultString(strings.TrimSpace(req.Brief), content.Summary),
 		ContentType:          defaultString(strings.TrimSpace(req.ContentType), "article"),
-		Channel:              strings.TrimSpace(req.Channel),
-		PublishWindowStartAt: utcTimePtr(req.PublishWindowStartAt),
-		PublishWindowEndAt:   utcTimePtr(req.PublishWindowEndAt),
+		Channel:              channel,
+		PublishWindowStartAt: publishWindowStartAt,
+		PublishWindowEndAt:   publishWindowEndAt,
 		Status:               model.CampaignCalendarPlanned,
 		DependencyItemIDs:    dependencyItemIDs,
 		ApprovalRequired:     req.ApprovalRequired,
@@ -1721,14 +1746,8 @@ func buildCampaignReportSummary(
 	}
 	// Campaign 只引用既有发布计划/任务，不反向改旧发布表；报表在读取侧把这些 nullable 链接聚合起来。
 	for _, schedule := range schedules {
-		if scheduleIDs[schedule.ID] {
-			if schedule.ContentID != "" {
-				contentIDs[schedule.ContentID] = true
-			}
-			continue
-		}
-		if schedule.ContentID != "" && contentIDs[schedule.ContentID] {
-			scheduleIDs[schedule.ID] = true
+		if scheduleIDs[schedule.ID] && schedule.ContentID != "" {
+			contentIDs[schedule.ContentID] = true
 		}
 	}
 	for _, metric := range metrics {
@@ -1739,10 +1758,6 @@ func buildCampaignReportSummary(
 			continue
 		}
 		if job.ScheduleID != "" && scheduleIDs[job.ScheduleID] {
-			jobIDs[job.ID] = true
-			continue
-		}
-		if job.ContentID != "" && contentIDs[job.ContentID] {
 			jobIDs[job.ID] = true
 		}
 	}

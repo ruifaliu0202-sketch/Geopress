@@ -1040,6 +1040,7 @@ func TestCampaignContentEnrollmentCreatesCalendarItemWithoutPublishSideEffects(t
 	campaign := createCampaignForTest(t, router, "既有内容录入战役")
 	topic := createCampaignTopicForTest(t, router, campaign.ID, "录入选题")
 
+	beforeCalendarItems := len(handler.campaignCalendarItems)
 	beforeSchedules := len(handler.schedules)
 	beforeJobs := len(handler.jobs)
 
@@ -1092,33 +1093,132 @@ func TestCampaignContentEnrollmentCreatesCalendarItemWithoutPublishSideEffects(t
 	if response.Attribution.RequestID != "enroll_req_1" || item.Metadata["attribution"] == nil {
 		t.Fatalf("attribution not preserved: response=%#v metadata=%#v", response.Attribution, item.Metadata)
 	}
+	if len(handler.campaignCalendarItems) != beforeCalendarItems+1 {
+		t.Fatalf("enrollment should append one calendar item: before=%d after=%d", beforeCalendarItems, len(handler.campaignCalendarItems))
+	}
 	if len(handler.schedules) != beforeSchedules || len(handler.jobs) != beforeJobs {
 		t.Fatalf("enrollment created publish side effects: schedules %d->%d jobs %d->%d", beforeSchedules, len(handler.schedules), beforeJobs, len(handler.jobs))
 	}
 
-	missingContentReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/campaigns/%s/content-enrollments", campaign.ID), bytes.NewBufferString(`{
-		"contentId": "cnt_missing",
-		"mediaAccountId": "acc_xhs_personal"
-	}`))
-	setWorkspaceJSONHeaders(missingContentReq)
-	missingContentRec := httptest.NewRecorder()
-	router.ServeHTTP(missingContentRec, missingContentReq)
-	if missingContentRec.Code != http.StatusNotFound {
-		t.Fatalf("status = %d, want %d, body = %s", missingContentRec.Code, http.StatusNotFound, missingContentRec.Body.String())
+	reportReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/campaigns/%s/report-summary", campaign.ID), nil)
+	setWorkspaceHeaders(reportReq)
+	reportRec := httptest.NewRecorder()
+	router.ServeHTTP(reportRec, reportReq)
+	if reportRec.Code != http.StatusOK {
+		t.Fatalf("report status = %d, want %d, body = %s", reportRec.Code, http.StatusOK, reportRec.Body.String())
+	}
+	var summary model.CampaignReportSummary
+	if err := json.Unmarshal(reportRec.Body.Bytes(), &summary); err != nil {
+		t.Fatalf("unmarshal campaign report: %v", err)
+	}
+	if summary.CalendarItemCount != 1 || summary.ContentCount != 1 || summary.PlannedItemCount != 1 || summary.PublishJobCount != 0 {
+		t.Fatalf("unexpected enrollment report summary: %#v", summary)
+	}
+}
+
+func TestCampaignContentEnrollmentRejectsOutOfScopeInputsWithoutSideEffects(t *testing.T) {
+	router, handler := testWorkspaceRouterWithHandler()
+	addMediaAccountForCampaignPlanTest(handler, "acc_enroll_outside")
+	campaign := createCampaignWithPlanScopeForTest(t, router, "既有内容录入校验战役", []string{"xiaohongshu"}, []string{"acc_xhs_personal"}, "2026-08-01T00:00:00Z", "2026-08-31T23:59:59Z")
+	otherCampaign := createCampaignWithPlanScopeForTest(t, router, "依赖隔离战役", []string{"xiaohongshu"}, []string{"acc_xhs_personal"}, "2026-08-01T00:00:00Z", "2026-08-31T23:59:59Z")
+	otherItem := createCampaignCalendarItemForTest(t, router, otherCampaign.ID, `{
+		"title": "其他战役排期",
+		"contentId": "cnt_2001",
+		"mediaAccountId": "acc_xhs_personal",
+		"channel": "xiaohongshu"
+	}`)
+
+	cases := []struct {
+		name           string
+		campaignID     string
+		body           string
+		expectedStatus int
+	}{
+		{name: "unknown campaign", campaignID: "cmp_missing", body: `{"contentId":"cnt_2001","mediaAccountId":"acc_xhs_personal","channel":"xiaohongshu","publishWindowStartAt":"2026-08-02T09:00:00Z"}`, expectedStatus: http.StatusNotFound},
+		{name: "cross workspace content", campaignID: campaign.ID, body: `{"contentId":"cnt_1001","mediaAccountId":"acc_xhs_personal","channel":"xiaohongshu","publishWindowStartAt":"2026-08-02T09:00:00Z"}`, expectedStatus: http.StatusNotFound},
+		{name: "cross workspace media account", campaignID: campaign.ID, body: `{"contentId":"cnt_2001","mediaAccountId":"acc_xhs_acme","channel":"xiaohongshu","publishWindowStartAt":"2026-08-02T09:00:00Z"}`, expectedStatus: http.StatusNotFound},
+		{name: "media account outside campaign scope", campaignID: campaign.ID, body: `{"contentId":"cnt_2001","mediaAccountId":"acc_enroll_outside","channel":"xiaohongshu","publishWindowStartAt":"2026-08-02T09:00:00Z"}`, expectedStatus: http.StatusBadRequest},
+		{name: "channel outside campaign scope", campaignID: campaign.ID, body: `{"contentId":"cnt_2001","mediaAccountId":"acc_xhs_personal","channel":"toutiao","publishWindowStartAt":"2026-08-02T09:00:00Z"}`, expectedStatus: http.StatusBadRequest},
+		{name: "publish window inverted", campaignID: campaign.ID, body: `{"contentId":"cnt_2001","mediaAccountId":"acc_xhs_personal","channel":"xiaohongshu","publishWindowStartAt":"2026-08-03T12:00:00Z","publishWindowEndAt":"2026-08-03T09:00:00Z"}`, expectedStatus: http.StatusBadRequest},
+		{name: "publish start before campaign", campaignID: campaign.ID, body: `{"contentId":"cnt_2001","mediaAccountId":"acc_xhs_personal","channel":"xiaohongshu","publishWindowStartAt":"2026-07-31T23:59:59Z"}`, expectedStatus: http.StatusBadRequest},
+		{name: "publish end after campaign", campaignID: campaign.ID, body: `{"contentId":"cnt_2001","mediaAccountId":"acc_xhs_personal","channel":"xiaohongshu","publishWindowStartAt":"2026-08-30T09:00:00Z","publishWindowEndAt":"2026-09-01T00:00:00Z"}`, expectedStatus: http.StatusBadRequest},
+		{name: "dependency from another campaign", campaignID: campaign.ID, body: fmt.Sprintf(`{"contentId":"cnt_2001","mediaAccountId":"acc_xhs_personal","channel":"xiaohongshu","publishWindowStartAt":"2026-08-02T09:00:00Z","dependencyItemIds":[%q]}`, otherItem.ID), expectedStatus: http.StatusNotFound},
 	}
 
-	missingAccountReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/campaigns/%s/content-enrollments", campaign.ID), bytes.NewBufferString(`{
-		"contentId": "cnt_2001",
-		"mediaAccountId": "acc_missing"
-	}`))
-	setWorkspaceJSONHeaders(missingAccountReq)
-	missingAccountRec := httptest.NewRecorder()
-	router.ServeHTTP(missingAccountRec, missingAccountReq)
-	if missingAccountRec.Code != http.StatusNotFound {
-		t.Fatalf("status = %d, want %d, body = %s", missingAccountRec.Code, http.StatusNotFound, missingAccountRec.Body.String())
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			beforeCalendarItems := len(handler.campaignCalendarItems)
+			beforeSchedules := len(handler.schedules)
+			beforeJobs := len(handler.jobs)
+			req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/campaigns/%s/content-enrollments", tc.campaignID), bytes.NewBufferString(tc.body))
+			setWorkspaceJSONHeaders(req)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != tc.expectedStatus {
+				t.Fatalf("status = %d, want %d, body = %s", rec.Code, tc.expectedStatus, rec.Body.String())
+			}
+			if len(handler.campaignCalendarItems) != beforeCalendarItems {
+				t.Fatalf("failed enrollment appended calendar items: before=%d after=%d", beforeCalendarItems, len(handler.campaignCalendarItems))
+			}
+			if len(handler.schedules) != beforeSchedules || len(handler.jobs) != beforeJobs {
+				t.Fatalf("failed enrollment created publish side effects: schedules %d->%d jobs %d->%d", beforeSchedules, len(handler.schedules), beforeJobs, len(handler.jobs))
+			}
+		})
 	}
-	if len(handler.schedules) != beforeSchedules || len(handler.jobs) != beforeJobs {
-		t.Fatalf("failed enrollments created publish side effects: schedules %d->%d jobs %d->%d", beforeSchedules, len(handler.schedules), beforeJobs, len(handler.jobs))
+}
+
+func TestCampaignContentEnrollmentReportIgnoresUnlinkedPublishArtifacts(t *testing.T) {
+	router, _ := testWorkspaceRouterWithHandler()
+	campaign := createCampaignForTest(t, router, "既有内容录入不继承发布链路")
+
+	scheduleBody := bytes.NewBufferString(`{
+		"name": "内容已有发布计划",
+		"contentId": "cnt_2001",
+		"mediaAccountId": "acc_xhs_personal",
+		"nextRunAt": "2026-08-05T10:00:00Z"
+	}`)
+	scheduleReq := httptest.NewRequest(http.MethodPost, "/api/publish-schedules", scheduleBody)
+	setWorkspaceJSONHeaders(scheduleReq)
+	scheduleRec := httptest.NewRecorder()
+	router.ServeHTTP(scheduleRec, scheduleReq)
+	if scheduleRec.Code != http.StatusCreated {
+		t.Fatalf("create schedule status = %d, want %d, body = %s", scheduleRec.Code, http.StatusCreated, scheduleRec.Body.String())
+	}
+
+	enrollBody := bytes.NewBufferString(`{
+		"contentId": "cnt_2001",
+		"mediaAccountId": "acc_xhs_personal",
+		"channel": "xiaohongshu",
+		"publishWindowStartAt": "2026-08-06T09:00:00Z"
+	}`)
+	enrollReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/campaigns/%s/content-enrollments", campaign.ID), enrollBody)
+	setWorkspaceJSONHeaders(enrollReq)
+	enrollRec := httptest.NewRecorder()
+	router.ServeHTTP(enrollRec, enrollReq)
+	if enrollRec.Code != http.StatusCreated {
+		t.Fatalf("enroll status = %d, want %d, body = %s", enrollRec.Code, http.StatusCreated, enrollRec.Body.String())
+	}
+	var enrollment model.CampaignContentEnrollmentResponse
+	if err := json.Unmarshal(enrollRec.Body.Bytes(), &enrollment); err != nil {
+		t.Fatalf("unmarshal enrollment: %v", err)
+	}
+	if enrollment.CalendarItem.PublishScheduleID != "" || enrollment.CalendarItem.PublishJobID != "" {
+		t.Fatalf("enrollment unexpectedly linked publish artifacts: %#v", enrollment.CalendarItem)
+	}
+
+	reportReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/campaigns/%s/report-summary", campaign.ID), nil)
+	setWorkspaceHeaders(reportReq)
+	reportRec := httptest.NewRecorder()
+	router.ServeHTTP(reportRec, reportReq)
+	if reportRec.Code != http.StatusOK {
+		t.Fatalf("report status = %d, want %d, body = %s", reportRec.Code, http.StatusOK, reportRec.Body.String())
+	}
+	var summary model.CampaignReportSummary
+	if err := json.Unmarshal(reportRec.Body.Bytes(), &summary); err != nil {
+		t.Fatalf("unmarshal report summary: %v", err)
+	}
+	if summary.ContentCount != 1 || summary.PublishJobCount != 0 {
+		t.Fatalf("report should count enrolled content but ignore unlinked publish artifacts: %#v", summary)
 	}
 }
 
@@ -4054,6 +4154,22 @@ func createCampaignTopicForTest(t *testing.T, router *gin.Engine, campaignID str
 		t.Fatalf("unmarshal campaign topic: %v", err)
 	}
 	return topic
+}
+
+func createCampaignCalendarItemForTest(t *testing.T, router *gin.Engine, campaignID string, body string) model.CampaignCalendarItem {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/campaigns/%s/calendar-items", campaignID), bytes.NewBufferString(body))
+	setWorkspaceJSONHeaders(req)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create campaign calendar item status = %d, want %d, body = %s", rec.Code, http.StatusCreated, rec.Body.String())
+	}
+	var item model.CampaignCalendarItem
+	if err := json.Unmarshal(rec.Body.Bytes(), &item); err != nil {
+		t.Fatalf("unmarshal campaign calendar item: %v", err)
+	}
+	return item
 }
 
 func addMediaAccountForCampaignPlanTest(handler *WorkspaceHandler, accountID string) {

@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   Box,
@@ -70,6 +70,7 @@ import {
   fetchStrategyRecommendations,
   generateReportPackage,
   installSkillPackage,
+  enrollCampaignContent,
   processApprovalTask,
   purchaseSkillPackage,
   submitComplianceCheck,
@@ -98,7 +99,7 @@ import type {
   StrategyRecommendation,
   WorkspaceData,
 } from '../../types';
-import { accountName, formatDate, formatMoney, splitKeywords } from '../../utils/formatters';
+import { accountName, contentName, formatDate, formatMoney, splitKeywords } from '../../utils/formatters';
 
 type ProductPageProps = {
   token: string;
@@ -210,6 +211,10 @@ const secondaryTextSx = {
 
 function commaValue(value: string) {
   return splitKeywords(value);
+}
+
+function datetimeLocalToISOString(value: string) {
+  return value ? new Date(value).toISOString() : undefined;
 }
 
 function todayInputValue() {
@@ -1584,9 +1589,26 @@ export function CampaignsView({ token, workspaceId, data }: ProductPageProps) {
     contentQuota: '8',
   });
   const [calendarForm, setCalendarForm] = useState({ title: '', channel: 'xiaohongshu', mediaAccountId: '' });
+  const [enrollmentForm, setEnrollmentForm] = useState({
+    contentId: '',
+    mediaAccountId: '',
+    channel: '',
+    publishWindowStartAt: '',
+    publishWindowEndAt: '',
+    title: '',
+    brief: '',
+  });
   const [submitting, setSubmitting] = useState(false);
 
   const selectedCampaign = state.items.find((item) => item.id === selectedCampaignId) ?? null;
+  const campaignScopedAccounts = useMemo(
+    () =>
+      selectedCampaign && selectedCampaign.mediaAccountIds.length > 0
+        ? data.mediaAccounts.filter((account) => selectedCampaign.mediaAccountIds.includes(account.id))
+        : data.mediaAccounts,
+    [data.mediaAccounts, selectedCampaign],
+  );
+  const campaignChannelOptions = useMemo(() => selectedCampaign?.channels.filter(Boolean) ?? [], [selectedCampaign]);
 
   const load = useCallback(async () => {
     setState((current) => ({ ...current, loading: true, error: null }));
@@ -1629,6 +1651,17 @@ export function CampaignsView({ token, workspaceId, data }: ProductPageProps) {
       mounted = false;
     };
   }, [selectedCampaignId, token, workspaceId]);
+
+  useEffect(() => {
+    setEnrollmentForm((current) => ({
+      ...current,
+      mediaAccountId: campaignScopedAccounts.some((account) => account.id === current.mediaAccountId) ? current.mediaAccountId : '',
+      channel:
+        campaignChannelOptions.length === 0 || campaignChannelOptions.includes(current.channel)
+          ? current.channel
+          : '',
+    }));
+  }, [campaignChannelOptions, campaignScopedAccounts]);
 
   const submitCampaign = async () => {
     if (!form.name.trim()) {
@@ -1691,11 +1724,62 @@ export function CampaignsView({ token, workspaceId, data }: ProductPageProps) {
     }
   };
 
+  const submitEnrollment = async () => {
+    if (
+      !selectedCampaignId ||
+      !enrollmentForm.contentId ||
+      !enrollmentForm.mediaAccountId ||
+      !enrollmentForm.channel.trim() ||
+      !enrollmentForm.publishWindowStartAt
+    ) {
+      setState((current) => ({ ...current, error: '请选择战役、内容、账号、渠道和发布时间窗开始时间' }));
+      return;
+    }
+    setSubmitting(true);
+    setState((current) => ({ ...current, error: null }));
+    try {
+      await enrollCampaignContent(token, workspaceId, selectedCampaignId, {
+        contentId: enrollmentForm.contentId,
+        mediaAccountId: enrollmentForm.mediaAccountId,
+        channel: enrollmentForm.channel.trim(),
+        publishWindowStartAt: datetimeLocalToISOString(enrollmentForm.publishWindowStartAt),
+        publishWindowEndAt: datetimeLocalToISOString(enrollmentForm.publishWindowEndAt),
+        title: enrollmentForm.title.trim() || undefined,
+        brief: enrollmentForm.brief.trim() || undefined,
+        attribution: {
+          source: 'workspace_campaign_workbench',
+          entryPoint: 'existing_content_enrollment',
+          operatorNotes: enrollmentForm.brief.trim(),
+        },
+      });
+      setEnrollmentForm({
+        contentId: '',
+        mediaAccountId: '',
+        channel: '',
+        publishWindowStartAt: '',
+        publishWindowEndAt: '',
+        title: '',
+        brief: '',
+      });
+      const [items, summary] = await Promise.all([
+        fetchCampaignCalendarItems(token, workspaceId, selectedCampaignId),
+        fetchCampaignReportSummary(token, workspaceId, selectedCampaignId),
+      ]);
+      setCalendarItems(items);
+      setReport(summary);
+    } catch (err) {
+      setState((current) => ({ ...current, error: errorMessage(err, '加入已有内容失败') }));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   return (
     <Stack spacing={3}>
       <Grid container spacing={2}>
         <MetricCard label="战役" value={state.items.length} helper="跨账号内容项目" />
         <MetricCard label="排期" value={calendarItems.length} helper="选中战役日历项" />
+        <MetricCard label="内容" value={report?.contentCount ?? 0} helper="已加入的去重内容" />
         <MetricCard label="已发布" value={report?.publishedItemCount ?? 0} helper="选中战役发布产出" />
         <MetricCard label="异常" value={report?.failedItemCount ?? 0} helper="选中战役失败项" tone={(report?.failedItemCount ?? 0) > 0 ? 'error' : 'primary'} />
       </Grid>
@@ -1803,6 +1887,125 @@ export function CampaignsView({ token, workspaceId, data }: ProductPageProps) {
               </Button>
             </Stack>
           </Section>
+          <Box sx={{ mt: 2 }}>
+            <Section title="加入已有内容">
+              <Stack spacing={1.5}>
+                <Typography color="text.secondary" sx={wrappingTextSx}>
+                  {selectedCampaign ? selectedCampaign.name : '请选择战役'}
+                </Typography>
+                {data.contents.length === 0 ? (
+                  <EmptyText>暂无可加入的已有内容</EmptyText>
+                ) : (
+                  <>
+                    <FormControl size="small" fullWidth disabled={!selectedCampaignId || submitting}>
+                      <InputLabel>已有内容</InputLabel>
+                      <Select
+                        label="已有内容"
+                        value={enrollmentForm.contentId}
+                        onChange={(event) => setEnrollmentForm((current) => ({ ...current, contentId: String(event.target.value) }))}
+                      >
+                        {data.contents.map((content) => (
+                          <MenuItem key={content.id} value={content.id}>
+                            {content.title || content.id}
+                          </MenuItem>
+                        ))}
+                      </Select>
+                    </FormControl>
+                    <FormControl size="small" fullWidth disabled={!selectedCampaignId || submitting || campaignScopedAccounts.length === 0}>
+                      <InputLabel>媒体账号</InputLabel>
+                      <Select
+                        label="媒体账号"
+                        value={enrollmentForm.mediaAccountId}
+                        onChange={(event) => setEnrollmentForm((current) => ({ ...current, mediaAccountId: String(event.target.value) }))}
+                      >
+                        {campaignScopedAccounts.map((account) => (
+                          <MenuItem key={account.id} value={account.id}>
+                            {account.name}
+                          </MenuItem>
+                        ))}
+                      </Select>
+                    </FormControl>
+                    {campaignScopedAccounts.length === 0 && <EmptyText>当前战役没有可用媒体账号</EmptyText>}
+                    {campaignChannelOptions.length > 0 ? (
+                      <FormControl size="small" fullWidth disabled={!selectedCampaignId || submitting}>
+                        <InputLabel>渠道</InputLabel>
+                        <Select
+                          label="渠道"
+                          value={enrollmentForm.channel}
+                          onChange={(event) => setEnrollmentForm((current) => ({ ...current, channel: String(event.target.value) }))}
+                        >
+                          {campaignChannelOptions.map((channel) => (
+                            <MenuItem key={channel} value={channel}>
+                              {channel}
+                            </MenuItem>
+                          ))}
+                        </Select>
+                      </FormControl>
+                    ) : (
+                      <TextField
+                        size="small"
+                        label="渠道"
+                        value={enrollmentForm.channel}
+                        onChange={(event) => setEnrollmentForm((current) => ({ ...current, channel: event.target.value }))}
+                        disabled={!selectedCampaignId || submitting}
+                      />
+                    )}
+                    <TextField
+                      size="small"
+                      label="发布时间窗开始"
+                      type="datetime-local"
+                      value={enrollmentForm.publishWindowStartAt}
+                      onChange={(event) => setEnrollmentForm((current) => ({ ...current, publishWindowStartAt: event.target.value }))}
+                      InputLabelProps={{ shrink: true }}
+                      disabled={!selectedCampaignId || submitting}
+                    />
+                    <TextField
+                      size="small"
+                      label="发布时间窗结束"
+                      type="datetime-local"
+                      value={enrollmentForm.publishWindowEndAt}
+                      onChange={(event) => setEnrollmentForm((current) => ({ ...current, publishWindowEndAt: event.target.value }))}
+                      InputLabelProps={{ shrink: true }}
+                      disabled={!selectedCampaignId || submitting}
+                    />
+                    <TextField
+                      size="small"
+                      label="标题覆盖"
+                      value={enrollmentForm.title}
+                      onChange={(event) => setEnrollmentForm((current) => ({ ...current, title: event.target.value }))}
+                      disabled={!selectedCampaignId || submitting}
+                    />
+                    <TextField
+                      size="small"
+                      label="备注"
+                      value={enrollmentForm.brief}
+                      onChange={(event) => setEnrollmentForm((current) => ({ ...current, brief: event.target.value }))}
+                      multiline
+                      minRows={2}
+                      disabled={!selectedCampaignId || submitting}
+                    />
+                    <Button
+                      startIcon={<PlaylistAddCheckOutlinedIcon />}
+                      variant="contained"
+                      onClick={submitEnrollment}
+                      disabled={
+                        submitting ||
+                        !selectedCampaignId ||
+                        data.contents.length === 0 ||
+                        campaignScopedAccounts.length === 0 ||
+                        !enrollmentForm.contentId ||
+                        !enrollmentForm.mediaAccountId ||
+                        !enrollmentForm.channel.trim() ||
+                        !enrollmentForm.publishWindowStartAt
+                      }
+                    >
+                      加入内容
+                    </Button>
+                  </>
+                )}
+              </Stack>
+            </Section>
+          </Box>
         </Grid>
         <Grid size={{ xs: 12, lg: 8 }}>
           <Section title="战役排期">
@@ -1813,7 +2016,9 @@ export function CampaignsView({ token, workspaceId, data }: ProductPageProps) {
                 <TableHead>
                   <TableRow>
                     <TableCell>标题</TableCell>
+                    <TableCell>内容</TableCell>
                     <TableCell>账号</TableCell>
+                    <TableCell>渠道</TableCell>
                     <TableCell>状态</TableCell>
                     <TableCell>审核</TableCell>
                     <TableCell>发布时间窗</TableCell>
@@ -1830,12 +2035,25 @@ export function CampaignsView({ token, workspaceId, data }: ProductPageProps) {
                           {item.brief || item.contentType}
                         </Typography>
                       </TableCell>
+                      <TableCell sx={{ minWidth: 160 }}>
+                        <Typography variant="body2" sx={wrappingTextSx}>
+                          {item.contentId ? contentName(data.contents, item.contentId) : '-'}
+                        </Typography>
+                      </TableCell>
                       <TableCell sx={{ minWidth: 140 }}>{accountName(data.mediaAccounts, item.mediaAccountId)}</TableCell>
+                      <TableCell sx={{ minWidth: 120 }}>{item.channel || '-'}</TableCell>
                       <TableCell>
                         <Chip size="small" label={item.status} color={statusColor(item.status)} />
                       </TableCell>
                       <TableCell>{item.approvalRequired ? item.approvalStatus || 'required' : '无需审核'}</TableCell>
-                      <TableCell>{item.publishWindowStartAt ? formatDate(item.publishWindowStartAt) : '-'}</TableCell>
+                      <TableCell sx={{ minWidth: 150 }}>
+                        <Stack spacing={0.25}>
+                          <Typography variant="body2">{item.publishWindowStartAt ? formatDate(item.publishWindowStartAt) : '-'}</Typography>
+                          <Typography variant="body2" color="text.secondary">
+                            {item.publishWindowEndAt ? formatDate(item.publishWindowEndAt) : '未设结束'}
+                          </Typography>
+                        </Stack>
+                      </TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
