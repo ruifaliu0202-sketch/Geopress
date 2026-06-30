@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
-  Box,
   Button,
   Checkbox,
   Dialog,
@@ -13,7 +12,6 @@ import {
   Grid,
   IconButton,
   InputLabel,
-  Link,
   List,
   ListItem,
   ListItemText,
@@ -29,7 +27,6 @@ import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import UploadFileOutlinedIcon from '@mui/icons-material/UploadFileOutlined';
 import type { DialogKey, ViewKey } from '../../appTypes';
 import {
-  completeMediaAccountBrowserLogin,
   confirmPublishJob,
   createContent,
   createKnowledgeAssetFromText,
@@ -37,25 +34,18 @@ import {
   createMediaAccount,
   createPublishSchedule,
   fetchInstalledSkillPackages,
-  fetchMediaAccountAuthStatus,
   generateContent,
   preparePublish,
   runPublishJob,
-  sendMediaAccountAuthAction,
-  startMediaAccountBrowserLogin,
-  startMediaAccountAuth,
   uploadKnowledgeAsset,
 } from '../../api';
 import { DialogBaseProps, FormDialog, InfoRow, SelectField, VIPFeatureButton } from '../../components/common';
-import { WorkflowDrawer } from '../../components/WorkflowDrawer';
-import type { WorkflowState, WorkflowStep } from '../../components/workflowModel';
 import type {
   Content,
   GenerationTrace,
   InstalledSkillPackage,
   KnowledgeBase,
   MediaAccount,
-  MediaAccountAuthState,
   MediaPlatform,
   PreparedPost,
   PreparePublishResponse,
@@ -68,12 +58,10 @@ import {
   isMarkdownPrompt,
   knowledgeBaseNames,
   platformName,
-  mediaAccountStatusLabel,
   splitGenerationKeywords,
   splitKeywords,
-  supportsBrowserLogin,
-  supportsInteractiveLogin,
 } from '../../utils/formatters';
+import { MediaAccountLoginDialog } from './MediaAccountLoginDialog';
 
 const contentTypeOptions = [
   { value: 'xiaohongshu_long_article', label: '小红书长文' },
@@ -467,11 +455,14 @@ function MediaAccountDialog({
     <FormDialog title="绑定媒体账号" open={props.open} error={error} submitting={submitting} onClose={props.onClose} onSubmit={submit}>
       <SelectField label="媒体平台" value={platformId} onChange={updatePlatform} items={enabledPlatforms.map((platform) => ({ value: platform.id, label: platform.name }))} />
       <TextField label="账号名称" value={name} onChange={(event) => setName(event.target.value)} fullWidth required />
+      <Alert severity="info">
+        账号名称只在 Geopress 内部展示，用来帮你区分不同平台或不同用途的账号。建议填写容易识别的名称，例如“品牌官方号”“华东门店小红书”或“创始人搜狐号”。
+      </Alert>
       <TextField label="外部账号标识" value={externalId} onChange={(event) => setExternalId(event.target.value)} fullWidth />
       {requiresQR ? (
-        <Alert severity="info">{selectedPlatformName}绑定将由服务端浏览器打开二维码登录页，扫码确认后保存服务端浏览器会话。</Alert>
+        <Alert severity="info">{selectedPlatformName}支持扫码登录。创建账号后，在账号列表中点击“登录绑定”，按右侧抽屉提示扫码确认。</Alert>
       ) : requiresPhone ? (
-        <Alert severity="info">本机发布平台仅支持手机号验证码登录。</Alert>
+        <Alert severity="info">{selectedPlatformName}支持手机号验证码登录。创建账号后，在账号列表中点击“登录绑定”，按右侧抽屉提示完成验证。</Alert>
       ) : (
         <SelectField
           label="登录方式"
@@ -494,543 +485,6 @@ function MediaAccountDialog({
         />
       )}
     </FormDialog>
-  );
-}
-
-function MediaAccountLoginDialog({
-  account,
-  platform,
-  ...props
-}: DialogBaseProps & {
-  account: MediaAccount | null;
-  platform: MediaPlatform | null;
-}) {
-  const [sessionId, setSessionId] = useState('');
-  const [qrScreenshotData, setQRScreenshotData] = useState('');
-  const [qrLoginUrl, setQRLoginUrl] = useState('');
-  const [stateFile, setStateFile] = useState('');
-  const [authState, setAuthState] = useState<MediaAccountAuthState | null>(null);
-  const [phoneNumber, setPhoneNumber] = useState('');
-  const [captchaCode, setCaptchaCode] = useState('');
-  const [smsCode, setSMSCode] = useState('');
-  const [sessionStarted, setSessionStarted] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (props.open) {
-      setSessionId('');
-      setQRScreenshotData('');
-      setQRLoginUrl('');
-      setStateFile('');
-      setAuthState(null);
-      setPhoneNumber(account?.credentialMeta?.phoneNumber ?? '');
-      setCaptchaCode('');
-      setSMSCode('');
-      setSessionStarted(false);
-      setError(null);
-    }
-  }, [account, props.open]);
-
-  const platformNameValue = platform?.name ?? '媒体平台';
-
-  const startLogin = async () => {
-    if (!account) {
-      setError('请选择媒体账号');
-      return;
-    }
-    setSubmitting(true);
-    setError(null);
-    try {
-      const response = await startMediaAccountBrowserLogin(props.token, props.workspaceId, account.id, {});
-      setSessionStarted(true);
-      setSessionId(response.sessionId);
-      setQRScreenshotData(response.qrScreenshotData);
-      setQRLoginUrl(response.qrLoginUrl);
-      setStateFile(response.stateFile);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '启动二维码登录失败');
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const startInteractiveLogin = async () => {
-    if (!account) {
-      setError('请选择媒体账号');
-      return;
-    }
-    setSubmitting(true);
-    setError(null);
-    try {
-      const response = await startMediaAccountAuth(props.token, props.workspaceId, account.id);
-      setSessionStarted(true);
-      setSessionId(response.sessionId);
-      setStateFile(response.stateFile);
-      setAuthState(response.state);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '启动手机号登录失败');
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const refreshInteractiveLogin = async () => {
-    if (!account || !sessionId) {
-      return;
-    }
-    try {
-      const response = await fetchMediaAccountAuthStatus(props.token, props.workspaceId, account.id);
-      setAuthState(response.state);
-      if (response.account.status === 'connected') {
-        props.onCreated();
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '读取登录状态失败');
-    }
-  };
-
-  const sendInteractiveAction = async (action: string) => {
-    if (!account || !sessionId) {
-      setError('请先启动登录会话');
-      return;
-    }
-    setSubmitting(true);
-    setError(null);
-    try {
-      const response = await sendMediaAccountAuthAction(props.token, props.workspaceId, account.id, {
-        sessionId,
-        action,
-        phoneNumber: phoneNumber.trim(),
-        captchaCode: captchaCode.trim(),
-        smsCode: smsCode.trim(),
-      });
-      setAuthState(response.state);
-      if (response.account.status === 'connected') {
-        props.onCreated();
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '提交登录信息失败');
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const completeLogin = async () => {
-    if (!account) {
-      setError('请选择媒体账号');
-      return;
-    }
-    if (!sessionId) {
-      setError('请先启动二维码登录会话');
-      return;
-    }
-    setSubmitting(true);
-    setError(null);
-    try {
-      await completeMediaAccountBrowserLogin(props.token, props.workspaceId, account.id, {
-        sessionId,
-      });
-      props.onCreated();
-    } catch (err) {
-      const message = err instanceof Error ? err.message : '登录绑定失败';
-      setError(stateFile ? `${message}。可查看状态文件：${stateFile}` : message);
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const canQRLogin = Boolean(account && supportsBrowserLogin(platform?.type) && account.loginMethod === 'qr');
-  const canInteractiveLogin = Boolean(account && supportsInteractiveLogin(platform) && account.loginMethod === 'phone');
-  const canLogin = canQRLogin || canInteractiveLogin;
-  const qrWorkflow = mediaAccountQRWorkflow(platformNameValue, qrScreenshotData, sessionStarted, submitting);
-  const qrWorkflowOpen = canQRLogin && (submitting || sessionStarted || Boolean(qrScreenshotData));
-  const closeQRWorkflow = () => {
-    setQRScreenshotData('');
-    setQRLoginUrl('');
-    setStateFile('');
-    setSessionId('');
-    setSessionStarted(false);
-  };
-  const interactiveWorkflow = mediaAccountAuthWorkflow(platformNameValue, authState, sessionStarted, submitting);
-  const closeInteractiveWorkflow = () => {
-    setAuthState(null);
-    setSessionStarted(false);
-    setSessionId('');
-    setCaptchaCode('');
-    setSMSCode('');
-  };
-  const interactiveWorkflowOpen = canInteractiveLogin && Boolean(authState || sessionStarted);
-
-  return (
-    <>
-      <Dialog open={props.open} onClose={submitting ? undefined : props.onClose} fullWidth maxWidth="sm">
-        <DialogTitle>{platformNameValue}登录绑定</DialogTitle>
-        <DialogContent>
-          <Stack spacing={2} sx={{ pt: 1 }}>
-            {error && <Alert severity="error">{error}</Alert>}
-            {!canLogin && <Alert severity="warning">当前账号不支持服务端浏览器登录绑定。</Alert>}
-            {canLogin && (
-              <Alert severity="info">
-                {canInteractiveLogin
-                  ? `点击开始登录后，右侧工作流会接管${platformNameValue}手机号登录。验证码由你输入，系统不会保存验证码。`
-                  : `点击生成二维码后，请使用${platformNameValue}支持的 App 扫码并确认登录。确认后返回这里完成绑定。`}
-              </Alert>
-            )}
-            {account && (
-              <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 1 }}>
-                <InfoRow label="媒体账号" value={account.name} />
-                <InfoRow label="平台" value={platform?.name ?? account.platformId} />
-                <InfoRow label="状态" value={mediaAccountStatusLabel(account.status)} />
-              </Paper>
-            )}
-            {canQRLogin && (
-              <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
-                <Button variant="outlined" onClick={startLogin} disabled={submitting} sx={{ minWidth: 160 }}>
-                  生成二维码
-                </Button>
-                <Button variant="contained" onClick={completeLogin} disabled={submitting || !sessionStarted}>
-                  我已扫码确认
-                </Button>
-              </Stack>
-            )}
-            {canInteractiveLogin && (
-              <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
-                <Button variant="outlined" onClick={startInteractiveLogin} disabled={submitting} sx={{ minWidth: 160 }}>
-                  开始手机号登录
-                </Button>
-                <Button variant="text" onClick={refreshInteractiveLogin} disabled={submitting || !sessionStarted}>
-                  打开/刷新工作流
-                </Button>
-              </Stack>
-            )}
-          </Stack>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={props.onClose} disabled={submitting}>
-            取消
-          </Button>
-          {canQRLogin && (
-            <Button onClick={completeLogin} disabled={submitting || !sessionStarted} variant="contained">
-              完成绑定
-            </Button>
-          )}
-          {canInteractiveLogin && (
-            <Button onClick={startInteractiveLogin} disabled={submitting} variant="contained">
-              {sessionStarted ? '刷新工作流' : '开始登录'}
-            </Button>
-          )}
-        </DialogActions>
-      </Dialog>
-      <WorkflowDrawer
-        state={{
-          ...qrWorkflow,
-          open: qrWorkflowOpen,
-        }}
-        onClose={closeQRWorkflow}
-        emptyText="二维码登录会显示服务端浏览器、二维码截图和扫码确认步骤。"
-      >
-        <QRLoginWorkflowControls
-          platformName={platformNameValue}
-          qrScreenshotData={qrScreenshotData}
-          qrLoginUrl={qrLoginUrl}
-          sessionId={sessionId}
-          stateFile={stateFile}
-          submitting={submitting}
-          onGenerate={startLogin}
-          onComplete={completeLogin}
-        />
-      </WorkflowDrawer>
-      <WorkflowDrawer
-        state={{
-          ...interactiveWorkflow,
-          open: interactiveWorkflowOpen,
-        }}
-        onClose={closeInteractiveWorkflow}
-        emptyText="手机号登录会显示服务端浏览器、验证码和登录态检测步骤。"
-      >
-        <SohuPhoneLoginWorkflowControls
-          authState={authState}
-          platformName={platformNameValue}
-          phoneNumber={phoneNumber}
-          captchaCode={captchaCode}
-          smsCode={smsCode}
-          submitting={submitting}
-          onPhoneNumberChange={setPhoneNumber}
-          onCaptchaCodeChange={setCaptchaCode}
-          onSMSCodeChange={setSMSCode}
-          onSubmitPhone={() => sendInteractiveAction('submit_phone')}
-          onRefreshCaptcha={() => sendInteractiveAction('refresh_captcha')}
-          onSubmitCaptcha={() => sendInteractiveAction('submit_captcha')}
-          onSubmitSMSCode={() => sendInteractiveAction('submit_sms_code')}
-          onRefreshStatus={refreshInteractiveLogin}
-        />
-      </WorkflowDrawer>
-    </>
-  );
-}
-
-function interactiveLoginStatusLabel(value: string) {
-  const labels: Record<string, string> = {
-    starting: '启动浏览器',
-    phone_required: '等待手机号',
-    captcha_required: '等待图形验证码',
-    sms_code_required: '等待短信验证码',
-    manual_intervention_required: '需要人工验证',
-    profile_in_use: '浏览器会话占用',
-    action_failed: '操作失败',
-    debug_screenshot_ready: '调试截图已生成',
-    connected: '已连接',
-    expired: '已超时',
-  };
-  return labels[value] ?? value;
-}
-
-function mediaAccountQRWorkflow(platformName: string, qrScreenshotData: string, sessionStarted: boolean, submitting: boolean): WorkflowState {
-  return {
-    open: submitting || sessionStarted || Boolean(qrScreenshotData),
-    blocking: submitting,
-    title: `${platformName}二维码登录工作流`,
-    subtitle: qrScreenshotData ? '二维码已生成，等待扫码确认' : '服务端浏览器正在生成登录二维码',
-    steps: mediaAccountQRWorkflowSteps(qrScreenshotData, submitting),
-    warnings: [],
-  };
-}
-
-function mediaAccountQRWorkflowSteps(qrScreenshotData: string, submitting: boolean): WorkflowStep[] {
-  const hasQR = Boolean(qrScreenshotData);
-  const items: Array<{ id: string; label: string; summary: string }> = [
-    { id: 'start_browser', label: '启动服务端浏览器', summary: '为当前媒体账号打开持久化浏览器 profile。' },
-    { id: 'open_login', label: '打开登录页', summary: '访问平台登录页并等待页面稳定。' },
-    { id: 'capture_qr', label: '截取登录二维码', summary: '从页面中定位二维码区域并生成可展示截图。' },
-    { id: 'confirm_login', label: '等待扫码确认', summary: '用户扫码确认后，服务端检测平台登录态。' },
-  ];
-  const activeIndex = hasQR ? 3 : submitting ? 2 : 0;
-  return items.map((item, index) => ({
-    ...item,
-    status: hasQR && index < 3 ? 'succeeded' : index === activeIndex ? 'running' : index < activeIndex ? 'succeeded' : 'pending',
-    details: [],
-    warnings: [],
-  }));
-}
-
-function QRLoginWorkflowControls({
-  platformName,
-  qrScreenshotData,
-  qrLoginUrl,
-  sessionId,
-  stateFile,
-  submitting,
-  onGenerate,
-  onComplete,
-}: {
-  platformName: string;
-  qrScreenshotData: string;
-  qrLoginUrl: string;
-  sessionId: string;
-  stateFile: string;
-  submitting: boolean;
-  onGenerate: () => void;
-  onComplete: () => void;
-}) {
-  return (
-    <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 1 }}>
-      <Stack spacing={1.4} alignItems="stretch">
-        {qrScreenshotData ? (
-          <Box component="img" src={qrScreenshotData} alt={`${platformName}登录二维码`} sx={{ width: 240, height: 240, alignSelf: 'center' }} />
-        ) : (
-          <Alert severity="info">正在等待服务端浏览器返回二维码截图。</Alert>
-        )}
-        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
-          <Button variant="outlined" onClick={onGenerate} disabled={submitting}>
-            重新生成
-          </Button>
-          <Button variant="contained" onClick={onComplete} disabled={submitting || !sessionId}>
-            我已扫码确认
-          </Button>
-        </Stack>
-        {sessionId && (
-          <Typography variant="caption" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
-            {sessionId}
-          </Typography>
-        )}
-        {stateFile && (
-          <Typography variant="caption" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
-            {stateFile}
-          </Typography>
-        )}
-        {qrLoginUrl && (
-          <Link href={qrLoginUrl} target="_blank" rel="noreferrer" variant="body2">
-            打开登录链接
-          </Link>
-        )}
-      </Stack>
-    </Paper>
-  );
-}
-
-function mediaAccountAuthWorkflow(platformName: string, authState: MediaAccountAuthState | null, sessionStarted: boolean, submitting: boolean): WorkflowState {
-  const steps = mediaAccountAuthWorkflowSteps(authState, submitting);
-  return {
-    open: sessionStarted || Boolean(authState),
-    blocking: submitting,
-    title: `${platformName}登录工作流`,
-    subtitle: authState?.message || (sessionStarted ? '服务端浏览器正在执行登录步骤' : '等待启动登录会话'),
-    steps,
-    warnings: authState?.warnings ?? [],
-  };
-}
-
-function mediaAccountAuthWorkflowSteps(authState: MediaAccountAuthState | null, submitting: boolean): WorkflowStep[] {
-  const status = authState?.status ?? 'starting';
-  const base: Array<{ id: string; label: string; summary: string }> = [
-    { id: 'start_browser', label: '启动服务端浏览器', summary: '打开平台登录页并保持浏览器 profile。' },
-    { id: 'submit_phone', label: '提交手机号', summary: '等待用户输入手机号后写入页面。' },
-    { id: 'captcha', label: '读取图形验证码', summary: '从平台页面截取图形验证码并等待用户输入。' },
-    { id: 'sms', label: '输入短信验证码', summary: '提交图形验证码并等待用户输入手机收到的验证码。' },
-    { id: 'confirm_login', label: '确认登录态', summary: '提交短信验证码并检测平台登录状态。' },
-  ];
-  const activeIndex = mediaAccountAuthActiveStepIndex(status);
-  return base.map((step, index) => {
-    const failed = status === 'action_failed' || status === 'expired';
-    const intervention = status === 'manual_intervention_required' || status === 'profile_in_use';
-    return {
-      ...step,
-      status:
-        status === 'connected'
-          ? 'succeeded'
-          : failed && index === activeIndex
-            ? 'failed'
-            : intervention && index === activeIndex
-              ? 'running'
-              : index < activeIndex
-                ? 'succeeded'
-                : index === activeIndex
-                  ? submitting ? 'running' : 'running'
-                  : 'pending',
-      details: index === activeIndex && authState?.message ? [authState.message] : [],
-      warnings: index === activeIndex && failed && authState?.message ? [authState.message] : [],
-    };
-  });
-}
-
-function mediaAccountAuthActiveStepIndex(status: string) {
-  if (status === 'starting' || status === 'profile_in_use') {
-    return 0;
-  }
-  if (status === 'phone_required') {
-    return 1;
-  }
-  if (status === 'captcha_required') {
-    return 2;
-  }
-  if (status === 'sms_code_required') {
-    return 3;
-  }
-  if (status === 'manual_intervention_required' || status === 'action_failed' || status === 'expired') {
-    return 4;
-  }
-  if (status === 'connected') {
-    return 4;
-  }
-  return 0;
-}
-
-function SohuPhoneLoginWorkflowControls({
-  authState,
-  platformName,
-  phoneNumber,
-  captchaCode,
-  smsCode,
-  submitting,
-  onPhoneNumberChange,
-  onCaptchaCodeChange,
-  onSMSCodeChange,
-  onSubmitPhone,
-  onRefreshCaptcha,
-  onSubmitCaptcha,
-  onSubmitSMSCode,
-  onRefreshStatus,
-}: {
-  authState: MediaAccountAuthState | null;
-  platformName: string;
-  phoneNumber: string;
-  captchaCode: string;
-  smsCode: string;
-  submitting: boolean;
-  onPhoneNumberChange: (value: string) => void;
-  onCaptchaCodeChange: (value: string) => void;
-  onSMSCodeChange: (value: string) => void;
-  onSubmitPhone: () => void;
-  onRefreshCaptcha: () => void;
-  onSubmitCaptcha: () => void;
-  onSubmitSMSCode: () => void;
-  onRefreshStatus: () => void;
-}) {
-  if (!authState) {
-    return <Alert severity="info">点击开始登录后，服务端浏览器会进入手机号登录流程。</Alert>;
-  }
-
-  return (
-    <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 1 }}>
-      <Stack spacing={1.4}>
-        <InfoRow label="当前步骤" value={interactiveLoginStatusLabel(authState.status)} />
-        <Typography variant="body2" color="text.secondary">
-          {authState.message}
-        </Typography>
-        {authState.status === 'phone_required' && (
-          <Stack spacing={1}>
-            <TextField label="手机号" value={phoneNumber} onChange={(event) => onPhoneNumberChange(event.target.value)} fullWidth />
-            <Button variant="contained" onClick={onSubmitPhone} disabled={submitting || !phoneNumber.trim()}>
-              下一步
-            </Button>
-          </Stack>
-        )}
-        {authState.status === 'captcha_required' && (
-          <Stack spacing={1}>
-            {authState.captchaScreenshotData ? (
-              <Box
-                component="img"
-                src={authState.captchaScreenshotData}
-                alt={`${platformName}图形验证码`}
-                sx={{ width: 176, height: 70, objectFit: 'contain', border: '1px solid', borderColor: 'divider', borderRadius: 1 }}
-              />
-            ) : (
-              <Alert severity="warning">暂未读取到图形验证码，请刷新验证码或继续检测。</Alert>
-            )}
-            <TextField label="图形验证码" value={captchaCode} onChange={(event) => onCaptchaCodeChange(event.target.value)} fullWidth />
-            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
-              <Button variant="outlined" onClick={onRefreshCaptcha} disabled={submitting}>
-                刷新
-              </Button>
-              <Button variant="contained" onClick={onSubmitCaptcha} disabled={submitting || !captchaCode.trim()}>
-                发送短信
-              </Button>
-            </Stack>
-          </Stack>
-        )}
-        {authState.status === 'sms_code_required' && (
-          <Stack spacing={1}>
-            <TextField label="短信验证码" value={smsCode} onChange={(event) => onSMSCodeChange(event.target.value)} fullWidth />
-            <Button variant="contained" onClick={onSubmitSMSCode} disabled={submitting || !smsCode.trim()}>
-              完成登录
-            </Button>
-          </Stack>
-        )}
-        {authState.status === 'manual_intervention_required' && (
-          <Alert severity="warning">检测到滑块、风控或登录态未确认。请在服务端浏览器窗口完成验证，然后继续检测。</Alert>
-        )}
-        {authState.status === 'profile_in_use' && (
-          <Alert severity="warning">该账号已有浏览器会话正在运行。请回到已有登录窗口继续操作，或关闭占用后重新开始。</Alert>
-        )}
-        <Button variant="text" onClick={onRefreshStatus} disabled={submitting}>
-          继续检测
-        </Button>
-        <Typography variant="caption" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
-          {authState.stateFile}
-        </Typography>
-      </Stack>
-    </Paper>
   );
 }
 

@@ -32,6 +32,7 @@ type BrowserLoginStartRequest struct {
 	ProfileDir  string
 	LoginURL    string
 	StateFile   string
+	LeaseFile   string
 }
 
 type BrowserLoginStartResult struct {
@@ -42,9 +43,58 @@ type BrowserLoginStartResult struct {
 	QRSelector       string
 	ProfileDir       string
 	StateFile        string
+	LeaseFile        string
 	StartedAt        time.Time
+	LastCheckedAt    time.Time
 	RawStatus        map[string]any
 	AlreadyLoggedIn  bool
+}
+
+func ReadBrowserLoginStartState(stateFile string, profileDir string) (BrowserLoginStartResult, bool, error) {
+	statePath := firstNonEmpty(stateFile, BrowserLoginStateFile(profileDir))
+	if statePath == "" {
+		return BrowserLoginStartResult{}, false, nil
+	}
+	data, err := os.ReadFile(statePath)
+	if errors.Is(err, os.ErrNotExist) {
+		return BrowserLoginStartResult{}, false, nil
+	}
+	if err != nil {
+		return BrowserLoginStartResult{}, false, err
+	}
+
+	var state struct {
+		SessionID        string         `json:"sessionId"`
+		LoginURL         string         `json:"loginUrl"`
+		PageURL          string         `json:"pageUrl"`
+		ProfileDir       string         `json:"profileDir"`
+		StateFile        string         `json:"stateFile"`
+		LeaseFile        string         `json:"leaseFile"`
+		QRScreenshotData string         `json:"qrScreenshotData"`
+		QRSelector       string         `json:"qrSelector"`
+		StartedAt        time.Time      `json:"startedAt"`
+		LastCheckedAt    time.Time      `json:"lastCheckedAt"`
+		RawStatus        map[string]any `json:"rawStatus"`
+		AlreadyLoggedIn  bool           `json:"alreadyLoggedIn"`
+		LoggedIn         bool           `json:"loggedIn"`
+	}
+	if err := json.Unmarshal(data, &state); err != nil {
+		return BrowserLoginStartResult{}, false, err
+	}
+	return BrowserLoginStartResult{
+		SessionID:        state.SessionID,
+		LoginURL:         state.LoginURL,
+		PageURL:          state.PageURL,
+		QRScreenshotData: state.QRScreenshotData,
+		QRSelector:       state.QRSelector,
+		ProfileDir:       state.ProfileDir,
+		StateFile:        state.StateFile,
+		LeaseFile:        state.LeaseFile,
+		StartedAt:        state.StartedAt,
+		LastCheckedAt:    state.LastCheckedAt,
+		RawStatus:        state.RawStatus,
+		AlreadyLoggedIn:  state.AlreadyLoggedIn || state.LoggedIn,
+	}, true, nil
 }
 
 type BrowserLoginCompleteRequest struct {
@@ -97,7 +147,7 @@ func (s PlaywrightBrowserLoginService) Start(ctx context.Context, req BrowserLog
 	if strings.TrimSpace(req.ProfileDir) == "" {
 		return BrowserLoginStartResult{}, errors.New("browser profile dir is required")
 	}
-	args := s.baseArgs("watch", req.SessionID, req.ProfileDir, firstNonEmpty(req.LoginURL, s.LoginURL, DefaultLoginURL), req.StateFile)
+	args := s.baseArgs("watch", req.SessionID, req.ProfileDir, firstNonEmpty(req.LoginURL, s.LoginURL, DefaultLoginURL), req.StateFile, req.LeaseFile)
 	out, err := s.startWatcher(ctx, args...)
 	if err != nil {
 		return BrowserLoginStartResult{}, err
@@ -115,6 +165,9 @@ func (s PlaywrightBrowserLoginService) Start(ctx context.Context, req BrowserLog
 	}
 	if result.StateFile == "" {
 		result.StateFile = BrowserLoginStateFile(req.ProfileDir)
+	}
+	if result.LeaseFile == "" {
+		result.LeaseFile = BrowserLoginLeaseFile(req.ProfileDir)
 	}
 	if result.LoginURL == "" {
 		result.LoginURL = firstNonEmpty(req.LoginURL, s.LoginURL, DefaultLoginURL)
@@ -156,7 +209,7 @@ func (s PlaywrightBrowserLoginService) Complete(ctx context.Context, req Browser
 		return result, nil
 	}
 
-	args := s.baseArgs("complete", req.SessionID, req.ProfileDir, firstNonEmpty(req.LoginURL, s.LoginURL, DefaultLoginURL), req.StateFile)
+	args := s.baseArgs("complete", req.SessionID, req.ProfileDir, firstNonEmpty(req.LoginURL, s.LoginURL, DefaultLoginURL), req.StateFile, "")
 	out, err := s.run(ctx, args...)
 	if err != nil {
 		return BrowserLoginCompleteResult{}, err
@@ -184,7 +237,7 @@ func (s PlaywrightBrowserLoginService) Complete(ctx context.Context, req Browser
 	return result, nil
 }
 
-func (s PlaywrightBrowserLoginService) baseArgs(action string, sessionID string, profileDir string, loginURL string, stateFile string) []string {
+func (s PlaywrightBrowserLoginService) baseArgs(action string, sessionID string, profileDir string, loginURL string, stateFile string, leaseFile string) []string {
 	args := []string{
 		s.scriptPath(),
 		"--action", action,
@@ -193,6 +246,9 @@ func (s PlaywrightBrowserLoginService) baseArgs(action string, sessionID string,
 		"--login-url", loginURL,
 		"--qr-selector", firstNonEmpty(s.QRSelector, DefaultLoginSelector),
 		"--state-file", firstNonEmpty(stateFile, BrowserLoginStateFile(profileDir)),
+	}
+	if leasePath := firstNonEmpty(leaseFile, BrowserLoginLeaseFile(profileDir)); leasePath != "" {
+		args = append(args, "--lease-file", leasePath)
 	}
 	if chromePath := strings.TrimSpace(s.ChromePath); chromePath != "" {
 		args = append(args, "--chrome-path", chromePath)
@@ -318,6 +374,13 @@ func BrowserLoginStateFile(profileDir string) string {
 		return ""
 	}
 	return filepath.Join(profileDir, "geopress-login-state.json")
+}
+
+func BrowserLoginLeaseFile(profileDir string) string {
+	if strings.TrimSpace(profileDir) == "" {
+		return ""
+	}
+	return filepath.Join(profileDir, "geopress-login-lease.json")
 }
 
 func (s PlaywrightBrowserLoginService) run(ctx context.Context, args ...string) ([]byte, error) {

@@ -27,7 +27,6 @@ import KeyOutlinedIcon from '@mui/icons-material/KeyOutlined';
 import LogoutOutlinedIcon from '@mui/icons-material/LogoutOutlined';
 import ManageAccountsOutlinedIcon from '@mui/icons-material/ManageAccountsOutlined';
 import CampaignOutlinedIcon from '@mui/icons-material/CampaignOutlined';
-import GavelOutlinedIcon from '@mui/icons-material/GavelOutlined';
 import HubOutlinedIcon from '@mui/icons-material/HubOutlined';
 import LocalMallOutlinedIcon from '@mui/icons-material/LocalMallOutlined';
 import GroupsOutlinedIcon from '@mui/icons-material/GroupsOutlined';
@@ -82,8 +81,7 @@ const navItems: NavItem[] = [
   { key: 'campaigns', label: '战役', icon: <CampaignOutlinedIcon /> },
   { key: 'creators', label: '达人合作', icon: <GroupsOutlinedIcon /> },
   { key: 'skillPackages', label: '技能包', icon: <LocalMallOutlinedIcon /> },
-  { key: 'brandCompliance', label: '合规报告', icon: <GavelOutlinedIcon /> },
-  { key: 'generate', label: 'AI 生成', icon: <ArticleOutlinedIcon /> },
+  { key: 'generate', label: 'AI 创作', icon: <ArticleOutlinedIcon /> },
   { key: 'contents', label: '内容', icon: <AccountTreeOutlinedIcon /> },
   { key: 'schedules', label: '计划', icon: <ScheduleOutlinedIcon /> },
   { key: 'jobs', label: '任务', icon: <PublishOutlinedIcon /> },
@@ -113,7 +111,7 @@ const workspaceTourSteps: OnboardingTourStep[] = [
     targetId: 'nav-knowledge',
     fallbackTargetId: 'mobile-nav-menu',
     placement: 'bottom',
-    content: '进入知识库，先创建知识库包，再上传文件或创建文本资产。AI 生成时会从知识资产片段里检索上下文。',
+    content: '进入知识库，先创建知识库包，再上传文件或创建文本资产。AI 创作时会从知识资产片段里检索上下文。',
   },
   {
     id: 'knowledge-base',
@@ -147,11 +145,11 @@ const workspaceTourSteps: OnboardingTourStep[] = [
   },
   {
     id: 'generate',
-    title: 'Step 7：关键词生成',
+    title: 'Step 7：AI 创作',
     targetId: 'generate-start',
     fallbackTargetId: 'assistant-generate',
     placement: 'bottom',
-    content: '进入 AI 生成，输入关键词并选择知识库包。系统会按后台配置的生成链路产出草稿和 Thinking 过程。',
+    content: '进入 AI 创作，输入关键词并选择知识库包。系统会按后台配置的生成链路产出草稿和 Thinking 过程。',
   },
   {
     id: 'publish',

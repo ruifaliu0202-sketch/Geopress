@@ -1554,10 +1554,10 @@ function AccountsView({
 function GenerateView({ data, openDialog }: { data: WorkspaceData; openDialog: (dialog: DialogKey) => void }) {
   return (
     <Section
-      title="关键词生成文章"
+      title="AI 创作"
       action={
         <Button startIcon={<PsychologyAltOutlinedIcon />} variant="contained" onClick={() => openDialog('generate')} data-tour-id="generate-start">
-          开始生成
+          开始创作
         </Button>
       }
     >

@@ -36,6 +36,7 @@ type InteractiveLoginStartRequest struct {
 	ProfileDir  string
 	StateFile   string
 	CommandFile string
+	LeaseFile   string
 }
 
 type InteractiveLoginActionRequest struct {
@@ -55,6 +56,7 @@ type InteractiveLoginState struct {
 	ProfileDir            string         `json:"profileDir"`
 	StateFile             string         `json:"stateFile"`
 	CommandFile           string         `json:"commandFile,omitempty"`
+	LeaseFile             string         `json:"leaseFile,omitempty"`
 	Status                string         `json:"status"`
 	Message               string         `json:"message"`
 	LoggedIn              bool           `json:"loggedIn"`
@@ -77,7 +79,8 @@ func (s InteractiveLoginService) Start(ctx context.Context, req InteractiveLogin
 	}
 	stateFile := firstNonEmpty(req.StateFile, BrowserLoginStateFile(req.ProfileDir))
 	commandFile := firstNonEmpty(req.CommandFile, BrowserLoginCommandFile(req.ProfileDir))
-	args := s.baseArgs("watch", req.SessionID, req.ProfileDir, stateFile, commandFile)
+	leaseFile := firstNonEmpty(req.LeaseFile, BrowserLoginLeaseFile(req.ProfileDir))
+	args := s.baseArgs("watch", req.SessionID, req.ProfileDir, stateFile, commandFile, leaseFile)
 	out, err := s.startWatcher(ctx, args...)
 	if err != nil {
 		return InteractiveLoginState{}, err
@@ -86,7 +89,7 @@ func (s InteractiveLoginService) Start(ctx context.Context, req InteractiveLogin
 	if err := json.Unmarshal(out, &state); err != nil {
 		return InteractiveLoginState{}, fmt.Errorf("decode interactive login initial state: %w", err)
 	}
-	return s.withDefaults(req.SessionID, req.ProfileDir, stateFile, commandFile, state), nil
+	return s.withDefaults(req.SessionID, req.ProfileDir, stateFile, commandFile, leaseFile, state), nil
 }
 
 func (s InteractiveLoginService) State(_ context.Context, sessionID string, profileDir string, stateFile string, commandFile string) (InteractiveLoginState, bool, error) {
@@ -105,7 +108,7 @@ func (s InteractiveLoginService) State(_ context.Context, sessionID string, prof
 	if err := json.Unmarshal(data, &state); err != nil {
 		return InteractiveLoginState{}, false, err
 	}
-	return s.withDefaults(sessionID, profileDir, statePath, firstNonEmpty(commandFile, BrowserLoginCommandFile(profileDir)), state), true, nil
+	return s.withDefaults(sessionID, profileDir, statePath, firstNonEmpty(commandFile, BrowserLoginCommandFile(profileDir)), BrowserLoginLeaseFile(profileDir), state), true, nil
 }
 
 func (s InteractiveLoginService) Action(ctx context.Context, profileDir string, stateFile string, commandFile string, req InteractiveLoginActionRequest) (InteractiveLoginState, bool, error) {
@@ -170,7 +173,7 @@ func (s InteractiveLoginService) Action(ctx context.Context, profileDir string, 
 	return InteractiveLoginState{}, false, nil
 }
 
-func (s InteractiveLoginService) baseArgs(action string, sessionID string, profileDir string, stateFile string, commandFile string) []string {
+func (s InteractiveLoginService) baseArgs(action string, sessionID string, profileDir string, stateFile string, commandFile string, leaseFile string) []string {
 	args := []string{
 		s.scriptPath(),
 		"--action", action,
@@ -179,6 +182,9 @@ func (s InteractiveLoginService) baseArgs(action string, sessionID string, profi
 		"--login-url", s.LoginURL,
 		"--state-file", stateFile,
 		"--command-file", commandFile,
+	}
+	if leasePath := firstNonEmpty(leaseFile, BrowserLoginLeaseFile(profileDir)); leasePath != "" {
+		args = append(args, "--lease-file", leasePath)
 	}
 	if chromePath := strings.TrimSpace(s.ChromePath); chromePath != "" {
 		args = append(args, "--chrome-path", chromePath)
@@ -228,7 +234,7 @@ func (s InteractiveLoginService) startWatcher(ctx context.Context, args ...strin
 	return line, nil
 }
 
-func (s InteractiveLoginService) withDefaults(sessionID string, profileDir string, stateFile string, commandFile string, state InteractiveLoginState) InteractiveLoginState {
+func (s InteractiveLoginService) withDefaults(sessionID string, profileDir string, stateFile string, commandFile string, leaseFile string, state InteractiveLoginState) InteractiveLoginState {
 	if state.SessionID == "" {
 		state.SessionID = sessionID
 	}
@@ -246,6 +252,9 @@ func (s InteractiveLoginService) withDefaults(sessionID string, profileDir strin
 	}
 	if state.CommandFile == "" {
 		state.CommandFile = commandFile
+	}
+	if state.LeaseFile == "" {
+		state.LeaseFile = leaseFile
 	}
 	if state.AllowedActions == nil {
 		state.AllowedActions = []string{}
@@ -275,6 +284,13 @@ func BrowserLoginCommandFile(profileDir string) string {
 		return ""
 	}
 	return filepath.Join(profileDir, "geopress-login-command.json")
+}
+
+func BrowserLoginLeaseFile(profileDir string) string {
+	if strings.TrimSpace(profileDir) == "" {
+		return ""
+	}
+	return filepath.Join(profileDir, "geopress-login-lease.json")
 }
 
 func readFirstLine(reader io.Reader, timeout time.Duration) ([]byte, error) {

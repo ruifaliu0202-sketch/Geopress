@@ -19,6 +19,14 @@ const (
 	mediaAuthStrategyKindPhoneSMSBrowser mediaAuthStrategyKind = "phone_sms_browser"
 )
 
+const (
+	qrBrowserLoginSessionTTL        = 5 * time.Minute
+	phoneSMSBrowserLoginSessionTTL  = 12 * time.Minute
+	qrBrowserLoginMaxLifetime       = 15 * time.Minute
+	phoneSMSBrowserLoginMaxLifetime = 20 * time.Minute
+	loginSessionHeartbeatStaleAfter = 30 * time.Second
+)
+
 var (
 	errUnsupportedBrowserLogin     = errors.New("browser login is not supported by this authorization strategy")
 	errUnsupportedInteractiveLogin = errors.New("interactive login is not supported by this authorization strategy")
@@ -200,6 +208,58 @@ func (h *WorkspaceHandler) mediaAuthStrategyRegistry() mediaAuthStrategyRegistry
 	}
 }
 
-func loginSessionExpiresAt(now time.Time) time.Time {
-	return now.Add(5 * time.Minute)
+func loginSessionExpiresAt(now time.Time, strategy mediaAuthStrategy) time.Time {
+	return now.Add(loginSessionTTLForStrategy(strategy))
+}
+
+func loginSessionTTLForStrategy(strategy mediaAuthStrategy) time.Duration {
+	if strategy == nil {
+		return qrBrowserLoginSessionTTL
+	}
+	return loginSessionTTLForStrategyKind(strategy.Kind())
+}
+
+func loginSessionTTLForStrategyKind(kind mediaAuthStrategyKind) time.Duration {
+	switch kind {
+	case mediaAuthStrategyKindPhoneSMSBrowser:
+		// 手机/SMS watcher 默认约 10 分钟，后端多留 2 分钟缓冲，避免浏览器仍占用 profile 时会话已过期。
+		return phoneSMSBrowserLoginSessionTTL
+	default:
+		return qrBrowserLoginSessionTTL
+	}
+}
+
+func loginSessionRenewedExpiresAt(now time.Time, session model.MediaAccountLoginSession, strategy mediaAuthStrategy) time.Time {
+	expiresAt := now.Add(loginSessionTTLForStrategy(strategy))
+	maxExpiresAt := session.CreatedAt.Add(loginSessionMaxLifetimeForStrategy(strategy))
+	if !session.CreatedAt.IsZero() && expiresAt.After(maxExpiresAt) {
+		return maxExpiresAt
+	}
+	return expiresAt
+}
+
+func loginSessionMaxLifetimeForStrategy(strategy mediaAuthStrategy) time.Duration {
+	if strategy == nil {
+		return qrBrowserLoginMaxLifetime
+	}
+	switch strategy.Kind() {
+	case mediaAuthStrategyKindPhoneSMSBrowser:
+		return phoneSMSBrowserLoginMaxLifetime
+	default:
+		return qrBrowserLoginMaxLifetime
+	}
+}
+
+func loginSessionTTLForStoredAccount(account model.MediaAccount) time.Duration {
+	if account.CredentialMeta != nil {
+		if kind := mediaAuthStrategyKind(strings.TrimSpace(account.CredentialMeta["authorizationStrategy"])); kind != "" {
+			return loginSessionTTLForStrategyKind(kind)
+		}
+	}
+	switch strings.TrimSpace(account.LoginMethod) {
+	case "phone":
+		return phoneSMSBrowserLoginSessionTTL
+	default:
+		return qrBrowserLoginSessionTTL
+	}
 }

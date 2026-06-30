@@ -87,6 +87,20 @@ func (db *DB) ExpireMediaAccountLoginSession(ctx context.Context, id string) err
 	return db.updateMediaAccountLoginSessionStatus(ctx, id, "expired")
 }
 
+func (db *DB) RenewMediaAccountLoginSession(ctx context.Context, id string, expiresAt time.Time) error {
+	if db == nil || db.conn == nil {
+		return nil
+	}
+	_, err := db.conn.ExecContext(ctx, `
+		UPDATE media_account_login_sessions
+		SET expires_at = $2,
+		    updated_at = $3
+		WHERE id = $1
+		  AND status = 'active'
+	`, id, expiresAt, time.Now().UTC())
+	return err
+}
+
 func (db *DB) updateMediaAccountLoginSessionStatus(ctx context.Context, id string, status string) error {
 	if db == nil || db.conn == nil {
 		return nil

@@ -1538,7 +1538,8 @@ func (db *DB) SaveKnowledgeChunk(ctx context.Context, item model.KnowledgeChunk)
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `
+	var persistedChunkID string
+	err = tx.QueryRowContext(ctx, `
 		INSERT INTO knowledge_chunks (
 			id,
 			asset_id,
@@ -1557,10 +1558,8 @@ func (db *DB) SaveKnowledgeChunk(ctx context.Context, item model.KnowledgeChunk)
 			updated_at
 		)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::text[], $10::jsonb, $11, $12, $13, $14, $15)
-		ON CONFLICT (id) DO UPDATE SET
-			asset_id = EXCLUDED.asset_id,
+		ON CONFLICT (asset_id, chunk_index) DO UPDATE SET
 			workspace_id = EXCLUDED.workspace_id,
-			chunk_index = EXCLUDED.chunk_index,
 			title = EXCLUDED.title,
 			content = EXCLUDED.content,
 			search_text = EXCLUDED.search_text,
@@ -1571,6 +1570,7 @@ func (db *DB) SaveKnowledgeChunk(ctx context.Context, item model.KnowledgeChunk)
 			embedding_status = EXCLUDED.embedding_status,
 			embedding_error = EXCLUDED.embedding_error,
 			updated_at = EXCLUDED.updated_at
+		RETURNING id
 	`, item.ID,
 		item.AssetID,
 		item.WorkspaceID,
@@ -1586,11 +1586,11 @@ func (db *DB) SaveKnowledgeChunk(ctx context.Context, item model.KnowledgeChunk)
 		item.EmbeddingError,
 		updatedAt,
 		updatedAt,
-	)
+	).Scan(&persistedChunkID)
 	if err != nil {
 		return err
 	}
-	if err = replaceKnowledgeChunkBases(ctx, tx, item.ID, item.WorkspaceID, item.KnowledgeBaseIDs); err != nil {
+	if err = replaceKnowledgeChunkBases(ctx, tx, persistedChunkID, item.WorkspaceID, item.KnowledgeBaseIDs); err != nil {
 		return err
 	}
 	return tx.Commit()

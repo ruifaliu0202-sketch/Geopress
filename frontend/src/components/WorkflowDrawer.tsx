@@ -69,13 +69,13 @@ export function WorkflowDrawer({
             <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={1}>
               <Box sx={{ minWidth: 0 }}>
                 <Typography variant="h2" sx={{ overflowWrap: 'anywhere' }}>
-                  {state.title || 'Workflow'}
+                  {state.title || '进度面板'}
                 </Typography>
                 <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
                   {state.subtitle || '等待执行'}
                 </Typography>
               </Box>
-              <IconButton onClick={onClose} aria-label="关闭工作流" disabled={state.blocking}>
+              <IconButton onClick={onClose} aria-label="关闭面板" disabled={state.blocking}>
                 <CloseIcon />
               </IconButton>
             </Stack>

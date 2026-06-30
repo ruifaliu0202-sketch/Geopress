@@ -95,10 +95,8 @@ SELECT
     ki.updated_at
 FROM knowledge_items ki
 JOIN knowledge_assets ka ON ka.id = 'kba_legacy_' || ki.id
-ON CONFLICT (id) DO UPDATE SET
-    asset_id = EXCLUDED.asset_id,
+ON CONFLICT (asset_id, chunk_index) DO UPDATE SET
     workspace_id = EXCLUDED.workspace_id,
-    chunk_index = EXCLUDED.chunk_index,
     title = EXCLUDED.title,
     content = EXCLUDED.content,
     search_text = EXCLUDED.search_text,
@@ -109,11 +107,13 @@ ON CONFLICT (id) DO UPDATE SET
 
 INSERT INTO knowledge_chunk_bases (chunk_id, knowledge_base_id, workspace_id)
 SELECT
-    'kbc_legacy_' || kib.knowledge_item_id || '_0000',
+    kc.id,
     kib.knowledge_base_id,
     kib.workspace_id
 FROM knowledge_item_bases kib
-JOIN knowledge_chunks kc ON kc.id = 'kbc_legacy_' || kib.knowledge_item_id || '_0000'
+JOIN knowledge_chunks kc
+    ON kc.asset_id = 'kba_legacy_' || kib.knowledge_item_id
+   AND kc.chunk_index = 0
 JOIN knowledge_bases kb ON kb.id = kib.knowledge_base_id AND kb.workspace_id = kib.workspace_id
 ON CONFLICT DO NOTHING;
 

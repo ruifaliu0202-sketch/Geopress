@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -14,6 +14,7 @@ export async function runBrowserLogin(config) {
   const qrWaitMs = Number(args['qr-wait-ms'] || config.qrWaitMs || 15000);
   const chromePath = args['chrome-path'] || undefined;
   const stateFile = args['state-file'] ? path.resolve(args['state-file']) : path.join(profileDir, 'geopress-login-state.json');
+  const leaseFile = args['lease-file'] ? path.resolve(args['lease-file']) : path.join(profileDir, 'geopress-login-lease.json');
   const watchTimeoutMs = Number(args['watch-timeout-ms'] || 5 * 60 * 1000);
   const pollMs = Number(args['poll-ms'] || 1000);
   const headless = !['0', 'false', 'no'].includes(String(process.env.GEOPRESS_BROWSER_HEADLESS || 'true').toLowerCase());
@@ -35,7 +36,7 @@ export async function runBrowserLogin(config) {
 
   try {
     const page = context.pages()[0] ?? (await context.newPage());
-    const runtime = { ...config, action, sessionId, profileDir, loginUrl, qrSelector, qrWaitMs, stateFile, watchTimeoutMs, pollMs };
+    const runtime = { ...config, action, sessionId, profileDir, loginUrl, qrSelector, qrWaitMs, stateFile, leaseFile, watchTimeoutMs, pollMs };
     if (action === 'start') {
       const result = await startLogin(page, runtime);
       console.log(JSON.stringify(result));
@@ -103,15 +104,17 @@ async function watchLogin(page, config) {
     return;
   }
 
-  const deadline = Date.now() + config.watchTimeoutMs;
+  let deadline = Date.now() + config.watchTimeoutMs;
   while (Date.now() < deadline) {
     await page.waitForTimeout(config.pollMs);
+    deadline = Math.max(deadline, await readLeaseDeadline(config, deadline));
     const status = await loginStatus(page, config);
     const nextState = {
       sessionId: config.sessionId,
       loginUrl: config.loginUrl,
       pageUrl: status.pageUrl,
       profileDir: config.profileDir,
+      leaseFile: config.leaseFile,
       platform: config.platform,
       loggedIn: status.loggedIn,
       lastCheckedAt: new Date().toISOString(),
@@ -132,6 +135,7 @@ async function watchLogin(page, config) {
     loginUrl: config.loginUrl,
     pageUrl: page.url(),
     profileDir: config.profileDir,
+    leaseFile: config.leaseFile,
     platform: config.platform,
     loggedIn: false,
     timedOut: true,
@@ -335,10 +339,11 @@ function baseResult(page, config, overrides) {
   return {
     sessionId: config.sessionId,
     loginUrl: config.loginUrl,
-    pageUrl: page.url(),
-    profileDir: config.profileDir,
-    stateFile: config.stateFile,
-    platform: config.platform,
+	    pageUrl: page.url(),
+	    profileDir: config.profileDir,
+	    stateFile: config.stateFile,
+	    leaseFile: config.leaseFile,
+	    platform: config.platform,
     startedAt: new Date().toISOString(),
     rawStatus: {
       url: page.url(),
@@ -353,7 +358,24 @@ async function safeTitle(page) {
 
 async function writeLoginState(config, value) {
   await mkdir(path.dirname(config.stateFile), { recursive: true });
-  await writeFile(config.stateFile, JSON.stringify({ ...value, stateFile: config.stateFile }, null, 2), 'utf8');
+  await writeFile(config.stateFile, JSON.stringify({ ...value, stateFile: config.stateFile, leaseFile: config.leaseFile }, null, 2), 'utf8');
+}
+
+async function readLeaseDeadline(config, fallbackDeadline) {
+  try {
+    const raw = await readFile(config.leaseFile, 'utf8');
+    const lease = JSON.parse(raw);
+    if (lease.sessionId && lease.sessionId !== config.sessionId) {
+      return fallbackDeadline;
+    }
+    const expiresAt = Date.parse(String(lease.expiresAt || ''));
+    if (!Number.isFinite(expiresAt)) {
+      return fallbackDeadline;
+    }
+    return expiresAt;
+  } catch {
+    return fallbackDeadline;
+  }
 }
 
 async function importPlaywright() {

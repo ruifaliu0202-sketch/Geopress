@@ -14,6 +14,7 @@ const loginUrl = args['login-url'] || process.env.GEOPRESS_SOHU_LOGIN_URL || 'ht
 const chromePath = args['chrome-path'] || undefined;
 const stateFile = args['state-file'] ? path.resolve(args['state-file']) : path.join(profileDir, 'geopress-login-state.json');
 const commandFile = args['command-file'] ? path.resolve(args['command-file']) : path.join(profileDir, 'geopress-login-command.json');
+const leaseFile = args['lease-file'] ? path.resolve(args['lease-file']) : path.join(profileDir, 'geopress-login-lease.json');
 const debugDir = args['debug-dir'] ? path.resolve(args['debug-dir']) : path.join(profileDir, 'debug-screenshots');
 const watchTimeoutMs = Number(args['watch-timeout-ms'] || 10 * 60 * 1000);
 const pollMs = Number(args['poll-ms'] || 800);
@@ -95,10 +96,11 @@ try {
   await writeAndPrintState(page, 'phone_required', '请输入搜狐号绑定手机号', { allowedActions: ['submit_phone'] });
   }
 
-  const deadline = Date.now() + watchTimeoutMs;
+  let deadline = Date.now() + watchTimeoutMs;
   let finished = false;
   while (Date.now() < deadline) {
     await page.waitForTimeout(pollMs);
+    deadline = Math.max(deadline, await readLeaseDeadline(deadline));
 
     const loggedIn = await isLoggedIn(page);
     if (loggedIn) {
@@ -120,6 +122,8 @@ try {
         rawStatus: blankState,
       }, false);
     }
+
+    await refreshStateHeartbeat(page);
 
     const command = await readCommand();
     if (!command) {
@@ -586,6 +590,18 @@ async function writeAndPrintRawState(state) {
   process.stdout.write(`${JSON.stringify(state)}\n`);
 }
 
+async function refreshStateHeartbeat(page) {
+  const state = await readState();
+  if (!isReusableExistingState(state)) {
+    return;
+  }
+  await writeState({
+    ...state,
+    pageUrl: page.url(),
+    lastCheckedAt: new Date().toISOString(),
+  });
+}
+
 function baseState(status, message) {
   return {
     sessionId,
@@ -595,6 +611,7 @@ function baseState(status, message) {
     profileDir,
     stateFile,
     commandFile,
+    leaseFile,
     status,
     message,
     loggedIn: status === 'connected',
@@ -609,6 +626,23 @@ function isReusableExistingState(state) {
     return false;
   }
   return Boolean(state.sessionId && state.status && !['expired', 'failed'].includes(state.status));
+}
+
+async function readLeaseDeadline(fallbackDeadline) {
+  try {
+    const raw = await readFile(leaseFile, 'utf8');
+    const lease = JSON.parse(raw);
+    if (lease.sessionId && lease.sessionId !== sessionId) {
+      return fallbackDeadline;
+    }
+    const expiresAt = Date.parse(String(lease.expiresAt || ''));
+    if (!Number.isFinite(expiresAt)) {
+      return fallbackDeadline;
+    }
+    return expiresAt;
+  } catch {
+    return fallbackDeadline;
+  }
 }
 
 function isProfileInUseError(error) {

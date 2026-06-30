@@ -8,6 +8,8 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -2782,8 +2784,10 @@ func TestXiaohongshuBrowserLoginFlow(t *testing.T) {
 	sendReq.Header.Set("X-Workspace-ID", "wks_personal")
 	sendReq.Header.Set("Content-Type", "application/json")
 
+	sendStartedAt := time.Now().UTC()
 	sendRec := httptest.NewRecorder()
 	router.ServeHTTP(sendRec, sendReq)
+	sendFinishedAt := time.Now().UTC()
 	if sendRec.Code != http.StatusOK {
 		t.Fatalf("send status = %d, want %d, body = %s", sendRec.Code, http.StatusOK, sendRec.Body.String())
 	}
@@ -2792,10 +2796,12 @@ func TestXiaohongshuBrowserLoginFlow(t *testing.T) {
 		Account          model.MediaAccount `json:"account"`
 		QRScreenshotData string             `json:"qrScreenshotData"`
 		SessionID        string             `json:"sessionId"`
+		ExpiresAt        time.Time          `json:"expiresAt"`
 	}
 	if err := json.Unmarshal(sendRec.Body.Bytes(), &sendResponse); err != nil {
 		t.Fatalf("unmarshal send response: %v", err)
 	}
+	assertLoginSessionExpiresAtNearTTL(t, sendResponse.ExpiresAt, sendStartedAt, sendFinishedAt, 5*time.Minute)
 	if sendResponse.Account.Status != "qr_waiting" {
 		t.Fatalf("status after send = %q, want qr_waiting", sendResponse.Account.Status)
 	}
@@ -2828,6 +2834,36 @@ func TestXiaohongshuBrowserLoginFlow(t *testing.T) {
 	if verified.CredentialMeta["qrLoginCompletedAt"] == "" {
 		t.Fatal("expected qrLoginCompletedAt metadata")
 	}
+}
+
+func TestXiaohongshuBrowserLoginStartReusesActiveSession(t *testing.T) {
+	router, handler := testWorkspaceRouterWithHandler()
+	startCalls := 0
+	handler.browserLogin = fakeBrowserLoginService{startCalls: &startCalls}
+
+	account := createXiaohongshuAccount(t, router)
+	first := startXiaohongshuBrowserLoginForTest(t, router, account.ID)
+	second := startXiaohongshuBrowserLoginForTest(t, router, account.ID)
+
+	if startCalls != 1 {
+		t.Fatalf("browser login Start called %d times, want 1", startCalls)
+	}
+	if first.SessionID == "" || second.SessionID != first.SessionID {
+		t.Fatalf("expected reused session id, first=%q second=%q", first.SessionID, second.SessionID)
+	}
+	if !second.Reused {
+		t.Fatal("second start reused = false, want true")
+	}
+	if !second.Renewed {
+		t.Fatal("second start renewed = false, want true")
+	}
+	if !second.ExpiresAt.After(first.ExpiresAt) {
+		t.Fatalf("second expiresAt = %s, want after first %s", second.ExpiresAt, first.ExpiresAt)
+	}
+	if second.QRScreenshotData == "" {
+		t.Fatal("expected reused QR screenshot")
+	}
+	assertLoginLeaseForSession(t, xiaohongshu.BrowserLoginLeaseFile(browserProfilePath("wks_personal", account.ID)), second.SessionID)
 }
 
 func TestSohuPhoneSMSInteractiveLoginFlow(t *testing.T) {
@@ -2867,19 +2903,23 @@ func TestSohuPhoneSMSInteractiveLoginFlow(t *testing.T) {
 	startReq.Header.Set("Authorization", "Bearer demo-token")
 	startReq.Header.Set("X-Workspace-ID", "wks_personal")
 	startReq.Header.Set("Content-Type", "application/json")
+	startedAt := time.Now().UTC()
 	startRec := httptest.NewRecorder()
 	router.ServeHTTP(startRec, startReq)
+	finishedAt := time.Now().UTC()
 	if startRec.Code != http.StatusOK {
 		t.Fatalf("start status = %d, want %d, body = %s", startRec.Code, http.StatusOK, startRec.Body.String())
 	}
 	var startResponse struct {
 		SessionID string                                `json:"sessionId"`
 		Strategy  string                                `json:"strategy"`
+		ExpiresAt time.Time                             `json:"expiresAt"`
 		State     browserplatform.InteractiveLoginState `json:"state"`
 	}
 	if err := json.Unmarshal(startRec.Body.Bytes(), &startResponse); err != nil {
 		t.Fatalf("unmarshal start response: %v", err)
 	}
+	assertLoginSessionExpiresAtNearTTL(t, startResponse.ExpiresAt, startedAt, finishedAt, 12*time.Minute)
 	if startResponse.Strategy != string(mediaAuthStrategyKindPhoneSMSBrowser) || startResponse.State.Status != "phone_required" {
 		t.Fatalf("unexpected start response: %#v", startResponse)
 	}
@@ -2928,9 +2968,16 @@ func TestSohuPhoneSMSInteractiveLoginStartReusesActiveSession(t *testing.T) {
 	if !second.Reused {
 		t.Fatalf("second start reused = false, want true")
 	}
+	if !second.Renewed {
+		t.Fatalf("second start renewed = false, want true")
+	}
+	if !second.ExpiresAt.After(first.ExpiresAt) {
+		t.Fatalf("second expiresAt = %s, want after first %s", second.ExpiresAt, first.ExpiresAt)
+	}
 	if second.State.Status != "phone_required" {
 		t.Fatalf("second state status = %q, want phone_required", second.State.Status)
 	}
+	assertLoginLeaseForSession(t, browserplatform.BrowserLoginLeaseFile(browserProfilePath("wks_personal", account.ID)), second.SessionID)
 }
 
 func TestMediaAuthStrategyRegistryResolvesQRBrowserOnlyForBrowserAuthorization(t *testing.T) {
@@ -3052,7 +3099,9 @@ func createSohuPhoneAccount(t *testing.T, router *gin.Engine) model.MediaAccount
 type mediaAccountAuthStartTestResponse struct {
 	SessionID string                                `json:"sessionId"`
 	Strategy  string                                `json:"strategy"`
+	ExpiresAt time.Time                             `json:"expiresAt"`
 	Reused    bool                                  `json:"reused"`
+	Renewed   bool                                  `json:"renewed"`
 	State     browserplatform.InteractiveLoginState `json:"state"`
 }
 
@@ -3073,6 +3122,64 @@ func startSohuPhoneAuthForTest(t *testing.T, router *gin.Engine, accountID strin
 		t.Fatalf("unmarshal sohu phone auth start response: %v", err)
 	}
 	return response
+}
+
+type mediaAccountBrowserLoginStartTestResponse struct {
+	SessionID        string    `json:"sessionId"`
+	QRScreenshotData string    `json:"qrScreenshotData"`
+	ExpiresAt        time.Time `json:"expiresAt"`
+	Reused           bool      `json:"reused"`
+	Renewed          bool      `json:"renewed"`
+}
+
+func startXiaohongshuBrowserLoginForTest(t *testing.T, router *gin.Engine, accountID string) mediaAccountBrowserLoginStartTestResponse {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/media-accounts/%s/browser-login/start", accountID), bytes.NewBufferString(`{}`))
+	req.Header.Set("Authorization", "Bearer demo-token")
+	req.Header.Set("X-Workspace-ID", "wks_personal")
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("start xiaohongshu browser login status = %d, want %d, body = %s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+
+	var response mediaAccountBrowserLoginStartTestResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatalf("unmarshal xiaohongshu browser login start response: %v", err)
+	}
+	return response
+}
+
+func assertLoginLeaseForSession(t *testing.T, leaseFile string, sessionID string) {
+	t.Helper()
+	data, err := os.ReadFile(leaseFile)
+	if err != nil {
+		t.Fatalf("read login lease file: %v", err)
+	}
+	var lease struct {
+		SessionID string    `json:"sessionId"`
+		ExpiresAt time.Time `json:"expiresAt"`
+		RenewedAt time.Time `json:"renewedAt"`
+	}
+	if err := json.Unmarshal(data, &lease); err != nil {
+		t.Fatalf("unmarshal login lease: %v", err)
+	}
+	if lease.SessionID != sessionID {
+		t.Fatalf("lease sessionId = %q, want %q", lease.SessionID, sessionID)
+	}
+	if lease.ExpiresAt.IsZero() || lease.RenewedAt.IsZero() {
+		t.Fatalf("lease timestamps should be set: %#v", lease)
+	}
+}
+
+func assertLoginSessionExpiresAtNearTTL(t *testing.T, expiresAt time.Time, requestStartedAt time.Time, requestFinishedAt time.Time, ttl time.Duration) {
+	t.Helper()
+	lower := requestStartedAt.Add(ttl).Add(-2 * time.Second)
+	upper := requestFinishedAt.Add(ttl).Add(2 * time.Second)
+	if expiresAt.Before(lower) || expiresAt.After(upper) {
+		t.Fatalf("expiresAt = %s, want within [%s, %s] for TTL %s", expiresAt.Format(time.RFC3339Nano), lower.Format(time.RFC3339Nano), upper.Format(time.RFC3339Nano), ttl)
+	}
 }
 
 func createWorkspaceKnowledgeBase(t *testing.T, router *gin.Engine, name string) model.KnowledgeBase {
@@ -3244,16 +3351,46 @@ func testRouterForHandler(handler *WorkspaceHandler) *gin.Engine {
 	return router
 }
 
-type fakeBrowserLoginService struct{}
+type fakeBrowserLoginService struct {
+	startCalls *int
+}
 
-func (fakeBrowserLoginService) Start(_ context.Context, req xiaohongshu.BrowserLoginStartRequest) (xiaohongshu.BrowserLoginStartResult, error) {
+func (service fakeBrowserLoginService) Start(_ context.Context, req xiaohongshu.BrowserLoginStartRequest) (xiaohongshu.BrowserLoginStartResult, error) {
+	if service.startCalls != nil {
+		(*service.startCalls)++
+	}
+	stateFile := req.StateFile
+	if stateFile == "" {
+		stateFile = xiaohongshu.BrowserLoginStateFile(req.ProfileDir)
+	}
+	if stateFile != "" {
+		_ = os.MkdirAll(filepath.Dir(stateFile), 0o755)
+		state := map[string]any{
+			"sessionId":        req.SessionID,
+			"loginUrl":         xiaohongshu.DefaultLoginURL,
+			"pageUrl":          xiaohongshu.DefaultLoginURL,
+			"profileDir":       req.ProfileDir,
+			"stateFile":        stateFile,
+			"leaseFile":        xiaohongshu.BrowserLoginLeaseFile(req.ProfileDir),
+			"qrScreenshotData": "data:image/png;base64,test",
+			"startedAt":        time.Now().UTC().Format(time.RFC3339),
+			"lastCheckedAt":    time.Now().UTC().Format(time.RFC3339),
+			"loggedIn":         false,
+		}
+		if data, err := json.Marshal(state); err == nil {
+			_ = os.WriteFile(stateFile, data, 0o644)
+		}
+	}
 	return xiaohongshu.BrowserLoginStartResult{
 		SessionID:        req.SessionID,
 		LoginURL:         xiaohongshu.DefaultLoginURL,
 		PageURL:          xiaohongshu.DefaultLoginURL,
 		QRScreenshotData: "data:image/png;base64,test",
 		ProfileDir:       req.ProfileDir,
+		StateFile:        stateFile,
+		LeaseFile:        xiaohongshu.BrowserLoginLeaseFile(req.ProfileDir),
 		StartedAt:        time.Now().UTC(),
+		LastCheckedAt:    time.Now().UTC(),
 	}, nil
 }
 
@@ -3287,6 +3424,7 @@ func (service fakeInteractiveLoginService) Start(_ context.Context, req browserp
 		ProfileDir:     req.ProfileDir,
 		StateFile:      req.StateFile,
 		CommandFile:    req.CommandFile,
+		LeaseFile:      req.LeaseFile,
 		Status:         "phone_required",
 		Message:        "请输入搜狐号绑定手机号",
 		AllowedActions: []string{"submit_phone"},
@@ -3305,6 +3443,7 @@ func (fakeInteractiveLoginService) State(_ context.Context, sessionID string, pr
 		ProfileDir:     profileDir,
 		StateFile:      stateFile,
 		CommandFile:    commandFile,
+		LeaseFile:      browserplatform.BrowserLoginLeaseFile(profileDir),
 		Status:         "phone_required",
 		Message:        "请输入搜狐号绑定手机号",
 		AllowedActions: []string{"submit_phone"},
@@ -3322,6 +3461,7 @@ func (fakeInteractiveLoginService) Action(_ context.Context, profileDir string, 
 		ProfileDir:            profileDir,
 		StateFile:             stateFile,
 		CommandFile:           commandFile,
+		LeaseFile:             browserplatform.BrowserLoginLeaseFile(profileDir),
 		Status:                "captcha_required",
 		Message:               "请输入图形验证码",
 		CaptchaScreenshotData: "data:image/png;base64,test",

@@ -1616,10 +1616,13 @@ func (h *WorkspaceHandler) startMediaAccountBrowserLogin(c *gin.Context) {
 	var req startMediaAccountBrowserLoginRequest
 	_ = c.ShouldBindJSON(&req)
 
+	unlock := h.lockInteractiveLoginStart(workspaceID, accountID)
+	defer unlock()
+
 	now := time.Now().UTC()
-	expiresAt := loginSessionExpiresAt(now)
 	profileDir := browserProfilePath(workspaceID, accountID)
 	stateFile := browserplatform.BrowserLoginStateFile(profileDir)
+	leaseFile := browserplatform.BrowserLoginLeaseFile(profileDir)
 
 	h.mu.RLock()
 	account, accountOK := h.mediaAccountByID(workspaceID, accountID)
@@ -1644,6 +1647,42 @@ func (h *WorkspaceHandler) startMediaAccountBrowserLogin(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "media account does not support browser login"})
 		return
 	}
+	expiresAt := loginSessionExpiresAt(now, authStrategy)
+
+	if session, sessionOK, err := h.latestMediaAccountLoginSession(c.Request.Context(), workspaceID, accountID); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "media account login session lookup failed"})
+		return
+	} else if sessionOK && session.Status == "active" && now.Before(session.ExpiresAt) {
+		if loginResult, stateOK, err := xiaohongshu.ReadBrowserLoginStartState(session.StateFile, session.ProfileDir); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "media account login state lookup failed"})
+			return
+		} else if stateOK && browserLoginStartStateReusable(loginResult, now) {
+			renewedSession, err := h.renewMediaAccountLoginSession(c.Request.Context(), account, session, authStrategy, now)
+			if err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "media account login session renewal failed"})
+				return
+			}
+			session = renewedSession
+			if loginResult.SessionID == "" {
+				loginResult.SessionID = session.ID
+			}
+			if loginResult.LoginURL == "" {
+				loginResult.LoginURL = session.LoginURL
+			}
+			if loginResult.PageURL == "" {
+				loginResult.PageURL = session.LoginURL
+			}
+			if loginResult.ProfileDir == "" {
+				loginResult.ProfileDir = session.ProfileDir
+			}
+			if loginResult.StateFile == "" {
+				loginResult.StateFile = session.StateFile
+			}
+			h.respondMediaAccountBrowserLoginStarted(c, account, authStrategy, session.ExpiresAt, loginResult, true, true)
+			return
+		}
+	}
+
 	sessionID := fmt.Sprintf("%s_login_%d", strings.ReplaceAll(platform.Type, "-", "_"), now.UnixNano())
 
 	loginResult, err := authStrategy.StartBrowserLogin(c.Request.Context(), xiaohongshu.BrowserLoginStartRequest{
@@ -1652,6 +1691,7 @@ func (h *WorkspaceHandler) startMediaAccountBrowserLogin(c *gin.Context) {
 		SessionID:   sessionID,
 		ProfileDir:  profileDir,
 		StateFile:   stateFile,
+		LeaseFile:   leaseFile,
 	})
 	if err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
@@ -1675,7 +1715,9 @@ func (h *WorkspaceHandler) startMediaAccountBrowserLogin(c *gin.Context) {
 		account.CredentialMeta["browserProfile"] = loginResult.ProfileDir
 		account.CredentialMeta["browserLoginUrl"] = loginResult.LoginURL
 		account.CredentialMeta["browserLoginStateFile"] = loginResult.StateFile
+		account.CredentialMeta["browserLoginLeaseFile"] = firstNonEmptyString(loginResult.LeaseFile, browserplatform.BrowserLoginLeaseFile(loginResult.ProfileDir))
 		account.CredentialMeta["loginSessionId"] = loginResult.SessionID
+		account.CredentialMeta["loginSessionCreatedAt"] = now.Format(time.RFC3339)
 		account.CredentialMeta["loginSessionExpiresAt"] = expiresAt.Format(time.RFC3339)
 		account.Status = "qr_waiting"
 		if loginResult.AlreadyLoggedIn {
@@ -1712,18 +1754,12 @@ func (h *WorkspaceHandler) startMediaAccountBrowserLogin(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "media account login session was not persisted"})
 		return
 	}
+	if err := writeMediaAccountLoginLease(firstNonEmptyString(loginResult.LeaseFile, browserplatform.BrowserLoginLeaseFile(loginResult.ProfileDir)), loginResult.SessionID, expiresAt, now); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "media account login lease was not persisted"})
+		return
+	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"account":          updated,
-		"expiresAt":        expiresAt,
-		"mode":             "playwright_persistent_context",
-		"strategy":         authStrategy.Kind(),
-		"qrScreenshotData": loginResult.QRScreenshotData,
-		"qrLoginUrl":       loginResult.PageURL,
-		"sessionId":        loginResult.SessionID,
-		"browserProfile":   loginResult.ProfileDir,
-		"stateFile":        loginResult.StateFile,
-	})
+	h.respondMediaAccountBrowserLoginStarted(c, updated, authStrategy, expiresAt, loginResult, false, false)
 }
 
 func (h *WorkspaceHandler) completeMediaAccountBrowserLogin(c *gin.Context) {
@@ -1844,6 +1880,32 @@ func (h *WorkspaceHandler) completeMediaAccountBrowserLogin(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, updated)
+}
+
+func (h *WorkspaceHandler) respondMediaAccountBrowserLoginStarted(c *gin.Context, account model.MediaAccount, strategy mediaAuthStrategy, expiresAt time.Time, result xiaohongshu.BrowserLoginStartResult, reused bool, renewed bool) {
+	c.JSON(http.StatusOK, gin.H{
+		"account":          account,
+		"expiresAt":        expiresAt,
+		"mode":             "playwright_persistent_context",
+		"strategy":         strategy.Kind(),
+		"qrScreenshotData": result.QRScreenshotData,
+		"qrLoginUrl":       result.PageURL,
+		"sessionId":        result.SessionID,
+		"browserProfile":   result.ProfileDir,
+		"stateFile":        result.StateFile,
+		"reused":           reused,
+		"renewed":          renewed,
+	})
+}
+
+func browserLoginStartStateReusable(result xiaohongshu.BrowserLoginStartResult, now time.Time) bool {
+	if !result.AlreadyLoggedIn && result.QRScreenshotData == "" {
+		return false
+	}
+	if result.LastCheckedAt.IsZero() {
+		return true
+	}
+	return now.Sub(result.LastCheckedAt) <= loginSessionHeartbeatStaleAfter
 }
 
 func (h *WorkspaceHandler) ListContents(c *gin.Context) {
@@ -4076,6 +4138,42 @@ func (h *WorkspaceHandler) saveMediaAccountLoginSession(ctx context.Context, ite
 	return h.db.SaveMediaAccountLoginSession(dbCtx, item)
 }
 
+func (h *WorkspaceHandler) renewMediaAccountLoginSession(ctx context.Context, account model.MediaAccount, session model.MediaAccountLoginSession, strategy mediaAuthStrategy, now time.Time) (model.MediaAccountLoginSession, error) {
+	if session.CreatedAt.IsZero() {
+		session.CreatedAt = now
+	}
+	expiresAt := loginSessionRenewedExpiresAt(now, session, strategy)
+	session.ExpiresAt = expiresAt
+	session.UpdatedAt = now
+
+	if h.db != nil && h.db.SQL() != nil {
+		dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		if err := h.db.RenewMediaAccountLoginSession(dbCtx, session.ID, expiresAt); err != nil {
+			return model.MediaAccountLoginSession{}, err
+		}
+	}
+
+	updated, ok := h.updateMediaAccountLoginMetadata(session.WorkspaceID, session.AccountID, func(item *model.MediaAccount) {
+		item.CredentialMeta["loginSessionExpiresAt"] = expiresAt.Format(time.RFC3339)
+		item.CredentialMeta["loginSessionRenewedAt"] = now.Format(time.RFC3339)
+		item.CredentialMeta["browserLoginLeaseFile"] = loginSessionLeaseFile(session, account)
+		item.LastCheckedAt = now
+	})
+	if ok {
+		account = updated
+		if err := h.saveMediaAccount(ctx, updated); err != nil {
+			return model.MediaAccountLoginSession{}, err
+		}
+	}
+
+	// Node watcher 的 deadline 在进程内维护；只更新 DB 会再次造成后端与浏览器进程口径不一致。
+	if err := writeMediaAccountLoginLease(loginSessionLeaseFile(session, account), session.ID, expiresAt, now); err != nil {
+		return model.MediaAccountLoginSession{}, err
+	}
+	return session, nil
+}
+
 func (h *WorkspaceHandler) latestMediaAccountLoginSession(ctx context.Context, workspaceID string, accountID string) (model.MediaAccountLoginSession, bool, error) {
 	if h.db != nil && h.db.SQL() != nil {
 		dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -4108,6 +4206,49 @@ func (h *WorkspaceHandler) expireMediaAccountLoginSession(ctx context.Context, s
 	dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	return h.db.ExpireMediaAccountLoginSession(dbCtx, sessionID)
+}
+
+func loginSessionLeaseFile(session model.MediaAccountLoginSession, account model.MediaAccount) string {
+	if account.CredentialMeta != nil {
+		if value := strings.TrimSpace(account.CredentialMeta["browserLoginLeaseFile"]); value != "" {
+			return value
+		}
+	}
+	if session.ProfileDir != "" {
+		return browserplatform.BrowserLoginLeaseFile(session.ProfileDir)
+	}
+	return ""
+}
+
+func writeMediaAccountLoginLease(leaseFile string, sessionID string, expiresAt time.Time, renewedAt time.Time) error {
+	leaseFile = strings.TrimSpace(leaseFile)
+	if leaseFile == "" {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(leaseFile), 0o755); err != nil {
+		return err
+	}
+	data, err := json.Marshal(map[string]string{
+		"sessionId": sessionID,
+		"expiresAt": expiresAt.Format(time.RFC3339),
+		"renewedAt": renewedAt.Format(time.RFC3339),
+	})
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(leaseFile, data, 0o600)
+}
+
+func loginStateRecentlyChecked(raw string, now time.Time) bool {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return true
+	}
+	lastCheckedAt, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return true
+	}
+	return now.Sub(lastCheckedAt) <= loginSessionHeartbeatStaleAfter
 }
 
 func (h *WorkspaceHandler) savePublishScheduleWithJob(ctx context.Context, schedule model.PublishSchedule, job model.PublishJob) error {
@@ -4274,13 +4415,21 @@ func mediaAccountLoginSessionFromMetadata(account model.MediaAccount) (model.Med
 	if sessionID == "" {
 		return model.MediaAccountLoginSession{}, false, nil
 	}
-	expiresAt := time.Now().UTC().Add(5 * time.Minute)
+	expiresAt := time.Now().UTC().Add(loginSessionTTLForStoredAccount(account))
+	createdAt := time.Now().UTC()
 	if rawExpiresAt := strings.TrimSpace(meta["loginSessionExpiresAt"]); rawExpiresAt != "" {
 		parsed, err := time.Parse(time.RFC3339, rawExpiresAt)
 		if err != nil {
 			return model.MediaAccountLoginSession{}, false, err
 		}
 		expiresAt = parsed
+	}
+	if rawCreatedAt := strings.TrimSpace(meta["loginSessionCreatedAt"]); rawCreatedAt != "" {
+		parsed, err := time.Parse(time.RFC3339, rawCreatedAt)
+		if err != nil {
+			return model.MediaAccountLoginSession{}, false, err
+		}
+		createdAt = parsed
 	}
 	return model.MediaAccountLoginSession{
 		ID:          sessionID,
@@ -4291,6 +4440,8 @@ func mediaAccountLoginSessionFromMetadata(account model.MediaAccount) (model.Med
 		StateFile:   strings.TrimSpace(meta["browserLoginStateFile"]),
 		Status:      "active",
 		ExpiresAt:   expiresAt,
+		CreatedAt:   createdAt,
+		UpdatedAt:   createdAt,
 	}, true, nil
 }
 

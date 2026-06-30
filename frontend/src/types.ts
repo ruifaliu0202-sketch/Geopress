@@ -1150,6 +1150,8 @@ export type StartMediaAccountBrowserLoginResponse = {
   sessionId: string;
   browserProfile: string;
   stateFile: string;
+  reused?: boolean;
+  renewed?: boolean;
 };
 
 export type CompleteMediaAccountBrowserLoginPayload = {
@@ -1164,6 +1166,7 @@ export type MediaAccountAuthState = {
   profileDir: string;
   stateFile: string;
   commandFile?: string;
+  leaseFile?: string;
   status: string;
   message: string;
   loggedIn: boolean;
@@ -1186,6 +1189,7 @@ export type StartMediaAccountAuthResponse = {
   stateFile: string;
   commandFile: string;
   reused?: boolean;
+  renewed?: boolean;
 };
 
 export type MediaAccountAuthStatusResponse = {

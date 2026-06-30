@@ -30,6 +30,7 @@ func (h *WorkspaceHandler) StartMediaAccountAuth(c *gin.Context) {
 	profileDir := browserProfilePath(workspaceID, accountID)
 	stateFile := browserplatform.BrowserLoginStateFile(profileDir)
 	commandFile := browserplatform.BrowserLoginCommandFile(profileDir)
+	leaseFile := browserplatform.BrowserLoginLeaseFile(profileDir)
 
 	account, platform, found := h.mediaAccountAndPlatform(workspaceID, accountID)
 	if !found {
@@ -51,17 +52,23 @@ func (h *WorkspaceHandler) StartMediaAccountAuth(c *gin.Context) {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "media account login state lookup failed"})
 			return
 		}
-		if stateOK && interactiveLoginStateReusable(state) {
+		if stateOK && interactiveLoginStateReusable(state, now) {
+			renewedSession, err := h.renewMediaAccountLoginSession(c.Request.Context(), account, session, authStrategy, now)
+			if err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "media account login session renewal failed"})
+				return
+			}
+			session = renewedSession
 			updated := h.finalizeInteractiveLoginIfConnected(c, account.WorkspaceID, account.ID, session, state)
 			if updated.ID != "" {
 				account = updated
 			}
-			h.respondMediaAccountAuthStarted(c, account, authStrategy, session, state, true)
+			h.respondMediaAccountAuthStarted(c, account, authStrategy, session, state, true, true)
 			return
 		}
 	}
 
-	expiresAt := now.Add(10 * time.Minute)
+	expiresAt := loginSessionExpiresAt(now, authStrategy)
 	sessionID := authSessionID(platform.Type, now)
 	state, err := authStrategy.StartInteractiveLogin(c.Request.Context(), browserplatform.InteractiveLoginStartRequest{
 		WorkspaceID: workspaceID,
@@ -70,6 +77,7 @@ func (h *WorkspaceHandler) StartMediaAccountAuth(c *gin.Context) {
 		ProfileDir:  profileDir,
 		StateFile:   stateFile,
 		CommandFile: commandFile,
+		LeaseFile:   leaseFile,
 	})
 	if err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
@@ -84,7 +92,9 @@ func (h *WorkspaceHandler) StartMediaAccountAuth(c *gin.Context) {
 		account.CredentialMeta["browserLoginUrl"] = state.LoginURL
 		account.CredentialMeta["browserLoginStateFile"] = state.StateFile
 		account.CredentialMeta["browserLoginCommandFile"] = state.CommandFile
+		account.CredentialMeta["browserLoginLeaseFile"] = firstNonEmptyString(state.LeaseFile, browserplatform.BrowserLoginLeaseFile(state.ProfileDir))
 		account.CredentialMeta["loginSessionId"] = state.SessionID
+		account.CredentialMeta["loginSessionCreatedAt"] = now.Format(time.RFC3339)
 		account.CredentialMeta["loginSessionExpiresAt"] = expiresAt.Format(time.RFC3339)
 		account.Status = "login_waiting"
 		account.HealthStatus = mediaAccountHealthFromStatus(account.Status)
@@ -114,6 +124,10 @@ func (h *WorkspaceHandler) StartMediaAccountAuth(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "media account login session was not persisted"})
 		return
 	}
+	if err := writeMediaAccountLoginLease(firstNonEmptyString(state.LeaseFile, browserplatform.BrowserLoginLeaseFile(state.ProfileDir)), state.SessionID, expiresAt, now); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "media account login lease was not persisted"})
+		return
+	}
 
 	h.respondMediaAccountAuthStarted(c, updated, authStrategy, model.MediaAccountLoginSession{
 		ID:          state.SessionID,
@@ -127,7 +141,7 @@ func (h *WorkspaceHandler) StartMediaAccountAuth(c *gin.Context) {
 		ExpiresAt:   expiresAt,
 		CreatedAt:   now,
 		UpdatedAt:   now,
-	}, state, false)
+	}, state, false, false)
 }
 
 func (h *WorkspaceHandler) MediaAccountAuthStatus(c *gin.Context) {
@@ -243,7 +257,7 @@ func (h *WorkspaceHandler) finalizeInteractiveLoginIfConnected(c *gin.Context, w
 	return updated
 }
 
-func (h *WorkspaceHandler) respondMediaAccountAuthStarted(c *gin.Context, account model.MediaAccount, strategy mediaAuthStrategy, session model.MediaAccountLoginSession, state browserplatform.InteractiveLoginState, reused bool) {
+func (h *WorkspaceHandler) respondMediaAccountAuthStarted(c *gin.Context, account model.MediaAccount, strategy mediaAuthStrategy, session model.MediaAccountLoginSession, state browserplatform.InteractiveLoginState, reused bool, renewed bool) {
 	c.JSON(http.StatusOK, gin.H{
 		"account":     account,
 		"expiresAt":   session.ExpiresAt,
@@ -254,15 +268,16 @@ func (h *WorkspaceHandler) respondMediaAccountAuthStarted(c *gin.Context, accoun
 		"stateFile":   state.StateFile,
 		"commandFile": state.CommandFile,
 		"reused":      reused,
+		"renewed":     renewed,
 	})
 }
 
-func interactiveLoginStateReusable(state browserplatform.InteractiveLoginState) bool {
+func interactiveLoginStateReusable(state browserplatform.InteractiveLoginState, now time.Time) bool {
 	switch strings.TrimSpace(state.Status) {
 	case "", "expired", "failed":
 		return false
 	default:
-		return true
+		return loginStateRecentlyChecked(state.LastCheckedAt, now)
 	}
 }
 

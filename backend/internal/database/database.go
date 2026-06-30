@@ -470,16 +470,15 @@ func seedLegacyKnowledgeItemAsset(ctx context.Context, tx *sql.Tx, item model.Kn
 	if err := replaceKnowledgeAssetBases(ctx, tx, assetID, item.WorkspaceID, item.KnowledgeBaseIDs); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `
+	var persistedChunkID string
+	if err := tx.QueryRowContext(ctx, `
 		INSERT INTO knowledge_chunks (
 			id, asset_id, workspace_id, chunk_index, title, content, search_text, metadata,
 			enabled, embedding_status, created_at, updated_at
 		)
 		VALUES ($1, $2, $3, 0, $4, $5, $6, $7::jsonb, $8, 'skipped', $9, $10)
-		ON CONFLICT (id) DO UPDATE SET
-			asset_id = EXCLUDED.asset_id,
+		ON CONFLICT (asset_id, chunk_index) DO UPDATE SET
 			workspace_id = EXCLUDED.workspace_id,
-			chunk_index = EXCLUDED.chunk_index,
 			title = EXCLUDED.title,
 			content = EXCLUDED.content,
 			search_text = EXCLUDED.search_text,
@@ -487,10 +486,11 @@ func seedLegacyKnowledgeItemAsset(ctx context.Context, tx *sql.Tx, item model.Kn
 			enabled = EXCLUDED.enabled,
 			embedding_status = EXCLUDED.embedding_status,
 			updated_at = EXCLUDED.updated_at
-	`, chunkID, assetID, item.WorkspaceID, item.Title, item.Content, strings.TrimSpace(item.Title+"\n"+item.Content), chunkMetadata, item.Enabled, updatedAt, updatedAt); err != nil {
+		RETURNING id
+	`, chunkID, assetID, item.WorkspaceID, item.Title, item.Content, strings.TrimSpace(item.Title+"\n"+item.Content), chunkMetadata, item.Enabled, updatedAt, updatedAt).Scan(&persistedChunkID); err != nil {
 		return err
 	}
-	return replaceKnowledgeChunkBases(ctx, tx, chunkID, item.WorkspaceID, item.KnowledgeBaseIDs)
+	return replaceKnowledgeChunkBases(ctx, tx, persistedChunkID, item.WorkspaceID, item.KnowledgeBaseIDs)
 }
 
 func legacyKnowledgeAssetID(itemID string) string {
