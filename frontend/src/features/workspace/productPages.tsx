@@ -41,8 +41,6 @@ import {
   createApprovalWorkflow,
   createBrandAsset,
   createBrandGuardrail,
-  createCampaign,
-  createCampaignCalendarItem,
   createCreatorCampaignBrief,
   createCreatorOrder,
   createCreatorShortlist,
@@ -51,9 +49,6 @@ import {
   fetchApprovalWorkflows,
   fetchBrandAssets,
   fetchBrandGuardrails,
-  fetchCampaignCalendarItems,
-  fetchCampaignReportSummary,
-  fetchCampaigns,
   fetchComplianceChecks,
   fetchContentMetrics,
   fetchCreators,
@@ -82,9 +77,6 @@ import type {
   ApprovalWorkflow,
   BrandAsset,
   BrandGuardrail,
-  Campaign,
-  CampaignCalendarItem,
-  CampaignReportSummary,
   ComplianceCheck,
   ContentMetric,
   Creator,
@@ -102,6 +94,7 @@ import type {
   WorkspaceData,
 } from '../../types';
 import { accountName, contentName, formatDate, formatMoney, loginMethodLabel, mediaAccountStatusLabel, platformName, splitKeywords } from '../../utils/formatters';
+import { CampaignWorkbench } from './campaigns/CampaignWorkbench';
 
 type ProductPageProps = {
   token: string;
@@ -1115,283 +1108,9 @@ export function MediaMatrixView({ token, workspaceId, data, onChanged }: Product
   );
 }
 
-export function CampaignsView({ token, workspaceId, data }: ProductPageProps) {
-  const [state, setState] = useState<AsyncState<Campaign[]>>({ ...emptyState, items: [] });
-  const [selectedCampaignId, setSelectedCampaignId] = useState('');
-  const [calendarItems, setCalendarItems] = useState<CampaignCalendarItem[]>([]);
-  const [report, setReport] = useState<CampaignReportSummary | null>(null);
-  const [form, setForm] = useState({
-    name: '',
-    goal: '',
-    products: '',
-    targetAudiences: '',
-    channels: '小红书',
-    budgetCents: '0',
-    contentQuota: '8',
-  });
-  const [calendarForm, setCalendarForm] = useState({ title: '', channel: 'xiaohongshu', mediaAccountId: '' });
-  const [submitting, setSubmitting] = useState(false);
 
-  const selectedCampaign = state.items.find((item) => item.id === selectedCampaignId) ?? null;
-
-  const load = useCallback(async () => {
-    setState((current) => ({ ...current, loading: true, error: null }));
-    try {
-      const campaigns = await fetchCampaigns(token, workspaceId);
-      setState({ items: campaigns, loading: false, error: null });
-      setSelectedCampaignId((current) => current || campaigns[0]?.id || '');
-    } catch (err) {
-      setState((current) => ({ ...current, loading: false, error: errorMessage(err, '战役加载失败') }));
-    }
-  }, [token, workspaceId]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  useEffect(() => {
-    if (!selectedCampaignId) {
-      setCalendarItems([]);
-      setReport(null);
-      return;
-    }
-    let mounted = true;
-    Promise.all([
-      fetchCampaignCalendarItems(token, workspaceId, selectedCampaignId),
-      fetchCampaignReportSummary(token, workspaceId, selectedCampaignId),
-    ])
-      .then(([items, summary]) => {
-        if (mounted) {
-          setCalendarItems(items);
-          setReport(summary);
-        }
-      })
-      .catch((err) => {
-        if (mounted) {
-          setState((current) => ({ ...current, error: errorMessage(err, '战役明细加载失败') }));
-        }
-      });
-    return () => {
-      mounted = false;
-    };
-  }, [selectedCampaignId, token, workspaceId]);
-
-  const submitCampaign = async () => {
-    if (!form.name.trim()) {
-      setState((current) => ({ ...current, error: '请填写战役名称' }));
-      return;
-    }
-    setSubmitting(true);
-    setState((current) => ({ ...current, error: null }));
-    try {
-      const created = await createCampaign(token, workspaceId, {
-        name: form.name.trim(),
-        goal: form.goal.trim(),
-        products: commaValue(form.products),
-        targetAudiences: commaValue(form.targetAudiences),
-        channels: commaValue(form.channels),
-        budgetCents: Number(form.budgetCents || 0),
-        contentQuota: Number(form.contentQuota || 0),
-        status: 'planned',
-        mediaAccountIds: data.mediaAccounts.map((account) => account.id).slice(0, 3),
-        successMetrics: ['impression', 'engagement', 'conversion'],
-      });
-      setForm({ name: '', goal: '', products: '', targetAudiences: '', channels: '小红书', budgetCents: '0', contentQuota: '8' });
-      setSelectedCampaignId(created.id);
-      await load();
-    } catch (err) {
-      setState((current) => ({ ...current, error: errorMessage(err, '战役创建失败') }));
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const submitCalendarItem = async () => {
-    if (!selectedCampaignId || !calendarForm.title.trim()) {
-      setState((current) => ({ ...current, error: '请选择战役并填写排期标题' }));
-      return;
-    }
-    setSubmitting(true);
-    setState((current) => ({ ...current, error: null }));
-    try {
-      await createCampaignCalendarItem(token, workspaceId, selectedCampaignId, {
-        title: calendarForm.title.trim(),
-        channel: calendarForm.channel,
-        mediaAccountId: calendarForm.mediaAccountId,
-        contentType: 'xiaohongshu_long_article',
-        status: 'planned',
-        approvalRequired: true,
-        approvalStatus: 'pending',
-      });
-      setCalendarForm({ title: '', channel: 'xiaohongshu', mediaAccountId: '' });
-      const [items, summary] = await Promise.all([
-        fetchCampaignCalendarItems(token, workspaceId, selectedCampaignId),
-        fetchCampaignReportSummary(token, workspaceId, selectedCampaignId),
-      ]);
-      setCalendarItems(items);
-      setReport(summary);
-    } catch (err) {
-      setState((current) => ({ ...current, error: errorMessage(err, '排期创建失败') }));
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  return (
-    <Stack spacing={3}>
-      <Grid container spacing={2}>
-        <MetricCard label="战役" value={state.items.length} helper="跨账号内容项目" />
-        <MetricCard label="排期" value={calendarItems.length} helper="选中战役日历项" />
-        <MetricCard label="已发布" value={report?.publishedItemCount ?? 0} helper="选中战役发布产出" />
-        <MetricCard label="异常" value={report?.failedItemCount ?? 0} helper="选中战役失败项" tone={(report?.failedItemCount ?? 0) > 0 ? 'error' : 'primary'} />
-      </Grid>
-
-      {state.error && <Alert severity="error">{state.error}</Alert>}
-
-      <Grid container spacing={2}>
-        <Grid size={{ xs: 12, lg: 4 }}>
-          <Section title="新建战役">
-            <Stack spacing={1.5}>
-              <TextField size="small" label="名称" value={form.name} onChange={(event) => setForm((current) => ({ ...current, name: event.target.value }))} />
-              <TextField size="small" label="目标" value={form.goal} onChange={(event) => setForm((current) => ({ ...current, goal: event.target.value }))} multiline minRows={2} />
-              <TextField size="small" label="产品" value={form.products} onChange={(event) => setForm((current) => ({ ...current, products: event.target.value }))} placeholder="逗号分隔" />
-              <TextField size="small" label="目标受众" value={form.targetAudiences} onChange={(event) => setForm((current) => ({ ...current, targetAudiences: event.target.value }))} placeholder="逗号分隔" />
-              <TextField size="small" label="渠道" value={form.channels} onChange={(event) => setForm((current) => ({ ...current, channels: event.target.value }))} />
-              <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
-                <TextField size="small" label="预算分" value={form.budgetCents} onChange={(event) => setForm((current) => ({ ...current, budgetCents: event.target.value }))} type="number" />
-                <TextField size="small" label="内容配额" value={form.contentQuota} onChange={(event) => setForm((current) => ({ ...current, contentQuota: event.target.value }))} type="number" />
-              </Stack>
-              <Button startIcon={<AddIcon />} variant="contained" onClick={submitCampaign} disabled={submitting}>
-                创建战役
-              </Button>
-            </Stack>
-          </Section>
-        </Grid>
-
-        <Grid size={{ xs: 12, lg: 8 }}>
-          <Section
-            title="战役列表"
-            action={
-              <Button startIcon={<AutorenewIcon />} onClick={load} disabled={state.loading}>
-                刷新
-              </Button>
-            }
-          >
-            {state.loading ? (
-              <LoadingRow label="正在加载战役" />
-            ) : state.items.length === 0 ? (
-              <EmptyText>暂无战役</EmptyText>
-            ) : (
-              <ProductTable minWidth={780}>
-                <TableHead>
-                  <TableRow>
-                    <TableCell>名称</TableCell>
-                    <TableCell>目标</TableCell>
-                    <TableCell>状态</TableCell>
-                    <TableCell>渠道</TableCell>
-                    <TableCell>预算</TableCell>
-                  </TableRow>
-                </TableHead>
-                <TableBody>
-                  {state.items.map((campaign) => (
-                    <TableRow
-                      key={campaign.id}
-                      hover
-                      selected={campaign.id === selectedCampaignId}
-                      onClick={() => setSelectedCampaignId(campaign.id)}
-                      sx={{ cursor: 'pointer' }}
-                    >
-                      <TableCell sx={{ minWidth: 180 }}>
-                        <Typography fontWeight={700} sx={wrappingTextSx}>
-                          {campaign.name}
-                        </Typography>
-                        <Typography variant="body2" color="text.secondary" sx={secondaryTextSx}>
-                          {campaign.description || campaign.id}
-                        </Typography>
-                      </TableCell>
-                      <TableCell sx={{ minWidth: 180 }}>{campaign.goal || '-'}</TableCell>
-                      <TableCell>
-                        <Chip size="small" label={campaign.status} color={statusColor(campaign.status)} />
-                      </TableCell>
-                      <TableCell sx={{ minWidth: 140 }}>{campaign.channels.join(', ') || '-'}</TableCell>
-                      <TableCell>{formatMoney(campaign.budgetCents, campaign.currency)}</TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </ProductTable>
-            )}
-          </Section>
-        </Grid>
-      </Grid>
-
-      <Grid container spacing={2}>
-        <Grid size={{ xs: 12, lg: 4 }}>
-          <Section title="新增排期">
-            <Stack spacing={1.5}>
-              <Typography color="text.secondary" sx={wrappingTextSx}>
-                {selectedCampaign ? selectedCampaign.name : '请选择战役'}
-              </Typography>
-              <TextField size="small" label="排期标题" value={calendarForm.title} onChange={(event) => setCalendarForm((current) => ({ ...current, title: event.target.value }))} />
-              <TextField size="small" label="渠道" value={calendarForm.channel} onChange={(event) => setCalendarForm((current) => ({ ...current, channel: event.target.value }))} />
-              <FormControl size="small" fullWidth>
-                <InputLabel>媒体账号</InputLabel>
-                <Select label="媒体账号" value={calendarForm.mediaAccountId} onChange={(event) => setCalendarForm((current) => ({ ...current, mediaAccountId: String(event.target.value) }))}>
-                  <MenuItem value="">暂不指定</MenuItem>
-                  {data.mediaAccounts.map((account) => (
-                    <MenuItem key={account.id} value={account.id}>
-                      {account.name}
-                    </MenuItem>
-                  ))}
-                </Select>
-              </FormControl>
-              <Button startIcon={<PlaylistAddCheckOutlinedIcon />} variant="contained" onClick={submitCalendarItem} disabled={submitting || !selectedCampaignId}>
-                创建排期
-              </Button>
-            </Stack>
-          </Section>
-        </Grid>
-        <Grid size={{ xs: 12, lg: 8 }}>
-          <Section title="战役排期">
-            {calendarItems.length === 0 ? (
-              <EmptyText>暂无排期</EmptyText>
-            ) : (
-              <ProductTable minWidth={760}>
-                <TableHead>
-                  <TableRow>
-                    <TableCell>标题</TableCell>
-                    <TableCell>账号</TableCell>
-                    <TableCell>状态</TableCell>
-                    <TableCell>审核</TableCell>
-                    <TableCell>发布时间窗</TableCell>
-                  </TableRow>
-                </TableHead>
-                <TableBody>
-                  {calendarItems.map((item) => (
-                    <TableRow key={item.id} hover>
-                      <TableCell sx={{ minWidth: 180 }}>
-                        <Typography fontWeight={700} sx={wrappingTextSx}>
-                          {item.title}
-                        </Typography>
-                        <Typography variant="body2" color="text.secondary" sx={secondaryTextSx}>
-                          {item.brief || item.contentType}
-                        </Typography>
-                      </TableCell>
-                      <TableCell sx={{ minWidth: 140 }}>{accountName(data.mediaAccounts, item.mediaAccountId)}</TableCell>
-                      <TableCell>
-                        <Chip size="small" label={item.status} color={statusColor(item.status)} />
-                      </TableCell>
-                      <TableCell>{item.approvalRequired ? item.approvalStatus || 'required' : '无需审核'}</TableCell>
-                      <TableCell>{item.publishWindowStartAt ? formatDate(item.publishWindowStartAt) : '-'}</TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </ProductTable>
-            )}
-          </Section>
-        </Grid>
-      </Grid>
-    </Stack>
-  );
+export function CampaignsView(props: ProductPageProps) {
+  return <CampaignWorkbench {...props} />;
 }
 
 export function CreatorsView({ token, workspaceId }: ProductPageProps) {

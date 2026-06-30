@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
+
+	"geopress/backend/internal/model"
 )
 
 type MockProvider struct{}
@@ -19,6 +22,106 @@ func (p *MockProvider) Name() string {
 
 func (p *MockProvider) Model() string {
 	return "geopress-mock-writer-v1"
+}
+
+func (p *MockProvider) DraftCampaignPlan(_ context.Context, req CampaignPlanDraftRequest) (CampaignPlanDraftResult, error) {
+	prompt := BuildCampaignPlanDraftPrompt(req)
+	contentTypes := uniqueStrings(req.ContentTypes)
+	if len(contentTypes) == 0 {
+		contentTypes = []string{"article"}
+	}
+	channels := uniqueStrings(append(append([]string{}, req.Channels...), req.AccountScope.Channels...))
+	accounts := uniqueStrings(req.AccountScope.MediaAccountIDs)
+
+	rowCount := 1
+	signalCount := len(req.Products) + len(req.TargetAudiences)
+	if signalCount >= 1 {
+		rowCount = 2
+	}
+	if signalCount >= 3 {
+		rowCount = 3
+	}
+	if rowCount > MaxCampaignPlanDraftTopics {
+		rowCount = MaxCampaignPlanDraftTopics
+	}
+
+	warnings := []string{}
+	if len(accounts) == 0 {
+		warnings = append(warnings, "account_scope_empty: draft rows are not bound to a specific media account")
+	}
+	if len(channels) == 0 {
+		warnings = append(warnings, "channels_empty: draft rows are not bound to a specific channel")
+	}
+
+	topics := make([]CampaignPlanDraftTopic, 0, rowCount)
+	calendarItems := make([]CampaignPlanDraftCalendarItem, 0, rowCount)
+	funnelStages := []string{"awareness", "consideration", "conversion"}
+	for index := 0; index < rowCount; index++ {
+		product := indexedOrFirst(req.Products, index)
+		audience := indexedOrFirst(req.TargetAudiences, index)
+		contentType := contentTypes[index%len(contentTypes)]
+		topicTitle := mockCampaignTopicTitle(req.Theme, product, audience, funnelStages[index%len(funnelStages)])
+		clientID := fmt.Sprintf("mock_topic_%d", index+1)
+		keywords := uniqueStrings(append([]string{req.Theme, product, audience}, req.Products...))
+		if len(keywords) == 0 {
+			keywords = []string{req.Theme}
+		}
+
+		topics = append(topics, CampaignPlanDraftTopic{
+			ClientID:       clientID,
+			Title:          topicTitle,
+			Brief:          "Mock preview topic derived from campaign theme, product, audience, and funnel stage.",
+			ContentType:    contentType,
+			TargetAudience: audience,
+			FunnelStage:    funnelStages[index%len(funnelStages)],
+			Keywords:       keywords,
+			Status:         model.CampaignTopicStatus(mockTopicStatus(index)),
+			Metadata: map[string]any{
+				"mockIndex": index + 1,
+			},
+		})
+
+		startAt, endAt := mockCampaignPlanWindow(req.PlanningWindow, index, rowCount)
+		calendarItems = append(calendarItems, CampaignPlanDraftCalendarItem{
+			ClientID:             fmt.Sprintf("mock_calendar_item_%d", index+1),
+			TopicClientID:        clientID,
+			Title:                topicTitle,
+			Brief:                "Mock preview calendar row; confirmation remains a separate persistence step.",
+			ContentType:          contentType,
+			Channel:              roundRobinString(channels, index),
+			MediaAccountID:       roundRobinString(accounts, index),
+			PublishWindowStartAt: startAt,
+			PublishWindowEndAt:   endAt,
+			Status:               model.CampaignCalendarPlanned,
+			ApprovalRequired:     true,
+			ApprovalStatus:       "pending",
+			Metadata: map[string]any{
+				"mockIndex": index + 1,
+			},
+		})
+	}
+
+	rawObject := map[string]any{
+		"draftTopics":        topics,
+		"draftCalendarItems": calendarItems,
+		"warnings":           warnings,
+	}
+	raw, err := json.Marshal(rawObject)
+	if err != nil {
+		return CampaignPlanDraftResult{}, err
+	}
+
+	return CampaignPlanDraftResult{
+		DraftTopics:        topics,
+		DraftCalendarItems: calendarItems,
+		Warnings:           warnings,
+		Prompt:             prompt,
+		RawOutput:          raw,
+		Provider:           p.Name(),
+		Model:              p.Model(),
+		TokenUsage:         mockTokenUsage(prompt.User, string(raw)),
+		PromptVersion:      CampaignPlanDraftPromptVersion,
+	}, nil
 }
 
 func (p *MockProvider) Generate(_ context.Context, req GenerateRequest) (GenerateResponse, error) {
@@ -391,4 +494,79 @@ func warningsForChunks(chunks []KnowledgeChunk) []string {
 		return []string{"未检索到可用知识片段，请人工补充事实和案例。"}
 	}
 	return []string{}
+}
+
+func indexedOrFirst(values []string, index int) string {
+	values = uniqueStrings(values)
+	if len(values) == 0 {
+		return ""
+	}
+	if index < len(values) {
+		return values[index]
+	}
+	return values[0]
+}
+
+func mockCampaignTopicTitle(theme, product, audience, funnelStage string) string {
+	parts := []string{strings.TrimSpace(theme)}
+	if product != "" {
+		parts = append(parts, strings.TrimSpace(product))
+	}
+	if audience != "" {
+		parts = append(parts, strings.TrimSpace(audience))
+	}
+	if len(parts) == 1 && funnelStage != "" {
+		parts = append(parts, funnelStage)
+	}
+	return strings.Join(uniqueStrings(parts), " - ")
+}
+
+func mockTopicStatus(index int) string {
+	if index%2 == 1 {
+		return "planned"
+	}
+	return "idea"
+}
+
+func roundRobinString(values []string, index int) string {
+	values = uniqueStrings(values)
+	if len(values) == 0 {
+		return ""
+	}
+	return values[index%len(values)]
+}
+
+func mockCampaignPlanWindow(window model.CampaignPublishWindowIntent, index int, total int) (*time.Time, *time.Time) {
+	if window.StartAt == nil && window.EndAt == nil {
+		return nil, nil
+	}
+	if total <= 0 {
+		total = 1
+	}
+	if window.StartAt != nil && window.EndAt != nil {
+		start := window.StartAt.UTC()
+		end := window.EndAt.UTC()
+		if end.Before(start) {
+			return &start, &end
+		}
+		duration := end.Sub(start)
+		if duration == 0 {
+			return &start, &end
+		}
+		slot := duration / time.Duration(total)
+		itemStart := start.Add(slot * time.Duration(index))
+		itemEnd := itemStart.Add(slot / 2)
+		if itemEnd.After(end) || !itemEnd.After(itemStart) {
+			itemEnd = end
+		}
+		return &itemStart, &itemEnd
+	}
+	if window.StartAt != nil {
+		start := window.StartAt.UTC().Add(time.Duration(index) * 24 * time.Hour)
+		end := start.Add(2 * time.Hour)
+		return &start, &end
+	}
+	end := window.EndAt.UTC().Add(-time.Duration(total-index-1) * 24 * time.Hour)
+	start := end.Add(-2 * time.Hour)
+	return &start, &end
 }

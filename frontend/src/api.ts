@@ -21,6 +21,8 @@ import type {
   GenerateReportPackagePayload,
   GenerateContentPayload,
   GenerateContentResponse,
+  GenerateCampaignCalendarItemContentPayload,
+  GenerateCampaignCalendarItemContentResponse,
   InstalledSkillPackage,
   CreateKnowledgeAssetFromTextPayload,
   CreateKnowledgeAssetResponse,
@@ -62,10 +64,25 @@ import type {
   PublishSchedule,
   Campaign,
   CampaignCalendarItem,
+  ApplyCampaignOptimizationSuggestionPayload,
+  ApplyCampaignOptimizationSuggestionResponse,
+  CampaignContentEnrollmentResponse,
+  CampaignCopyResponse,
+  CampaignCalendarItemPublishLinkResponse,
+  CampaignPlanConfirmationResponse,
+  CampaignPlanDraftResponse,
+  CampaignOptimizationSuggestionsResponse,
   CampaignReportSummary,
+  CampaignTopic,
   CreateCampaignPayload,
   UpdateCampaignPayload,
   CreateCampaignCalendarItemPayload,
+  CreateCampaignCalendarItemPublishLinkPayload,
+  CreateCampaignCopyPayload,
+  CreateCampaignPlanConfirmationPayload,
+  CreateCampaignPlanDraftPayload,
+  CreateCampaignTopicPayload,
+  EnrollCampaignContentPayload,
   Creator,
   CreatorCampaignBrief,
   CreatorComplianceEvidence,
@@ -774,6 +791,62 @@ export async function updateCampaign(
   });
 }
 
+export async function copyCampaign(
+  token: string,
+  workspaceId: string,
+  campaignId: string,
+  payload: CreateCampaignCopyPayload,
+): Promise<CampaignCopyResponse> {
+  return request<CampaignCopyResponse>(`/campaigns/${campaignId}/copies`, token, workspaceId, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchCampaignTopics(
+  token: string,
+  workspaceId: string,
+  campaignId: string,
+): Promise<CampaignTopic[]> {
+  const response = await request<ListResponse<CampaignTopic>>(`/campaigns/${campaignId}/topics`, token, workspaceId);
+  return response.items;
+}
+
+export async function createCampaignTopic(
+  token: string,
+  workspaceId: string,
+  campaignId: string,
+  payload: CreateCampaignTopicPayload,
+): Promise<CampaignTopic> {
+  return request<CampaignTopic>(`/campaigns/${campaignId}/topics`, token, workspaceId, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function createCampaignPlanDraft(
+  token: string,
+  workspaceId: string,
+  payload: CreateCampaignPlanDraftPayload,
+): Promise<CampaignPlanDraftResponse> {
+  return request<CampaignPlanDraftResponse>('/campaigns/plan-drafts', token, workspaceId, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function createCampaignPlanConfirmation(
+  token: string,
+  workspaceId: string,
+  campaignId: string,
+  payload: CreateCampaignPlanConfirmationPayload,
+): Promise<CampaignPlanConfirmationResponse> {
+  return request<CampaignPlanConfirmationResponse>(`/campaigns/${campaignId}/plan-confirmations`, token, workspaceId, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
 export async function fetchCampaignCalendarItems(
   token: string,
   workspaceId: string,
@@ -799,12 +872,86 @@ export async function createCampaignCalendarItem(
   });
 }
 
+export async function enrollCampaignContent(
+  token: string,
+  workspaceId: string,
+  campaignId: string,
+  payload: EnrollCampaignContentPayload,
+): Promise<CampaignContentEnrollmentResponse> {
+  return request<CampaignContentEnrollmentResponse>(`/campaigns/${campaignId}/content-enrollments`, token, workspaceId, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function generateCampaignCalendarItemContent(
+  token: string,
+  workspaceId: string,
+  campaignId: string,
+  itemId: string,
+  payload: GenerateCampaignCalendarItemContentPayload,
+): Promise<GenerateCampaignCalendarItemContentResponse> {
+  return request<GenerateCampaignCalendarItemContentResponse>(
+    `/campaigns/${campaignId}/calendar-items/${itemId}/generate-content`,
+    token,
+    workspaceId,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export async function createCampaignCalendarItemPublishLink(
+  token: string,
+  workspaceId: string,
+  campaignId: string,
+  itemId: string,
+  payload: CreateCampaignCalendarItemPublishLinkPayload,
+): Promise<CampaignCalendarItemPublishLinkResponse> {
+  return request<CampaignCalendarItemPublishLinkResponse>(
+    `/campaigns/${campaignId}/calendar-items/${itemId}/publish-link`,
+    token,
+    workspaceId,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
 export async function fetchCampaignReportSummary(
   token: string,
   workspaceId: string,
   campaignId: string,
 ): Promise<CampaignReportSummary> {
   return request<CampaignReportSummary>(`/campaigns/${campaignId}/report-summary`, token, workspaceId);
+}
+
+export async function fetchCampaignOptimizationSuggestions(
+  token: string,
+  workspaceId: string,
+  campaignId: string,
+): Promise<CampaignOptimizationSuggestionsResponse> {
+  return request<CampaignOptimizationSuggestionsResponse>(`/campaigns/${campaignId}/optimization-suggestions`, token, workspaceId);
+}
+
+export async function applyCampaignOptimizationSuggestion(
+  token: string,
+  workspaceId: string,
+  campaignId: string,
+  suggestionId: string,
+  payload: ApplyCampaignOptimizationSuggestionPayload,
+): Promise<ApplyCampaignOptimizationSuggestionResponse> {
+  return request<ApplyCampaignOptimizationSuggestionResponse>(
+    `/campaigns/${campaignId}/optimization-suggestions/${suggestionId}/apply`,
+    token,
+    workspaceId,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
 }
 
 export async function preparePublish(

@@ -510,6 +510,13 @@ export type GenerateContentResponse = {
   trace: GenerationTrace;
 };
 
+export type GenerateCampaignCalendarItemContentResponse = {
+  content: Content;
+  trace: GenerationTrace;
+  calendarItem: CampaignCalendarItem;
+  attribution: CampaignAttributionMetadata;
+};
+
 export type SkillPackageStatus = 'draft' | 'in_review' | 'approved' | 'published' | 'rejected' | 'deprecated';
 
 export type SkillPackageVersionStatus = 'draft' | 'submitted' | 'approved' | 'rejected' | 'published' | 'deprecated';
@@ -652,6 +659,32 @@ export type Campaign = {
   updatedAt: string;
 };
 
+export type CampaignTopicStatus =
+  | 'idea'
+  | 'planned'
+  | 'drafted'
+  | 'approved'
+  | 'scheduled'
+  | 'published'
+  | 'canceled';
+
+export type CampaignTopic = {
+  id: string;
+  workspaceId: string;
+  campaignId: string;
+  title: string;
+  brief: string;
+  contentType: string;
+  targetAudience: string;
+  funnelStage: string;
+  keywords: string[];
+  status: CampaignTopicStatus;
+  contentId: string;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+  updatedAt: string;
+};
+
 export type CampaignCalendarItemStatus =
   | 'planned'
   | 'drafting'
@@ -675,8 +708,8 @@ export type CampaignCalendarItem = {
   brief: string;
   contentType: string;
   channel: string;
-  publishWindowStartAt?: string;
-  publishWindowEndAt?: string;
+  publishWindowStartAt?: string | null;
+  publishWindowEndAt?: string | null;
   status: CampaignCalendarItemStatus;
   dependencyItemIds: string[];
   approvalRequired: boolean;
@@ -723,11 +756,200 @@ export type CampaignRollup = {
   createdAt: string;
 };
 
+export type CampaignAttributionMetadata = {
+  source: string;
+  entryPoint: string;
+  requestId: string;
+  skillPackageVersionId: string;
+  knowledgeBaseIds: string[];
+  operatorNotes: string;
+};
+
+export type CampaignAccountScope = {
+  mediaAccountIds: string[];
+  channels: string[];
+};
+
+export type CampaignPublishWindowIntent = {
+  startAt?: string | null;
+  endAt?: string | null;
+};
+
+export type CampaignPlanDraftTopic = {
+  clientId: string;
+  title: string;
+  brief: string;
+  contentType: string;
+  targetAudience: string;
+  funnelStage: string;
+  keywords: string[];
+  status: CampaignTopicStatus;
+  accountScope: CampaignAccountScope;
+  metadata: Record<string, unknown>;
+};
+
+export type CampaignPlanDraftCalendarItem = {
+  clientId: string;
+  topicClientId: string;
+  title: string;
+  brief: string;
+  contentType: string;
+  channel: string;
+  mediaAccountId: string;
+  publishWindowStartAt?: string | null;
+  publishWindowEndAt?: string | null;
+  status: CampaignCalendarItemStatus;
+  approvalRequired: boolean;
+  approvalStatus: string;
+  metadata: Record<string, unknown>;
+};
+
+export type CampaignPlanDraftProvenance = {
+  mode: string;
+  provider: string;
+  generatedBy: string;
+  previewOnly: boolean;
+  sideEffects: string[];
+  createdAt: string;
+  contractVersion: string;
+};
+
+export type CampaignPlanDraftResponse = {
+  workspaceId: string;
+  campaignId: string;
+  theme: string;
+  constraints: string[];
+  targetAudiences: string[];
+  products: string[];
+  channels: string[];
+  contentTypes: string[];
+  successMetrics: string[];
+  accountScope: CampaignAccountScope;
+  planningWindow: CampaignPublishWindowIntent;
+  draftTopics: CampaignPlanDraftTopic[];
+  draftCalendarItems: CampaignPlanDraftCalendarItem[];
+  warnings: string[];
+  provenance: CampaignPlanDraftProvenance;
+  attribution: CampaignAttributionMetadata;
+  metadata: Record<string, unknown>;
+};
+
+export type CampaignContentEnrollmentResponse = {
+  calendarItem: CampaignCalendarItem;
+  attribution: CampaignAttributionMetadata;
+};
+
 export type CampaignRecommendation = {
   type: string;
   title: string;
   reason: string;
   metadata: Record<string, unknown>;
+  severity?: string;
+  ruleId?: string;
+  evidence?: string[];
+  actionLabel?: string;
+  actionTarget?: string;
+};
+
+export type CampaignAttributionMetricTotals = {
+  calendarItemCount: number;
+  contentCount: number;
+  publishJobCount: number;
+  scheduledItemCount: number;
+  publishedItemCount: number;
+  failedItemCount: number;
+  impressionCount: number;
+  viewCount: number;
+  engagementCount: number;
+  likeCount: number;
+  commentCount: number;
+  shareCount: number;
+  favoriteCount: number;
+  clickCount: number;
+  engagementRate: number;
+};
+
+export type CampaignAttributionTotals = CampaignAttributionMetricTotals & {
+  metricSnapshotCount: number;
+  firstMetricDate: string;
+  lastMetricDate: string;
+  latestCapturedAt?: string;
+};
+
+export type CampaignPlatformAttributionTotal = {
+  platformId: string;
+  platformName: string;
+  platformType: string;
+  accountCount: number;
+  metricSnapshotCount: number;
+  latestCapturedAt?: string;
+  totals: CampaignAttributionMetricTotals;
+};
+
+export type CampaignAccountAttributionTotal = {
+  mediaAccountId: string;
+  mediaAccountName: string;
+  platformId: string;
+  platformName: string;
+  platformType: string;
+  healthStatus: string;
+  syncStatus: string;
+  lastMetricsSyncedAt?: string;
+  dataFreshness: string;
+  metricSnapshotCount: number;
+  latestCapturedAt?: string;
+  totals: CampaignAttributionMetricTotals;
+};
+
+export type CampaignContentAttributionTotal = {
+  calendarItemId: string;
+  contentId: string;
+  publishJobId: string;
+  mediaAccountId: string;
+  platformId: string;
+  title: string;
+  status: string;
+  externalUrl: string;
+  metricSnapshotCount: number;
+  firstMetricDate: string;
+  lastMetricDate: string;
+  latestCapturedAt?: string;
+  totals: CampaignAttributionMetricTotals;
+};
+
+export type CampaignTimeWindowAttributionTotal = {
+  windowKey: string;
+  windowLabel: string;
+  windowStart: string;
+  windowEnd: string;
+  granularity: string;
+  metricSnapshotCount: number;
+  totals: CampaignAttributionMetricTotals;
+};
+
+export type CampaignAttributionCoverage = {
+  attributedCalendarItemCount: number;
+  contentBackedItemCount: number;
+  publishedOrSucceededJobCount: number;
+  metricBackedContentCount: number;
+  metricBackedAccountCount: number;
+  metricMissingContentCount: number;
+  metricMissingPublishJobCount: number;
+  staleMetricAccountCount: number;
+  ambiguousMetricMatchCount: number;
+  unattributedMetricRowCount: number;
+  warnings: string[];
+};
+
+export type CampaignAttributionReportMeta = {
+  metricSource: string;
+  metricSnapshotCount: number;
+  attributedMetricRowCount: number;
+  unattributedMetricRowCount: number;
+  reportingWindowFrom?: string;
+  reportingWindowTo?: string;
+  generatedAt: string;
+  warnings: string[];
 };
 
 export type CampaignReportSummary = {
@@ -749,6 +971,75 @@ export type CampaignReportSummary = {
   reportingWindowFrom?: string;
   reportingWindowTo?: string;
   updatedAt: string;
+  totals?: CampaignAttributionTotals;
+  platformTotals?: CampaignPlatformAttributionTotal[];
+  accountTotals?: CampaignAccountAttributionTotal[];
+  contentTotals?: CampaignContentAttributionTotal[];
+  timeWindowTotals?: CampaignTimeWindowAttributionTotal[];
+  attributionCoverage?: CampaignAttributionCoverage;
+  attributionReport?: CampaignAttributionReportMeta;
+};
+
+export type CampaignOptimizationAction = 'add_topic' | 'pause_topic' | 'reschedule_item' | 'reuse_topic' | 'diagnostic';
+
+export type CampaignOptimizationSuggestion = {
+  id: string;
+  ruleId: string;
+  action: CampaignOptimizationAction;
+  severity: 'info' | 'warning' | 'critical';
+  title: string;
+  reason: string;
+  evidence: string[];
+  confidence: number;
+  target: {
+    topicId?: string;
+    calendarItemId?: string;
+    contentId?: string;
+    publishJobId?: string;
+    mediaAccountId?: string;
+    platformId?: string;
+    windowKey?: string;
+  };
+  proposedChange: {
+    title?: string;
+    brief?: string;
+    contentType?: string;
+    channel?: string;
+    mediaAccountId?: string;
+    publishWindowStartAt?: string | null;
+    publishWindowEndAt?: string | null;
+    status?: string;
+    sourceTopicId?: string;
+    sourceCalendarItemId?: string;
+  };
+  previewOnly: boolean;
+  requiresConfirmation: boolean;
+  blocked: boolean;
+  blockedReason: string;
+  warnings: string[];
+  metadata: Record<string, unknown>;
+};
+
+export type CampaignOptimizationSuggestionsResponse = {
+  workspaceId: string;
+  campaignId: string;
+  generatedAt: string;
+  sourceReport: {
+    metricSource: string;
+    metricSnapshotCount: number;
+    attributedMetricRowCount: number;
+    reportingWindowFrom?: string;
+    reportingWindowTo?: string;
+    warnings: string[];
+  };
+  dataReadiness: {
+    hasAttribution: boolean;
+    hasMetricBackedContent: boolean;
+    hasEnoughComparisons: boolean;
+    warnings: string[];
+  };
+  suggestions: CampaignOptimizationSuggestion[];
+  warnings: string[];
 };
 
 export type BrandAssetStatus = 'active' | 'archived';
@@ -1263,6 +1554,18 @@ export type CreateCampaignPayload = {
 
 export type UpdateCampaignPayload = Partial<CreateCampaignPayload>;
 
+export type CreateCampaignTopicPayload = {
+  title: string;
+  brief?: string;
+  contentType?: string;
+  targetAudience?: string;
+  funnelStage?: string;
+  keywords?: string[];
+  status?: CampaignTopicStatus;
+  contentId?: string;
+  metadata?: Record<string, unknown>;
+};
+
 export type CreateCampaignCalendarItemPayload = {
   topicId?: string;
   contentId?: string;
@@ -1281,6 +1584,163 @@ export type CreateCampaignCalendarItemPayload = {
   approvalRequired?: boolean;
   approvalStatus?: string;
   metadata?: Record<string, unknown>;
+};
+
+export type CampaignAttributionPayload = {
+  source?: string;
+  entryPoint?: string;
+  requestId?: string;
+  skillPackageVersionId?: string;
+  knowledgeBaseIds?: string[];
+  operatorNotes?: string;
+};
+
+export type CreateCampaignPlanDraftPayload = {
+  campaignId?: string;
+  theme: string;
+  constraints?: string[];
+  targetAudiences?: string[];
+  products?: string[];
+  channels?: string[];
+  contentTypes?: string[];
+  successMetrics?: string[];
+  accountScope?: Partial<CampaignAccountScope>;
+  planningWindow?: CampaignPublishWindowIntent;
+  metadata?: Record<string, unknown>;
+  attribution?: CampaignAttributionPayload;
+};
+
+export type CampaignPlanTopicLinkPayload = {
+  clientId: string;
+  topicId: string;
+};
+
+export type CampaignPlanConfirmationSourceDraftPayload = {
+  campaignId?: string;
+  theme?: string;
+  provenance?: Record<string, unknown>;
+};
+
+export type CreateCampaignPlanConfirmationPayload = {
+  draftTopics: CampaignPlanDraftTopic[];
+  draftCalendarItems: CampaignPlanDraftCalendarItem[];
+  topicLinks?: CampaignPlanTopicLinkPayload[];
+  attribution?: CampaignAttributionPayload;
+  metadata?: Record<string, unknown>;
+  sourceDraft?: CampaignPlanConfirmationSourceDraftPayload;
+};
+
+export type CampaignPlanConfirmationResponse = {
+  campaignId: string;
+  topics: CampaignTopic[];
+  calendarItems: CampaignCalendarItem[];
+  topicIdByClientId: Record<string, string>;
+  calendarItemIdByClientId: Record<string, string>;
+  createdTopicCount: number;
+  linkedTopicCount: number;
+  createdCalendarItemCount: number;
+  attribution: CampaignAttributionMetadata;
+  metadata: Record<string, unknown>;
+};
+
+export type CreateCampaignCopyPayload = {
+  name?: string;
+  description?: string;
+  goal?: string;
+  status?: Extract<CampaignStatus, 'draft' | 'planned'>;
+  copyTopics?: boolean;
+  copyCalendarItems?: boolean;
+  copyAccountScope?: boolean;
+  copyCampaignWindow?: boolean;
+  copyCalendarWindows?: boolean;
+  includeCanceledOrSkippedItems?: boolean;
+  approvalStrategy?: 'reset_pending' | 'not_required';
+  metadata?: Record<string, unknown>;
+  attribution?: CampaignAttributionPayload;
+};
+
+export type CampaignCopyResponse = {
+  sourceCampaignId: string;
+  campaign: Campaign;
+  topics: CampaignTopic[];
+  calendarItems: CampaignCalendarItem[];
+  topicIdBySourceId: Record<string, string>;
+  calendarItemIdBySourceId: Record<string, string>;
+  copiedTopicCount: number;
+  copiedCalendarItemCount: number;
+  skippedTopicCount: number;
+  skippedCalendarItemCount: number;
+  warnings: string[];
+  attribution: CampaignAttributionMetadata;
+  metadata: Record<string, unknown>;
+};
+
+export type ApplyCampaignOptimizationSuggestionPayload = {
+  confirmation: boolean;
+  action: CampaignOptimizationAction;
+  proposedChange?: Partial<CampaignOptimizationSuggestion['proposedChange']>;
+  attribution?: CampaignAttributionPayload;
+  metadata?: Record<string, unknown>;
+};
+
+export type ApplyCampaignOptimizationSuggestionResponse = {
+  workspaceId: string;
+  campaignId: string;
+  suggestion: CampaignOptimizationSuggestion;
+  createdTopics: CampaignTopic[];
+  updatedTopics: CampaignTopic[];
+  createdCalendarItems: CampaignCalendarItem[];
+  updatedCalendarItems: CampaignCalendarItem[];
+  reportSummary?: CampaignReportSummary;
+  warnings: string[];
+  attribution: CampaignAttributionMetadata;
+  metadata: Record<string, unknown>;
+};
+
+export type EnrollCampaignContentPayload = {
+  topicId?: string;
+  contentId: string;
+  mediaAccountId?: string;
+  assignedUserId?: string;
+  title?: string;
+  brief?: string;
+  contentType?: string;
+  channel?: string;
+  publishWindowStartAt?: string;
+  publishWindowEndAt?: string;
+  dependencyItemIds?: string[];
+  approvalRequired?: boolean;
+  approvalStatus?: string;
+  metadata?: Record<string, unknown>;
+  attribution?: CampaignAttributionPayload;
+};
+
+export type GenerateCampaignCalendarItemContentPayload = {
+  keywords?: string[];
+  keywordPrompt?: string;
+  contentType?: string;
+  knowledgeBaseId?: string;
+  knowledgeBaseIds?: string[];
+  publishFormatId?: string;
+  mediaAccountId?: string;
+  skillPackageVersionId?: string;
+  attribution?: CampaignAttributionPayload;
+};
+
+export type CreateCampaignCalendarItemPublishLinkPayload = {
+  name?: string;
+  mediaAccountId?: string;
+  frequency?: PublishScheduleFrequency;
+  nextRunAt: string;
+  attribution?: CampaignAttributionPayload;
+  metadata?: Record<string, unknown>;
+};
+
+export type CampaignCalendarItemPublishLinkResponse = {
+  calendarItem: CampaignCalendarItem;
+  schedule: PublishSchedule;
+  job: PublishJob;
+  attribution: CampaignAttributionMetadata;
 };
 
 export type PreparePublishPayload = {

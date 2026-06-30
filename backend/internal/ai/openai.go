@@ -38,6 +38,45 @@ func (p *OpenAIProvider) Model() string {
 	return p.model
 }
 
+func (p *OpenAIProvider) DraftCampaignPlan(ctx context.Context, req CampaignPlanDraftRequest) (CampaignPlanDraftResult, error) {
+	if p.apiKey == "" {
+		return CampaignPlanDraftResult{}, errors.New("OPENAI_API_KEY is required when AI_PROVIDER=openai")
+	}
+
+	prompt := BuildCampaignPlanDraftPrompt(req)
+	content, response, err := p.callJSONSchema(ctx, prompt, "geopress_campaign_plan_draft", 2<<20)
+	if err != nil {
+		return CampaignPlanDraftResult{}, err
+	}
+
+	var parsed struct {
+		DraftTopics        []CampaignPlanDraftTopic        `json:"draftTopics"`
+		DraftCalendarItems []CampaignPlanDraftCalendarItem `json:"draftCalendarItems"`
+		Warnings           []string                        `json:"warnings"`
+	}
+	if err := json.Unmarshal([]byte(content), &parsed); err != nil {
+		return CampaignPlanDraftResult{}, fmt.Errorf("openai campaign plan draft response is not valid JSON: %w", err)
+	}
+
+	result := CampaignPlanDraftResult{
+		DraftTopics:        parsed.DraftTopics,
+		DraftCalendarItems: parsed.DraftCalendarItems,
+		Warnings:           parsed.Warnings,
+		Prompt:             prompt,
+		RawOutput:          json.RawMessage(content),
+		Provider:           p.Name(),
+		Model:              response.Model,
+		TokenUsage:         response.Usage.toTokenUsage(),
+		PromptVersion:      CampaignPlanDraftPromptVersion,
+	}
+	return ValidateCampaignPlanDraftResult(result, CampaignPlanDraftValidationScope{
+		AccountScope:   req.AccountScope,
+		Channels:       req.Channels,
+		ContentTypes:   req.ContentTypes,
+		PlanningWindow: req.PlanningWindow,
+	})
+}
+
 func (p *OpenAIProvider) Generate(ctx context.Context, req GenerateRequest) (GenerateResponse, error) {
 	if p.apiKey == "" {
 		return GenerateResponse{}, errors.New("OPENAI_API_KEY is required when AI_PROVIDER=openai")
