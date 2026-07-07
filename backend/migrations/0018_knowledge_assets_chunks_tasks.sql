@@ -41,7 +41,7 @@ CREATE TABLE IF NOT EXISTS knowledge_chunks (
     metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
     enabled BOOLEAN NOT NULL DEFAULT TRUE,
     embedding VECTOR(1536),
-    embedding_status TEXT NOT NULL DEFAULT 'pending' CHECK (embedding_status IN ('pending', 'processing', 'ready', 'failed', 'skipped')),
+    embedding_status TEXT NOT NULL DEFAULT 'disabled' CHECK (embedding_status IN ('disabled', 'pending', 'processing', 'ready', 'failed', 'skipped')),
     embedding_error TEXT NOT NULL DEFAULT '',
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),

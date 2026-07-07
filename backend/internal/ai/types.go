@@ -14,9 +14,15 @@ import (
 const (
 	ProviderMock   = "mock"
 	ProviderOpenAI = "openai"
+	ProviderGemini = "gemini"
 	PromptVersion  = "content-generation-v1"
 
-	CampaignPlanDraftPromptVersion = "campaign-plan-draft-v1"
+	CampaignPlanDraftPromptVersion              = "campaign-plan-draft-v1"
+	CampaignGoalBriefPromptVersion              = "campaign-goal-brief-v1"
+	CampaignGoalBriefValidationPromptVersion    = "campaign-goal-brief-validation-v1"
+	CampaignKnowledgeRetrievalPlanPromptVersion = "campaign-knowledge-retrieval-plan-v1"
+	CampaignKnowledgeContextPromptVersion       = "campaign-knowledge-context-v1"
+	CampaignContentPlanPromptVersion            = "campaign-content-plan-v1"
 
 	FormatTypeGenerationKeywords = "generation_keywords"
 
@@ -30,12 +36,16 @@ const (
 )
 
 type Config struct {
-	Provider           string
-	OpenAIAPIKey       string
-	OpenAIBaseURL      string
-	OpenAIModel        string
-	RequestTimeout     int
-	GenerationPipeline GenerationPipelineSettings
+	Provider            string
+	OpenAIAPIKey        string
+	OpenAIBaseURL       string
+	OpenAIModel         string
+	EmbeddingProvider   string
+	EmbeddingModel      string
+	EmbeddingDimensions int
+	GeminiAPIKey        string
+	RequestTimeout      int
+	GenerationPipeline  GenerationPipelineSettings
 }
 
 type RuntimeConfig struct {
@@ -44,13 +54,18 @@ type RuntimeConfig struct {
 }
 
 type PublicConfig struct {
-	Provider           string                     `json:"provider"`
-	OpenAIBaseURL      string                     `json:"openAIBaseUrl"`
-	OpenAIModel        string                     `json:"openAIModel"`
-	RequestTimeout     int                        `json:"requestTimeoutSeconds"`
-	APIKeyConfigured   bool                       `json:"apiKeyConfigured"`
-	APIKeyPreview      string                     `json:"apiKeyPreview"`
-	GenerationPipeline GenerationPipelineSettings `json:"generationPipeline"`
+	Provider                  string                     `json:"provider"`
+	OpenAIBaseURL             string                     `json:"openAIBaseUrl"`
+	OpenAIModel               string                     `json:"openAIModel"`
+	RequestTimeout            int                        `json:"requestTimeoutSeconds"`
+	APIKeyConfigured          bool                       `json:"apiKeyConfigured"`
+	APIKeyPreview             string                     `json:"apiKeyPreview"`
+	EmbeddingProvider         string                     `json:"embeddingProvider"`
+	EmbeddingModel            string                     `json:"embeddingModel"`
+	EmbeddingDimensions       int                        `json:"embeddingDimensions"`
+	EmbeddingAPIKeyConfigured bool                       `json:"embeddingApiKeyConfigured"`
+	EmbeddingAPIKeyPreview    string                     `json:"embeddingApiKeyPreview"`
+	GenerationPipeline        GenerationPipelineSettings `json:"generationPipeline"`
 }
 
 type Provider interface {
@@ -70,10 +85,36 @@ type OCRProvider interface {
 	ExtractDocumentText(ctx context.Context, req OCRRequest) (OCRResponse, error)
 }
 
+type EmbeddingProvider interface {
+	Name() string
+	Model() string
+	EmbedText(ctx context.Context, req EmbeddingRequest) (EmbeddingResponse, error)
+}
+
 type CampaignPlanDraftProvider interface {
 	Name() string
 	Model() string
 	DraftCampaignPlan(ctx context.Context, req CampaignPlanDraftRequest) (CampaignPlanDraftResult, error)
+}
+
+type CampaignGoalBriefProvider interface {
+	Name() string
+	Model() string
+	GenerateCampaignGoalBrief(ctx context.Context, req CampaignGoalBriefRequest) (CampaignGoalBriefResult, error)
+	ValidateCampaignGoalBrief(ctx context.Context, req CampaignGoalBriefValidationRequest) (CampaignGoalBriefValidationResult, error)
+}
+
+type CampaignKnowledgeContextProvider interface {
+	Name() string
+	Model() string
+	PlanCampaignKnowledgeRetrieval(ctx context.Context, req CampaignKnowledgeRetrievalPlanRequest) (CampaignKnowledgeRetrievalPlanResult, error)
+	ExplainCampaignKnowledgeContext(ctx context.Context, req CampaignKnowledgeContextRequest) (CampaignKnowledgeContextResult, error)
+}
+
+type CampaignContentPlanProvider interface {
+	Name() string
+	Model() string
+	GenerateCampaignContentPlan(ctx context.Context, req CampaignContentPlanRequest) (CampaignContentPlanResult, error)
 }
 
 type GenerationPipelineSettings struct {
@@ -143,6 +184,205 @@ type CampaignPlanDraftRequest struct {
 	PlanningWindow  model.CampaignPublishWindowIntent
 	Attribution     model.CampaignAttributionMetadata
 	Metadata        map[string]any
+}
+
+type CampaignGoalBriefRequest struct {
+	WorkspaceID string
+	UserID      string
+	Workspace   WorkspaceContext
+	GoalInput   string
+}
+
+type CampaignGoalBriefValidationRequest struct {
+	WorkspaceID       string
+	UserID            string
+	Workspace         WorkspaceContext
+	OriginalGoalInput string
+	Brief             CampaignGoalBrief
+}
+
+type CampaignGoalBrief struct {
+	Objective       string   `json:"objective"`
+	TargetAudiences []string `json:"targetAudiences"`
+	Products        []string `json:"products"`
+	Period          string   `json:"period"`
+	SuccessMetrics  []string `json:"successMetrics"`
+}
+
+type CampaignKnowledgeRetrievalPlanRequest struct {
+	WorkspaceID string
+	UserID      string
+	Workspace   WorkspaceContext
+	Brief       CampaignGoalBrief
+}
+
+type CampaignKnowledgeRetrievalPlan struct {
+	Intent          string   `json:"intent"`
+	SemanticQueries []string `json:"semanticQueries"`
+	KeywordQueries  []string `json:"keywordQueries"`
+}
+
+type CampaignKnowledgeRetrievalPlanResult struct {
+	Plan          CampaignKnowledgeRetrievalPlan `json:"plan"`
+	Warnings      []string                       `json:"warnings"`
+	Prompt        PromptTranscript               `json:"prompt"`
+	RawOutput     json.RawMessage                `json:"rawOutput"`
+	Provider      string                         `json:"provider"`
+	Model         string                         `json:"model"`
+	TokenUsage    TokenUsage                     `json:"tokenUsage"`
+	PromptVersion string                         `json:"promptVersion"`
+}
+
+type CampaignKnowledgeContextRequest struct {
+	WorkspaceID string
+	UserID      string
+	Workspace   WorkspaceContext
+	Brief       CampaignGoalBrief
+	Plan        CampaignKnowledgeRetrievalPlan
+	Candidates  []CampaignKnowledgeCandidate
+}
+
+type CampaignContentPlanRequest struct {
+	Workspace        WorkspaceContext
+	WorkspaceID      string
+	UserID           string
+	Brief            CampaignGoalBrief
+	KnowledgeContext CampaignContentPlanKnowledgeContext
+	AccountResource  CampaignContentPlanAccountResource
+}
+
+type CampaignContentPlanKnowledgeContext struct {
+	Summary                     string                            `json:"summary"`
+	RecommendedKnowledgeBaseIDs []string                          `json:"recommendedKnowledgeBaseIds"`
+	Candidates                  []CampaignKnowledgeCandidate      `json:"candidates"`
+	Recommendations             []CampaignKnowledgeRecommendation `json:"recommendations"`
+	Warnings                    []string                          `json:"warnings"`
+}
+
+type CampaignContentPlanAccountResource struct {
+	AvailableAccounts     []CampaignContentPlanAccountCandidate `json:"availableAccounts"`
+	RecommendedAccountIDs []string                              `json:"recommendedAccountIds"`
+	Summary               string                                `json:"summary"`
+	Warnings              []string                              `json:"warnings"`
+}
+
+type CampaignContentPlanAccountCandidate struct {
+	AccountID      string   `json:"accountId"`
+	AccountName    string   `json:"accountName"`
+	PlatformID     string   `json:"platformId"`
+	PlatformName   string   `json:"platformName"`
+	PlatformType   string   `json:"platformType"`
+	Positioning    string   `json:"positioning"`
+	TargetAudience string   `json:"targetAudience"`
+	Categories     []string `json:"categories"`
+	Score          float64  `json:"score"`
+	Recommended    bool     `json:"recommended"`
+}
+
+type CampaignKnowledgeCandidate struct {
+	KnowledgeBaseID          string                         `json:"knowledgeBaseId"`
+	KnowledgeBaseName        string                         `json:"knowledgeBaseName"`
+	KnowledgeBaseDescription string                         `json:"knowledgeBaseDescription"`
+	Status                   string                         `json:"status"`
+	Score                    int                            `json:"score"`
+	MatchedChunkIDs          []string                       `json:"matchedChunkIds"`
+	RetrievalMode            string                         `json:"retrievalMode"`
+	VectorScore              float64                        `json:"vectorScore"`
+	KeywordScore             int                            `json:"keywordScore"`
+	IndexCoverage            CampaignKnowledgeIndexCoverage `json:"indexCoverage"`
+	Warnings                 []string                       `json:"warnings"`
+	Evidence                 []CampaignKnowledgeEvidence    `json:"evidence"`
+}
+
+type CampaignKnowledgeEvidence struct {
+	ChunkID       string  `json:"chunkId"`
+	Title         string  `json:"title"`
+	Snippet       string  `json:"snippet"`
+	RetrievalMode string  `json:"retrievalMode,omitempty"`
+	Score         float64 `json:"score,omitempty"`
+}
+
+type CampaignKnowledgeIndexCoverage struct {
+	ReadyVectorChunks  int `json:"readyVectorChunks"`
+	KeywordOnlyChunks  int `json:"keywordOnlyChunks"`
+	FailedVectorChunks int `json:"failedVectorChunks"`
+	TotalChunks        int `json:"totalChunks"`
+}
+
+type CampaignKnowledgeRecommendation struct {
+	KnowledgeBaseID string `json:"knowledgeBaseId"`
+	Reason          string `json:"reason"`
+}
+
+type CampaignContentPlan struct {
+	Objective       string                    `json:"objective"`
+	PlanningPeriod  string                    `json:"planningPeriod"`
+	StrategySummary string                    `json:"strategySummary"`
+	Items           []CampaignContentPlanItem `json:"items"`
+	Risks           []string                  `json:"risks"`
+	Assumptions     []string                  `json:"assumptions"`
+}
+
+type CampaignContentPlanItem struct {
+	ClientID               string   `json:"clientId"`
+	Title                  string   `json:"title"`
+	Angle                  string   `json:"angle"`
+	TargetAudience         string   `json:"targetAudience"`
+	AccountIDs             []string `json:"accountIds"`
+	PlatformFit            string   `json:"platformFit"`
+	ContentFormat          string   `json:"contentFormat"`
+	KnowledgeReferences    []string `json:"knowledgeReferences"`
+	SuggestedPublishWindow string   `json:"suggestedPublishWindow"`
+	SuccessMetric          string   `json:"successMetric"`
+	Status                 string   `json:"status"`
+}
+
+type CampaignContentPlanResult struct {
+	Plan          CampaignContentPlan `json:"plan"`
+	Warnings      []string            `json:"warnings"`
+	Prompt        PromptTranscript    `json:"prompt"`
+	RawOutput     json.RawMessage     `json:"rawOutput"`
+	Provider      string              `json:"provider"`
+	Model         string              `json:"model"`
+	TokenUsage    TokenUsage          `json:"tokenUsage"`
+	PromptVersion string              `json:"promptVersion"`
+}
+
+type CampaignKnowledgeContextResult struct {
+	RecommendedKnowledgeBaseIDs []string                          `json:"recommendedKnowledgeBaseIds"`
+	Recommendations             []CampaignKnowledgeRecommendation `json:"recommendations"`
+	Summary                     string                            `json:"summary"`
+	Warnings                    []string                          `json:"warnings"`
+	Prompt                      PromptTranscript                  `json:"prompt"`
+	RawOutput                   json.RawMessage                   `json:"rawOutput"`
+	Provider                    string                            `json:"provider"`
+	Model                       string                            `json:"model"`
+	TokenUsage                  TokenUsage                        `json:"tokenUsage"`
+	PromptVersion               string                            `json:"promptVersion"`
+}
+
+type CampaignGoalBriefResult struct {
+	Brief         CampaignGoalBrief `json:"brief"`
+	Warnings      []string          `json:"warnings"`
+	Prompt        PromptTranscript  `json:"prompt"`
+	RawOutput     json.RawMessage   `json:"rawOutput"`
+	Provider      string            `json:"provider"`
+	Model         string            `json:"model"`
+	TokenUsage    TokenUsage        `json:"tokenUsage"`
+	PromptVersion string            `json:"promptVersion"`
+}
+
+type CampaignGoalBriefValidationResult struct {
+	Valid         bool              `json:"valid"`
+	Brief         CampaignGoalBrief `json:"brief"`
+	Issues        []string          `json:"issues"`
+	Warnings      []string          `json:"warnings"`
+	Prompt        PromptTranscript  `json:"prompt"`
+	RawOutput     json.RawMessage   `json:"rawOutput"`
+	Provider      string            `json:"provider"`
+	Model         string            `json:"model"`
+	TokenUsage    TokenUsage        `json:"tokenUsage"`
+	PromptVersion string            `json:"promptVersion"`
 }
 
 type CampaignPlanDraftResult struct {
@@ -307,6 +547,21 @@ type OCRResponse struct {
 	TokenUsage TokenUsage      `json:"tokenUsage"`
 }
 
+type EmbeddingRequest struct {
+	WorkspaceID string
+	UserID      string
+	Input       string
+}
+
+type EmbeddingResponse struct {
+	Embedding  []float32       `json:"-"`
+	RawOutput  json.RawMessage `json:"rawOutput"`
+	Provider   string          `json:"provider"`
+	Model      string          `json:"model"`
+	Dimensions int             `json:"dimensions"`
+	TokenUsage TokenUsage      `json:"tokenUsage"`
+}
+
 type PromptTranscript struct {
 	System string `json:"system"`
 	User   string `json:"user"`
@@ -380,7 +635,39 @@ func NewOCRProvider(cfg Config) OCRProvider {
 	return nil
 }
 
+func NewEmbeddingProvider(cfg Config) EmbeddingProvider {
+	cfg = normalizeConfig(cfg)
+	switch cfg.EmbeddingProvider {
+	case ProviderOpenAI:
+		return NewOpenAIEmbeddingProvider(cfg)
+	case ProviderGemini:
+		return NewGeminiEmbeddingProvider(cfg)
+	}
+	return nil
+}
+
 func NewCampaignPlanDraftProvider(cfg Config) CampaignPlanDraftProvider {
+	if strings.EqualFold(strings.TrimSpace(cfg.Provider), ProviderOpenAI) {
+		return NewOpenAIProvider(cfg)
+	}
+	return NewMockProvider()
+}
+
+func NewCampaignGoalBriefProvider(cfg Config) CampaignGoalBriefProvider {
+	if strings.EqualFold(strings.TrimSpace(cfg.Provider), ProviderOpenAI) {
+		return NewOpenAIProvider(cfg)
+	}
+	return NewMockProvider()
+}
+
+func NewCampaignKnowledgeContextProvider(cfg Config) CampaignKnowledgeContextProvider {
+	if strings.EqualFold(strings.TrimSpace(cfg.Provider), ProviderOpenAI) {
+		return NewOpenAIProvider(cfg)
+	}
+	return NewMockProvider()
+}
+
+func NewCampaignContentPlanProvider(cfg Config) CampaignContentPlanProvider {
 	if strings.EqualFold(strings.TrimSpace(cfg.Provider), ProviderOpenAI) {
 		return NewOpenAIProvider(cfg)
 	}
@@ -402,18 +689,30 @@ func (c *RuntimeConfig) Snapshot() Config {
 
 func (c *RuntimeConfig) Public() PublicConfig {
 	cfg := c.Snapshot()
+	embeddingAPIKey := ""
+	switch cfg.EmbeddingProvider {
+	case ProviderOpenAI:
+		embeddingAPIKey = cfg.OpenAIAPIKey
+	case ProviderGemini:
+		embeddingAPIKey = cfg.GeminiAPIKey
+	}
 	return PublicConfig{
-		Provider:           cfg.Provider,
-		OpenAIBaseURL:      cfg.OpenAIBaseURL,
-		OpenAIModel:        cfg.OpenAIModel,
-		RequestTimeout:     cfg.RequestTimeout,
-		APIKeyConfigured:   cfg.OpenAIAPIKey != "",
-		APIKeyPreview:      maskSecret(cfg.OpenAIAPIKey),
-		GenerationPipeline: cfg.GenerationPipeline,
+		Provider:                  cfg.Provider,
+		OpenAIBaseURL:             cfg.OpenAIBaseURL,
+		OpenAIModel:               cfg.OpenAIModel,
+		RequestTimeout:            cfg.RequestTimeout,
+		APIKeyConfigured:          cfg.OpenAIAPIKey != "",
+		APIKeyPreview:             maskSecret(cfg.OpenAIAPIKey),
+		EmbeddingProvider:         cfg.EmbeddingProvider,
+		EmbeddingModel:            cfg.EmbeddingModel,
+		EmbeddingDimensions:       cfg.EmbeddingDimensions,
+		EmbeddingAPIKeyConfigured: embeddingAPIKey != "",
+		EmbeddingAPIKeyPreview:    maskSecret(embeddingAPIKey),
+		GenerationPipeline:        cfg.GenerationPipeline,
 	}
 }
 
-func (c *RuntimeConfig) Update(next Config, clearAPIKey bool) Config {
+func (c *RuntimeConfig) Update(next Config, clearAPIKey bool, clearEmbeddingAPIKey bool) Config {
 	if c == nil {
 		return normalizeConfig(next)
 	}
@@ -428,6 +727,12 @@ func (c *RuntimeConfig) Update(next Config, clearAPIKey bool) Config {
 	if clearAPIKey {
 		next.OpenAIAPIKey = ""
 	}
+	if strings.TrimSpace(next.GeminiAPIKey) == "" && !clearEmbeddingAPIKey {
+		next.GeminiAPIKey = current.GeminiAPIKey
+	}
+	if clearEmbeddingAPIKey {
+		next.GeminiAPIKey = ""
+	}
 	c.config = normalizeConfig(next)
 	return c.config
 }
@@ -436,8 +741,24 @@ func (c *RuntimeConfig) Provider() Provider {
 	return NewProvider(c.Snapshot())
 }
 
+func (c *RuntimeConfig) EmbeddingProvider() EmbeddingProvider {
+	return NewEmbeddingProvider(c.Snapshot())
+}
+
 func (c *RuntimeConfig) CampaignPlanDraftProvider() CampaignPlanDraftProvider {
 	return NewCampaignPlanDraftProvider(c.Snapshot())
+}
+
+func (c *RuntimeConfig) CampaignGoalBriefProvider() CampaignGoalBriefProvider {
+	return NewCampaignGoalBriefProvider(c.Snapshot())
+}
+
+func (c *RuntimeConfig) CampaignKnowledgeContextProvider() CampaignKnowledgeContextProvider {
+	return NewCampaignKnowledgeContextProvider(c.Snapshot())
+}
+
+func (c *RuntimeConfig) CampaignContentPlanProvider() CampaignContentPlanProvider {
+	return NewCampaignContentPlanProvider(c.Snapshot())
 }
 
 func (c *RuntimeConfig) GenerationPipelineForUser(user model.User) GenerationPipelinePlan {
@@ -459,6 +780,27 @@ func normalizeConfig(cfg Config) Config {
 	cfg.OpenAIAPIKey = strings.TrimSpace(cfg.OpenAIAPIKey)
 	cfg.OpenAIBaseURL = strings.TrimRight(emptyAs(cfg.OpenAIBaseURL, "https://api.openai.com/v1"), "/")
 	cfg.OpenAIModel = emptyAs(cfg.OpenAIModel, "gpt-5.5")
+	cfg.EmbeddingProvider = strings.TrimSpace(strings.ToLower(cfg.EmbeddingProvider))
+	if cfg.EmbeddingProvider == "" {
+		cfg.EmbeddingProvider = ProviderMock
+	}
+	if cfg.EmbeddingProvider != ProviderOpenAI && cfg.EmbeddingProvider != ProviderGemini {
+		cfg.EmbeddingProvider = ProviderMock
+	}
+	cfg.EmbeddingModel = strings.TrimSpace(cfg.EmbeddingModel)
+	if cfg.EmbeddingProvider == ProviderMock {
+		cfg.EmbeddingModel = ""
+		cfg.EmbeddingDimensions = 0
+	} else if cfg.EmbeddingProvider == ProviderGemini {
+		cfg.EmbeddingModel = emptyAs(cfg.EmbeddingModel, "gemini-embedding-2")
+	} else if cfg.EmbeddingProvider == ProviderOpenAI {
+		cfg.EmbeddingModel = emptyAs(cfg.EmbeddingModel, "text-embedding-3-small")
+	}
+	cfg.EmbeddingDimensions = clampInt(cfg.EmbeddingDimensions, 0, 3072)
+	if cfg.EmbeddingDimensions == 0 && cfg.EmbeddingProvider != ProviderMock {
+		cfg.EmbeddingDimensions = 1536
+	}
+	cfg.GeminiAPIKey = strings.TrimSpace(cfg.GeminiAPIKey)
 	if cfg.RequestTimeout <= 0 {
 		cfg.RequestTimeout = 45
 	}

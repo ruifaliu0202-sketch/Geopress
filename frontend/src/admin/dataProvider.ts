@@ -3,23 +3,36 @@ import type { CreateMediaPlatformPayload, CreatePlatformKnowledgeBasePayload, Cr
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? '/api';
 
+export type AdminAIProvider = 'mock' | 'openai';
+export type AdminEmbeddingProvider = 'mock' | 'openai' | 'gemini';
+
 export type AdminAIConfig = {
-  provider: 'mock' | 'openai';
+  provider: AdminAIProvider;
   openAIBaseUrl: string;
   openAIModel: string;
   requestTimeoutSeconds: number;
   apiKeyConfigured: boolean;
   apiKeyPreview: string;
+  embeddingProvider: AdminEmbeddingProvider;
+  embeddingModel: string;
+  embeddingDimensions: number;
+  embeddingApiKeyConfigured: boolean;
+  embeddingApiKeyPreview: string;
   generationPipeline: GenerationPipelineSettings;
 };
 
 export type UpdateAdminAIConfigPayload = {
-  provider: 'mock' | 'openai';
+  provider: AdminAIProvider;
   openAIBaseUrl: string;
   openAIModel: string;
   openAIAPIKey?: string;
+  embeddingProvider: AdminEmbeddingProvider;
+  embeddingModel: string;
+  embeddingDimensions: number;
+  embeddingApiKey?: string;
   requestTimeoutSeconds: number;
   clearAPIKey?: boolean;
+  clearEmbeddingAPIKey?: boolean;
   generationPipeline: GenerationPipelineSettings;
 };
 

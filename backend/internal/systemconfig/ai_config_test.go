@@ -26,7 +26,7 @@ func TestLoadAIConfigWithoutDatabaseUsesFallback(t *testing.T) {
 }
 
 func TestSaveAIConfigWithoutDatabaseIsNoop(t *testing.T) {
-	err := SaveAIConfig(context.Background(), nil, ai.Config{Provider: ai.ProviderMock}, false, "")
+	err := SaveAIConfig(context.Background(), nil, ai.Config{Provider: ai.ProviderMock}, false, false, "")
 	if err != nil {
 		t.Fatalf("SaveAIConfig returned error: %v", err)
 	}

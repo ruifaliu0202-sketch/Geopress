@@ -25,6 +25,29 @@ const expandedNavWidth = 224;
 const collapsedNavWidth = 72;
 const topBarHeight = 64;
 
+type NavGroup = {
+  key: string;
+  label?: string;
+  items: NavItem[];
+};
+
+function groupNavigationItems(items: NavItem[]): NavGroup[] {
+  return items.reduce<NavGroup[]>((groups, item, index) => {
+    const previousGroup = groups[groups.length - 1];
+    if (previousGroup && previousGroup.label === item.group) {
+      previousGroup.items.push(item);
+      return groups;
+    }
+
+    groups.push({
+      key: item.group ?? `ungrouped-${index}`,
+      label: item.group,
+      items: [item],
+    });
+    return groups;
+  }, []);
+}
+
 function BrandMark({ collapsed }: { collapsed?: boolean }) {
   return (
     <Stack
@@ -79,56 +102,88 @@ function NavigationList({
   mobile?: boolean;
   onNavigate: (view: ViewKey) => void;
 }) {
+  const groups = groupNavigationItems(items);
+
   return (
-    <List disablePadding sx={{ display: 'grid', gap: 0.5 }}>
-      {items.map((item) => {
-        const selected = activeView === item.key;
-        const button = (
-          <ListItemButton
-            key={item.key}
-            selected={selected}
-            onClick={() => onNavigate(item.key)}
-            data-tour-id={`${mobile ? 'mobile-nav' : 'nav'}-${item.key}`}
-            sx={{
-              minHeight: 42,
-              justifyContent: collapsed ? 'center' : 'flex-start',
-              px: collapsed ? 1.25 : 1.5,
-              borderRadius: 1,
-              '&.Mui-selected': {
-                bgcolor: 'primary.main',
-                color: 'primary.contrastText',
-                '&:hover': {
-                  bgcolor: 'primary.dark',
-                },
-                '& .MuiListItemIcon-root': {
-                  color: 'inherit',
-                },
-              },
-            }}
-          >
-            <ListItemIcon
+    <List disablePadding sx={{ display: 'grid', gap: collapsed ? 0.75 : 1.25, minWidth: 0 }}>
+      {groups.map((group, groupIndex) => (
+        <Box key={group.key} component="li" sx={{ display: 'grid', gap: 0.5, minWidth: 0, listStyle: 'none' }}>
+          {group.label && !collapsed && (
+            <Typography
+              variant="overline"
+              color="text.secondary"
               sx={{
-                minWidth: collapsed ? 0 : 36,
-                color: selected ? 'inherit' : 'text.secondary',
-                justifyContent: 'center',
+                display: 'block',
+                px: 1.5,
+                lineHeight: 1.5,
+                fontWeight: 800,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
               }}
             >
-              {item.icon}
-            </ListItemIcon>
-            {!collapsed && <ListItemText primary={item.label} primaryTypographyProps={{ fontWeight: 700 }} />}
-          </ListItemButton>
-        );
+              {group.label}
+            </Typography>
+          )}
+          {collapsed && groupIndex > 0 && <Divider flexItem sx={{ mx: 1, my: 0.25 }} />}
+          {group.items.map((item) => {
+            const selected = activeView === item.key;
+            const button = (
+              <ListItemButton
+                key={item.key}
+                selected={selected}
+                onClick={() => onNavigate(item.key)}
+                data-tour-id={`${mobile ? 'mobile-nav' : 'nav'}-${item.key}`}
+                sx={{
+                  minHeight: 42,
+                  justifyContent: collapsed ? 'center' : 'flex-start',
+                  px: collapsed ? 1.25 : 1.5,
+                  borderRadius: 1,
+                  minWidth: 0,
+                  '&.Mui-selected': {
+                    bgcolor: 'primary.main',
+                    color: 'primary.contrastText',
+                    '&:hover': {
+                      bgcolor: 'primary.dark',
+                    },
+                    '& .MuiListItemIcon-root': {
+                      color: 'inherit',
+                    },
+                  },
+                }}
+              >
+                <ListItemIcon
+                  sx={{
+                    minWidth: collapsed ? 0 : 36,
+                    color: selected ? 'inherit' : 'text.secondary',
+                    justifyContent: 'center',
+                    flex: '0 0 auto',
+                  }}
+                >
+                  {item.icon}
+                </ListItemIcon>
+                {!collapsed && (
+                  <ListItemText
+                    primary={item.label}
+                    primaryTypographyProps={{ fontWeight: 700, noWrap: true }}
+                    sx={{ minWidth: 0 }}
+                  />
+                )}
+              </ListItemButton>
+            );
 
-        if (!collapsed) {
-          return button;
-        }
+            if (!collapsed) {
+              return button;
+            }
 
-        return (
-          <Tooltip key={item.key} title={item.label} placement="right">
-            {button}
-          </Tooltip>
-        );
-      })}
+            return (
+              <Tooltip key={item.key} title={item.label} placement="right">
+                {button}
+              </Tooltip>
+            );
+          })}
+        </Box>
+      ))}
     </List>
   );
 }

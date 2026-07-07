@@ -77,6 +77,174 @@ func (p *OpenAIProvider) DraftCampaignPlan(ctx context.Context, req CampaignPlan
 	})
 }
 
+func (p *OpenAIProvider) GenerateCampaignGoalBrief(ctx context.Context, req CampaignGoalBriefRequest) (CampaignGoalBriefResult, error) {
+	if p.apiKey == "" {
+		return CampaignGoalBriefResult{}, errors.New("OPENAI_API_KEY is required when AI_PROVIDER=openai")
+	}
+
+	prompt := BuildCampaignGoalBriefPrompt(req)
+	content, response, err := p.callJSONSchema(ctx, prompt, "geopress_campaign_goal_brief", 2<<20)
+	if err != nil {
+		return CampaignGoalBriefResult{}, err
+	}
+
+	var parsed struct {
+		Brief    CampaignGoalBrief `json:"brief"`
+		Warnings []string          `json:"warnings"`
+	}
+	if err := json.Unmarshal([]byte(content), &parsed); err != nil {
+		return CampaignGoalBriefResult{}, fmt.Errorf("openai campaign goal brief response is not valid JSON: %w", err)
+	}
+
+	result := CampaignGoalBriefResult{
+		Brief:         parsed.Brief,
+		Warnings:      parsed.Warnings,
+		Prompt:        prompt,
+		RawOutput:     json.RawMessage(content),
+		Provider:      p.Name(),
+		Model:         response.Model,
+		TokenUsage:    response.Usage.toTokenUsage(),
+		PromptVersion: CampaignGoalBriefPromptVersion,
+	}
+	return ValidateCampaignGoalBriefResult(result)
+}
+
+func (p *OpenAIProvider) ValidateCampaignGoalBrief(ctx context.Context, req CampaignGoalBriefValidationRequest) (CampaignGoalBriefValidationResult, error) {
+	if p.apiKey == "" {
+		return CampaignGoalBriefValidationResult{}, errors.New("OPENAI_API_KEY is required when AI_PROVIDER=openai")
+	}
+
+	prompt := BuildCampaignGoalBriefValidationPrompt(req)
+	content, response, err := p.callJSONSchema(ctx, prompt, "geopress_campaign_goal_brief_validation", 2<<20)
+	if err != nil {
+		return CampaignGoalBriefValidationResult{}, err
+	}
+
+	var parsed struct {
+		Valid    bool              `json:"valid"`
+		Brief    CampaignGoalBrief `json:"brief"`
+		Issues   []string          `json:"issues"`
+		Warnings []string          `json:"warnings"`
+	}
+	if err := json.Unmarshal([]byte(content), &parsed); err != nil {
+		return CampaignGoalBriefValidationResult{}, fmt.Errorf("openai campaign goal brief validation response is not valid JSON: %w", err)
+	}
+
+	result := CampaignGoalBriefValidationResult{
+		Valid:         parsed.Valid,
+		Brief:         parsed.Brief,
+		Issues:        parsed.Issues,
+		Warnings:      parsed.Warnings,
+		Prompt:        prompt,
+		RawOutput:     json.RawMessage(content),
+		Provider:      p.Name(),
+		Model:         response.Model,
+		TokenUsage:    response.Usage.toTokenUsage(),
+		PromptVersion: CampaignGoalBriefValidationPromptVersion,
+	}
+	return ValidateCampaignGoalBriefValidationResult(result)
+}
+
+func (p *OpenAIProvider) PlanCampaignKnowledgeRetrieval(ctx context.Context, req CampaignKnowledgeRetrievalPlanRequest) (CampaignKnowledgeRetrievalPlanResult, error) {
+	if p.apiKey == "" {
+		return CampaignKnowledgeRetrievalPlanResult{}, errors.New("OPENAI_API_KEY is required when AI_PROVIDER=openai")
+	}
+
+	prompt := BuildCampaignKnowledgeRetrievalPlanPrompt(req)
+	content, response, err := p.callJSONSchema(ctx, prompt, "geopress_campaign_knowledge_retrieval_plan", 2<<20)
+	if err != nil {
+		return CampaignKnowledgeRetrievalPlanResult{}, err
+	}
+
+	var parsed struct {
+		Plan     CampaignKnowledgeRetrievalPlan `json:"plan"`
+		Warnings []string                       `json:"warnings"`
+	}
+	if err := json.Unmarshal([]byte(content), &parsed); err != nil {
+		return CampaignKnowledgeRetrievalPlanResult{}, fmt.Errorf("openai campaign knowledge retrieval plan response is not valid JSON: %w", err)
+	}
+
+	result := CampaignKnowledgeRetrievalPlanResult{
+		Plan:          parsed.Plan,
+		Warnings:      parsed.Warnings,
+		Prompt:        prompt,
+		RawOutput:     json.RawMessage(content),
+		Provider:      p.Name(),
+		Model:         response.Model,
+		TokenUsage:    response.Usage.toTokenUsage(),
+		PromptVersion: CampaignKnowledgeRetrievalPlanPromptVersion,
+	}
+	return ValidateCampaignKnowledgeRetrievalPlanResult(result), nil
+}
+
+func (p *OpenAIProvider) ExplainCampaignKnowledgeContext(ctx context.Context, req CampaignKnowledgeContextRequest) (CampaignKnowledgeContextResult, error) {
+	if p.apiKey == "" {
+		return CampaignKnowledgeContextResult{}, errors.New("OPENAI_API_KEY is required when AI_PROVIDER=openai")
+	}
+
+	prompt := BuildCampaignKnowledgeContextPrompt(req)
+	content, response, err := p.callJSONSchema(ctx, prompt, "geopress_campaign_knowledge_context", 2<<20)
+	if err != nil {
+		return CampaignKnowledgeContextResult{}, err
+	}
+
+	var parsed struct {
+		RecommendedKnowledgeBaseIDs []string                          `json:"recommendedKnowledgeBaseIds"`
+		Recommendations             []CampaignKnowledgeRecommendation `json:"recommendations"`
+		Summary                     string                            `json:"summary"`
+		Warnings                    []string                          `json:"warnings"`
+	}
+	if err := json.Unmarshal([]byte(content), &parsed); err != nil {
+		return CampaignKnowledgeContextResult{}, fmt.Errorf("openai campaign knowledge context response is not valid JSON: %w", err)
+	}
+
+	result := CampaignKnowledgeContextResult{
+		RecommendedKnowledgeBaseIDs: parsed.RecommendedKnowledgeBaseIDs,
+		Recommendations:             parsed.Recommendations,
+		Summary:                     parsed.Summary,
+		Warnings:                    parsed.Warnings,
+		Prompt:                      prompt,
+		RawOutput:                   json.RawMessage(content),
+		Provider:                    p.Name(),
+		Model:                       response.Model,
+		TokenUsage:                  response.Usage.toTokenUsage(),
+		PromptVersion:               CampaignKnowledgeContextPromptVersion,
+	}
+	return ValidateCampaignKnowledgeContextResult(result, req.Candidates), nil
+}
+
+func (p *OpenAIProvider) GenerateCampaignContentPlan(ctx context.Context, req CampaignContentPlanRequest) (CampaignContentPlanResult, error) {
+	if p.apiKey == "" {
+		return CampaignContentPlanResult{}, errors.New("OPENAI_API_KEY is required when AI_PROVIDER=openai")
+	}
+
+	prompt := BuildCampaignContentPlanPrompt(req)
+	content, response, err := p.callJSONSchema(ctx, prompt, "geopress_campaign_content_plan", 2<<20)
+	if err != nil {
+		return CampaignContentPlanResult{}, err
+	}
+
+	var parsed struct {
+		Plan     CampaignContentPlan `json:"plan"`
+		Warnings []string            `json:"warnings"`
+	}
+	if err := json.Unmarshal([]byte(content), &parsed); err != nil {
+		return CampaignContentPlanResult{}, fmt.Errorf("openai campaign content plan response is not valid JSON: %w", err)
+	}
+
+	result := CampaignContentPlanResult{
+		Plan:          parsed.Plan,
+		Warnings:      parsed.Warnings,
+		Prompt:        prompt,
+		RawOutput:     json.RawMessage(content),
+		Provider:      p.Name(),
+		Model:         response.Model,
+		TokenUsage:    response.Usage.toTokenUsage(),
+		PromptVersion: CampaignContentPlanPromptVersion,
+	}
+	return ValidateCampaignContentPlanResult(result, req)
+}
+
 func (p *OpenAIProvider) Generate(ctx context.Context, req GenerateRequest) (GenerateResponse, error) {
 	if p.apiKey == "" {
 		return GenerateResponse{}, errors.New("OPENAI_API_KEY is required when AI_PROVIDER=openai")

@@ -34,6 +34,10 @@ backend/
                                       PostgreSQL-backed system settings and secrets helpers
   internal/database/media_account_login_session.go
                                       PostgreSQL-backed media account login session helpers
+  internal/database/agent_sessions.go
+                                      PostgreSQL-backed agent session/message persistence helpers
+  internal/database/campaign_workflows.go
+                                      PostgreSQL-backed campaign Agent workflow persistence helpers
   internal/http/handler/           HTTP handlers
   internal/http/middleware/        Auth, tenant, CORS middleware
   internal/integration/browserplatform/
@@ -55,8 +59,13 @@ frontend/
   src/components/WorkflowDrawer.tsx
                                       Shared right-side workflow drawer
   src/components/assistant/        Pluggable floating AI assistant components and action registry
+  src/components/agent/            Generic floating Agent conversation overlay
   src/components/layout/           Workspace shell layout components
   src/features/workspace/          Workspace views and workflow dialogs
+  src/features/workspace/campaigns/agent/
+                                      Campaign Agent conversation, workflow blocks, and state helpers
+  src/features/workspace/campaigns/dialogs/
+                                      Campaign workbench dialogs split out of the page container
   src/features/workspace/productPages.tsx
                                       Productized workspace pages for media matrix, campaigns, creators, skill packages, and compliance
   src/types.ts                     Shared frontend types
@@ -108,7 +117,13 @@ deploy/
 - Workspace knowledge assets persist original upload bytes in PostgreSQL `knowledge_assets.source_data` so failed or stale parsing can be retried without asking the user to upload again.
 - Knowledge asset ingestion supports plain text, markdown, DOCX, legacy DOC detection, PDF, and images. Text/markdown/DOCX are extracted locally; legacy DOC is accepted but extraction currently fails without an external converter; PDF and image extraction require AI vision OCR.
 - Knowledge asset parsing creates `knowledge_processing_tasks` and `knowledge_chunks`. Default chunking is deterministic code-based chunking; optional AI enhancement is a VIP-only asynchronous job that can refine chunk text/metadata after baseline extraction succeeds.
+- Plain knowledge asset upload does not auto-vectorize baseline chunks. Baseline chunks are stored with `embeddingStatus=disabled` unless an explicit embedding rebuild or AI enhancement path vectorizes them.
 - Knowledge asset AI enhancement can be applied later to assets that were originally created without AI enhancement through `POST /api/knowledge-assets/:assetId/ai-enhancement`; it reuses the asynchronous enhancement task path instead of retrying failed parsing.
+- Knowledge asset AI enhancement is treated as an AI enhancement service and can automatically vectorize the replaced enhanced chunks when an embedding provider is configured. The embedding rebuild is recorded as a `knowledge_processing_tasks` row and stores chunk provider/model/dimension/status metadata.
+- Knowledge base embeddings can be rebuilt per base through `POST /api/knowledge-bases/:baseId/embeddings/rebuild`; this requires a configured embedding provider and writes queryable chunk embeddings for ready, enabled chunks.
+- Knowledge chunk semantic retrieval is supported through PostgreSQL `pgvector` storage and cosine search. Campaign knowledge scanning prefers vector retrieval when configured embeddings are available, adds keyword-only evidence for chunks without usable vectors, and falls back to keyword scoring when embeddings are unavailable.
+- Knowledge scan results include retrieval mode, vector/keyword scores, index coverage, confidence assessment, and a system recommendation: continue, supplement facts, or warn that facts are insufficient.
+- Knowledge asset management supports assigning one asset to multiple knowledge bases and moving selected assets into a target knowledge base/category while keeping delete/trash actions available.
 - Workspace knowledge asset list/detail UI uses Chinese labels and styled status chips for task states. The asset table operation column is intentionally narrow and only keeps the primary "查看知识片段" action plus conditional actions: "重试" only for failed assets, delete/trash actions, and `VIPFeatureButton`-backed "AI增强" when enhancement is available.
 - `internal/ai` exposes an `OCRProvider` boundary. The current OCR strategy is the OpenAI-compatible vision/document path; the mock provider intentionally does not fake OCR. Image/PDF assets created by non-VIP users or without a configured OpenAI-compatible provider are persisted but marked failed during parsing.
 - Platform-maintained knowledge base/item marketplace model for future knowledge product sales.
@@ -126,6 +141,7 @@ deploy/
 - Browser login watchers report structured state for QR waiting, phone/captcha/SMS steps, manual intervention, profile-in-use, action failure, expiration, and connected states.
 - Manual content create.
 - Keyword-based draft generation through an `AIProvider` interface with mock and OpenAI-compatible providers.
+- `internal/ai` now separates generation/OCR providers from `EmbeddingProvider`. OpenAI-compatible embeddings and Gemini embeddings are supported behind the same embedding interface.
 - Workspace knowledge chunk retrieval from ready, enabled, non-trashed assets, writing skill selection, structured draft validation, and generation request logging.
 - VIP-only AI formatting remains available for generation keywords. Knowledge entry formatting has moved to the knowledge asset AI enhancement flow instead of the removed workspace `knowledge-items/format` endpoint.
 - Shared workflow drawer/overlay for long-running server steps. `AIThinkingOverlay` is now an adapter over `WorkflowDrawer`; AI generation/formatting traces, QR login, and Sohu phone/SMS login all use the same step model and right-side drawer pattern.
@@ -138,17 +154,33 @@ deploy/
 - Platform admin resource lists for users, workspaces, members, media platforms, tenant media accounts, platform knowledge bases, and platform knowledge items.
 - Platform admin create/update for media platforms and platform knowledge marketplace resources.
 - Platform admin AI provider configuration persisted through PostgreSQL system settings/secrets. Environment variables seed defaults and remain the fallback source.
+- Platform admin AI configuration includes generation provider/model/key, generation pipeline settings, embedding provider/model/dimensions, and a separate embedding API key. OpenAI-compatible generation keys and Gemini embedding keys are stored in `system_secrets` and only masked previews are returned.
 - PostgreSQL health check via `DATABASE_URL`.
 - PostgreSQL seed/save/read paths for demo workspace metadata and core business resources.
-- PostgreSQL migrations for users, sessions, subscription plans, AI token usage, system settings/secrets, workspaces, knowledge bases, legacy knowledge items, knowledge assets/chunks/tasks, platform knowledge resources, media platforms/accounts, media account login sessions, contents/versions, generation requests, publish schedules/jobs/results, and audit logs.
+- PostgreSQL migrations for users, sessions, subscription plans, AI token usage, system settings/secrets, workspaces, knowledge bases, legacy knowledge items, knowledge assets/chunks/tasks, chunk embeddings, platform knowledge resources, media platforms/accounts, media account login sessions, agent sessions/messages, campaign workflows/nodes/actions/artifacts, contents/versions, generation requests, publish schedules/jobs/results, and audit logs.
 - Tenant workspace frontend is split into app shell, workspace views, workflow dialogs, common components, data tables, and utility formatters instead of keeping all workflow code in `App.tsx`.
 - Tenant workspace shell now uses a productized left/center/right layout: a collapsible desktop side menu, mobile drawer menu, center workspace content, right-side context rail, and a top shortcut area for workspace selection, refresh, guide restart, platform-admin entry, user identity, and logout.
 - The workspace console has a preference-driven MUI product theme with shared surface tokens, subtle dimensional backgrounds, shadows, branded card/paper treatments, and selectable `sage`, `ocean`, and `plum` palettes persisted in localStorage.
 - Shared frontend components include reusable highlighted and VIP feature buttons. `VIPFeatureButton` owns the VIP background raster asset, gold border, looping sweep highlight, reduced-motion handling, and selected pressed-shadow state.
 - The previous inline workspace workbench has been replaced by a pluggable floating AI assistant surface. The default persona is a Corgi-themed assistant implemented as a replaceable component asset, with typed action callbacks for generating content, creating knowledge bases/assets, binding media accounts, creating schedules, replaying the onboarding guide, and refreshing workspace data.
 - The floating assistant is intentionally contract-based: persona assets, actions, disabled-state fallbacks, and action handlers live behind typed descriptors so future IP avatars or assistant panels can be swapped without rewriting business workflows.
+- Campaign creation now uses a dedicated floating Agent conversation window instead of the legacy workflow drawer. The window can be opened, hidden, or canceled, uses MUI `Zoom` transition, message bubbles, fixed AI/user avatars, and structured artifact blocks inside the conversation stream.
+- Campaign Agent sessions are durable workspace resources with messages and allowed actions. A session can be created from the campaign page, hidden without canceling the workflow, or canceled with workflow discard semantics.
+- Campaign Agent workflow `campaign_creation_v1` is durable and node-based: goal brief generation/validation, knowledge context selection, account resource selection, content planning, content materialization, content generation, and publish plan confirmation.
+- Campaign goal brief generation converts a user's raw campaign goal into structured objective, target audiences, products, period, and success metrics. User edits are validated through the AI validation path before the brief is accepted.
+- Campaign knowledge context scanning uses system-owned tenant-scoped retrieval rather than letting the LLM query data directly. The backend builds retrieval plans, runs vector/keyword search inside workspace boundaries, then asks the model to explain candidates and recommendations.
+- Campaign account resource scanning reads workspace media account facts and produces recommended account IDs plus readiness guidance before content planning.
+- Campaign content planning produces executable content tasks only: what to write, audience, account IDs, platform fit, content format, knowledge references, publish window suggestion, success metric, and status. It does not generate body text or create publish jobs.
+- Campaign content materialization turns an accepted content plan into real system resources: a campaign, campaign topics, and campaign calendar items. Agent materialization uses the content-plan item limit, so more than six plan items are not blocked by the older manual plan-draft topic limit.
+- Campaign content generation uses the accepted/materialized calendar items to create real draft `contents` records and a `campaign_content_generation` artifact. User confirmation binds generated content IDs to campaign calendar items and advances the workflow to publish planning.
+- Campaign publish planning creates a `campaign_publish_plan` artifact with candidate account/time rows and blockers. User confirmation materializes ready rows into `publish_schedules`, queued `publish_jobs`, and scheduled campaign calendar items.
+- Campaign Agent UI is componentized under `frontend/src/features/workspace/campaigns/agent/` with separate blocks for brief, knowledge context, account resource, content plan, materialization, content generation, and publish plan. The shared overlay lives under `frontend/src/components/agent/`.
+- Campaign workbench dialogs such as calendar item detail and publish link have been split into `frontend/src/features/workspace/campaigns/dialogs/`.
+- Tenant workspace navigation is grouped into `开始`, `内容生产`, `发布运营`, `增长项目`, and `系统/管理`. The campaign page has one primary Agent entry for AI-assisted campaign creation, while tabs keep manual edit/recovery operations for overview, topics, content, publish, accounts, review, and optimization.
 - Tenant workspace product pages are visible in the left navigation for media matrix, campaigns, creator collaboration, skill package marketplace, and brand compliance/reporting. These pages use the existing workspace API client and include list, create, action, loading, empty, and error states where supported by backend endpoints.
 - The media matrix workspace page now uses the existing media matrix APIs instead of mock data. The minimum UI has `总览`, `搜狐号`, `小红书`, `头条号`, and `网易号` tabs, and only exposes the current minimum product loop: personal/workspace media account assets and account state, publish task backflow, account follower snapshots, and per-content read/engagement metrics. Platform planning panels, visible-field checklists, and manual snapshot forms are intentionally kept out of the first implementation path.
+- Media matrix pages include data-gap diagnostics so users can distinguish missing account authorization, stale account snapshots, missing publish tasks, and missing content metric backflow.
+- Creator collaboration pages express the operational path from candidate filtering to brief, order, deliverable, and settlement. Skill package pages support search/category/install-state discovery and explain how installed packages flow into AI generation and campaign content generation. Brand compliance pages summarize risk posture, guardrails, findings, remediation tasks, and report sections.
 - Installed creative skill packages can be selected from the content generation dialog through `skillPackageVersionId`, connecting marketplace purchase/install flows to the AI generation request path.
 - Workspace tables and product pages include responsive hardening: horizontal table containers, stable metric cards, wrapping text, empty rows, mobile-friendly section actions, and overflow controls for long titles, IDs, URLs, and generated content.
 - Workspace console has an in-product onboarding tour with overlay, target highlighting, automatic page switching, Back/Next/Enter/ESC controls, and manual restart from the top bar. It teaches the full workflow: choose workspace, create knowledge base package, create or upload guide assets, connect a media account, generate from keywords, create publish task, and confirm publish result.
@@ -185,6 +217,7 @@ Main workspace APIs:
 - `POST /api/onboarding/complete`
 - `GET /api/overview`
 - `GET|POST /api/knowledge-bases`
+- `POST /api/knowledge-bases/:baseId/embeddings/rebuild`
 - `POST /api/knowledge-bases/:baseId/trash`
 - `POST /api/knowledge-bases/:baseId/restore`
 - `DELETE /api/knowledge-bases/:baseId`
@@ -214,6 +247,37 @@ Main workspace APIs:
 - `POST /api/publish/prepare`
 - `POST /api/publish-jobs/:jobId/run`
 - `POST /api/publish-jobs/:jobId/confirm`
+- `POST /api/agent-sessions`
+- `GET /api/agent-sessions/:sessionId`
+- `POST /api/agent-sessions/:sessionId/hide`
+- `POST /api/agent-sessions/:sessionId/cancel`
+- `GET|POST /api/campaigns`
+- `PUT /api/campaigns/:campaignId`
+- `POST /api/campaigns/plan-drafts`
+- `POST /api/campaigns/:campaignId/plan-confirmations`
+- `GET|POST /api/campaigns/:campaignId/topics`
+- `GET|POST /api/campaigns/:campaignId/calendar-items`
+- `POST /api/campaigns/:campaignId/calendar-items/:itemId/generate-content`
+- `POST /api/campaigns/:campaignId/calendar-items/:itemId/publish-link`
+- `POST /api/campaigns/:campaignId/content-enrollments`
+- `GET /api/campaigns/:campaignId/report-summary`
+- `GET /api/campaigns/:campaignId/optimization-suggestions`
+- `POST /api/campaigns/:campaignId/optimization-suggestions/:suggestionId/apply`
+- `POST /api/campaign-workflows/goal-briefs`
+- `POST /api/campaign-workflows/:workflowId/goal-briefs/regenerate`
+- `POST /api/campaign-workflows/:workflowId/goal-briefs/confirm`
+- `POST /api/campaign-workflows/:workflowId/knowledge-context`
+- `POST /api/campaign-workflows/:workflowId/knowledge-context/continue`
+- `POST /api/campaign-workflows/:workflowId/account-resource`
+- `POST /api/campaign-workflows/:workflowId/account-resource/continue`
+- `POST /api/campaign-workflows/:workflowId/content-plan`
+- `POST /api/campaign-workflows/:workflowId/content-plan/continue`
+- `POST /api/campaign-workflows/:workflowId/content-materialization`
+- `POST /api/campaign-workflows/:workflowId/content-generation`
+- `POST /api/campaign-workflows/:workflowId/content-generation/confirm`
+- `POST /api/campaign-workflows/:workflowId/publish-plan`
+- `POST /api/campaign-workflows/:workflowId/publish-plan/confirm`
+- `POST /api/campaign-workflows/:workflowId/discard`
 
 Platform admin APIs:
 
@@ -312,11 +376,12 @@ The backend defaults to `http://localhost:18080`. The frontend dev server defaul
 Relevant environment variables:
 
 - `DATABASE_URL`: PostgreSQL connection string required by the API process.
-- `AI_PROVIDER`: `mock` or `openai`.
+- `AI_PROVIDER`: `mock` or `openai` for generation/OCR/campaign prompt providers.
 - `OPENAI_API_KEY`: OpenAI-compatible provider key.
 - `OPENAI_BASE_URL`: OpenAI-compatible API base URL.
 - `OPENAI_MODEL`: generation model name.
 - `AI_REQUEST_TIMEOUT_SECONDS`: generation request timeout.
+- Embedding provider/model/dimensions/key are currently configured through the platform admin AI configuration and persisted in `system_settings`/`system_secrets`. The runtime supports `mock`, `openai`, and `gemini` embedding providers; environment variables only seed the generation provider path unless config loading is extended.
 - `GEOPRESS_NODE_BIN`: Node.js binary used by browser Playwright workers.
 - `GEOPRESS_CHROME_PATH`: Chromium/Chrome executable used by the Playwright worker.
 - `GEOPRESS_XHS_BROWSER_LOGIN_SCRIPT`: override path for the Xiaohongshu browser login script.
@@ -485,7 +550,7 @@ Planned backend model alignment:
 
 ## AI Generation Implementation Notes
 
-- `internal/ai` defines the generation provider interface, OCR provider interface, runtime configuration, prompt contract, writing skill selection, mock provider, and OpenAI-compatible provider.
+- `internal/ai` defines the generation provider interface, OCR provider interface, embedding provider interface, runtime configuration, prompt contracts, writing skill selection, mock provider, OpenAI-compatible provider, and Gemini embedding provider.
 - `internal/knowledge` owns workspace knowledge asset extraction, OCR handoff, text cleanup, deterministic chunking, and chunk search text construction.
 - Workspace generation retrieves scoped knowledge chunks, selects a system-controlled writing skill and publish format, builds a structured prompt, validates structured output, saves a draft, and records generation metadata.
 - Generation is a configurable multi-stage pipeline: input analysis, knowledge retrieval, content plan, draft generation, quality check, optional rewrite rounds, and draft persistence.
@@ -494,10 +559,57 @@ Planned backend model alignment:
 - Generation responses include a trace drawer payload for the tenant UI.
 - Formatting generation keywords uses a dedicated formatter prompt boundary. The model is asked to return structured markdown that improves prompt clarity without fabricating facts or overriding system-selected content type/output rules.
 - Knowledge asset AI enhancement reuses the formatter capability asynchronously after baseline extraction/chunking. The default path always performs code-based chunking first; AI enhancement is an optional VIP feature and exposes progress/status through the asset and processing task records.
+- Knowledge asset AI enhancement can trigger chunk embedding rebuild after enhanced chunks replace baseline chunks. Ordinary upload remains cheap and deterministic: no automatic embeddings unless the user explicitly requests AI enhancement or an embedding rebuild.
 - AI vision OCR is represented by `ai.OCRProvider`. `NewOCRProvider` currently returns the OpenAI-compatible provider only when `AI_PROVIDER=openai`; otherwise OCR is unavailable. PDF/image OCR is gated by active VIP status and fails parsing for non-VIP users or unconfigured providers.
+- Text embeddings are represented by `ai.EmbeddingProvider`. `NewEmbeddingProvider` supports OpenAI-compatible `/embeddings` and Gemini `embedContent`; generation through the Responses/inference endpoint is not used for embeddings.
+- Embedding token usage is recorded as AI token usage events for query embedding and chunk embedding rebuilds.
 - AI token usage is persisted to `generation_requests` and `ai_token_usage_events`; user monthly token usage totals are updated after successful generation.
+- Campaign Agent prompts are provider-backed contracts under `internal/ai`: goal brief generation/validation, knowledge retrieval planning/context explanation, and content plan generation. These prompts require strict JSON output and are normalized/validated before persistence.
 - Admin AI configuration is exposed in the platform admin and persisted to `system_settings`; provider API keys are stored in `system_secrets` and are not echoed back. On startup, environment values seed missing database configuration and persisted configuration becomes the runtime source.
 - PostgreSQL persistence is used for generated contents, generation requests, knowledge bases, knowledge assets, knowledge chunks, knowledge processing tasks, media accounts, contents, schedules, and publish jobs.
+
+## Campaign Agent Workflow Notes
+
+Campaign creation is modeled as a controlled Agent workflow, not free-form chat. The Agent window is only the interaction surface; the backend workflow state determines which user actions are legal.
+
+Current workflow definition:
+
+```text
+goal_intake -> goal_brief -> knowledge_context_selection -> account_resource_selection -> content_plan -> content_materialization -> content_generation -> publish_plan -> completed
+```
+
+State model:
+
+- `agent_sessions`: user-facing Agent session state, active workflow pointer, current node key, allowed actions, and window state.
+- `agent_messages`: durable conversation messages, artifacts, system notices, and action records shown in the Agent window.
+- `campaign_workflows`: durable workflow instance with objective, automation mode, current node, structured brief, and optional materialized campaign ID.
+- `campaign_workflow_nodes`: node lifecycle, inputs, outputs, errors, and whether user action is required.
+- `campaign_workflow_actions`: audit trail for user, AI, and system actions, including generation request IDs.
+- `campaign_workflow_artifacts`: versioned node outputs such as goal brief, knowledge context, account resource recommendation, content plan, content materialization result, generated content result, publish plan draft, and publish materialization result.
+
+Behavioral rules:
+
+- The Agent should only expose actions allowed by the current backend node. Do not let the UI submit arbitrary free-form actions once the workflow has started.
+- Hide/minimize changes only `agent_sessions.window_state`; it must not cancel or discard the workflow.
+- Cancel/discard is explicit and terminal. The UI must confirm before discarding and should close the Agent panel after success.
+- Goal brief artifacts are editable by the user, but edited briefs go through AI validation before the node is accepted.
+- Knowledge context and account resource nodes read system facts through backend-owned workspace-scoped retrieval. The LLM explains and recommends; it does not own tenant isolation or raw database access.
+- Content planning creates executable task plans only. Actual content drafts, schedules, publish jobs, and browser publishing stay in later explicit workflow steps.
+- Content materialization persists a planned campaign, topics, and calendar items atomically through `SaveCampaignWorkflowContentMaterialization`; it must not create final content drafts, publish schedules, publish jobs, or external platform actions.
+- Content generation may create real `contents` draft records, but the workflow remains `waiting_user` with a `campaign_content_generation` artifact until the user confirms. Confirmation is the point where generated contents are bound to campaign calendar items.
+- Publish planning is deterministic/system-owned. It builds a `campaign_publish_plan` artifact from calendar rows that already have confirmed content, account, approval, and timing readiness. It may return blocked draft rows instead of failing when rows are not ready.
+- Publish plan confirmation is the scheduling boundary: it creates enabled `publish_schedules`, queued `publish_jobs`, updates calendar rows to scheduled, accepts the publish-plan artifact, writes a publish-materialization artifact, and marks the Agent session/workflow completed.
+- If content generation has no eligible calendar items, the node is put back into pending/retryable state with an error message instead of trapping the user in a running state.
+
+## Knowledge RAG And Embedding Notes
+
+- Tenant RAG uses `knowledge_assets` as durable source assets and `knowledge_chunks` as retrieval units. `knowledge_bases` classify assets and constrain retrieval.
+- `knowledge_chunks.embedding` is stored in PostgreSQL `pgvector`; chunk rows also keep `embedding_status`, provider, model, dimensions, and error text.
+- Valid embedding statuses are `disabled`, `pending`, `processing`, `ready`, `failed`, and `skipped`. The default is `disabled`.
+- `POST /api/knowledge-bases/:baseId/embeddings/rebuild` rebuilds embeddings for ready chunks in a base using the configured `EmbeddingProvider`.
+- Campaign knowledge scan first builds a model-generated retrieval plan, then the backend performs vector search inside the workspace boundary when embeddings are usable. Keyword matching is used as fallback and as supplementary evidence for chunks that do not have ready embeddings.
+- Retrieval candidates include index coverage so the UI can distinguish vector-ready evidence, keyword-only evidence, failed embeddings, and total chunks.
+- Scan confidence is computed by backend heuristics from vector quality, keyword quality, brief coverage, evidence depth, and penalties. The UI should display the resulting recommendation instead of asking the user to manually edit many retrieved chunks.
 
 ## System Configuration Notes
 
@@ -575,15 +687,24 @@ Implementation notes:
 - Shared workspace UI lives under `frontend/src/components/`, including `AIThinkingOverlay`, `aiThinkingModel`, `workflowModel`, `WorkflowDrawer`, `OnboardingTour`, `common`, `dataTables`, `assistant`, and `layout`.
 - `WorkflowDrawer` is the generic right-side step-progress surface for long-running server work. `AIThinkingOverlay` should stay a thin adapter over it, and media login flows should render QR, captcha, phone, and SMS controls inside this drawer instead of blocking the page with a large modal.
 - Floating AI assistant code lives under `frontend/src/components/assistant/`. Keep it pluggable: use typed action descriptors, action callback maps, and replaceable persona assets; do not let assistant presentation components call workspace APIs directly.
+- Floating Agent conversation overlay code lives under `frontend/src/components/agent/`. Keep it generic: modal/surface behavior, message layout, hide/cancel controls, and transition behavior belong here, while business-specific blocks remain in feature modules.
+- Campaign Agent UI code lives under `frontend/src/features/workspace/campaigns/agent/`. It owns campaign-specific state adaptation, API calls, action enablement, and artifact blocks for brief, knowledge context, account resources, content plan, and materialization.
+- Campaign Agent blocks should render structured artifacts as selectable/readable product UI, not as raw JSON. Brief blocks can be edited; knowledge/account/content-plan blocks should primarily show system facts, confidence, recommendations, and the allowed continue/regenerate/materialize actions.
+- The Campaign Agent conversation should append generated artifacts to the message list once, not recall old structured fields again on later nodes unless the backend returns a new artifact message for that node.
+- The campaign workbench must keep a single primary AI entry: `AI 创建战役` opens the Agent conversation. Do not reintroduce a separate page-level AI plan generator as an independent user path. Manual tabs are recovery/editing surfaces over the same campaign/topic/calendar/content/schedule entities.
+- Campaign workbench overview should expose workflow progress from brief through publish plan and map each node to visible durable entities: campaign, topics, calendar items, generated contents, schedules, and jobs. Users should be able to recover from the list/tabs without relying on in-memory Agent state.
+- Campaign content and publish tabs operate on campaign calendar items. Content generation confirmation binds `contentId` to a calendar item; publish plan confirmation binds `publishScheduleId` and `publishJobId` to a calendar item.
+- Campaign page dialogs live under `frontend/src/features/workspace/campaigns/dialogs/`; keep detail/publish-link dialogs out of the main workbench container.
 - `frontend/src/components/common.tsx` owns shared product primitives such as `ProductSurface`, `HighlightedActionButton`, `VIPFeatureButton`, `MetricCard`, `Section`, `InfoRow`, dialog wrappers, and select helpers. Prefer extending these primitives before adding page-local visual duplicates.
 - `frontend/src/components/surfaceStyles.ts` owns reusable selected-surface treatments such as `selectedSurfaceSx`. Use it for selectable knowledge base/package cards instead of stacking page-local selected CSS.
 - `frontend/src/theme.ts` owns product-level MUI theme tokens, dimensional shadows, component overrides, shared surface colors, the `ThemePreference` type, and `createAppTheme`. Theme preference is changed from the personal settings entry in the top shortcut area and persisted in localStorage.
 - Workspace knowledge UI must use knowledge bases as classification/retrieval scopes and knowledge assets as content items. Knowledge base cards support selection styling, remove/trash controls, and drag-to-trash with a bottom overlay and confirmation. The selected base scopes the asset list.
-- `KnowledgeAssetsTable` owns the workspace asset list behaviors: selection, open detail, remove from selected base, batch remove, move to trash, retry parsing/chunking, view chunks, apply AI enhancement, and progress/status chips for extraction and AI enhancement.
+- `KnowledgeAssetsTable` owns the workspace asset list behaviors: selection, open detail, assign/move selected assets to a knowledge base, remove from selected base, batch remove, move to trash, retry parsing/chunking, view chunks, apply AI enhancement, and progress/status chips for extraction, embedding, and AI enhancement.
 - Knowledge asset operation columns should remain compact: remove redundant "view asset detail" and "view prompt" actions from the table, keep "查看知识片段" as the primary inspect action, show "重试" only for failed assets, and use `VIPFeatureButton` for AI enhancement instead of reimplementing the VIP style.
 - Trash and personal settings belong in the top shortcut area, not the left navigation. Trash supports knowledge bases and assets, restore, permanent delete, and expired item purge messaging.
 - `VIPFeatureButton` is the standard component for VIP-only feature actions such as knowledge asset AI enhancement. It should keep the `frontend/src/assets/vip-gold.png` background, gold border, looping sweep highlight, hover tooltip support, disabled state, and selected pressed-shadow state. Do not reimplement this style page-locally.
 - `frontend/src/features/workspace/productPages.tsx` owns productized tenant workspace pages for media account matrix, campaigns, creator collaboration, skill package marketplace, and brand compliance/reporting. Keep tenant operator workflows here unless a feature clearly belongs to the platform admin.
+- Product pages should stay operational rather than promotional: overview and module pages should surface next actions, filters, status legends, data-gap diagnosis, and empty/error states. Media matrix, creators, skill packages, and brand compliance should use existing workspace entities and API responses instead of mock-only panels.
 - Media account binding UI lives in workspace dialogs. QR and phone/SMS login should share the same workflow drawer model, while account creation, platform selection, and start buttons can remain in the modal.
 - `frontend/src/admin/AdminConsole.tsx` is the platform management backend.
 - The registration page is a simple login/register card; successful registration routes to the onboarding workflow when `user.onboardingCompleted` is false.
@@ -603,10 +724,20 @@ Implementation notes:
 - Workspace tenant knowledge writes should target knowledge bases, knowledge assets, knowledge chunks, and knowledge processing tasks. Do not add new workspace behavior to the legacy `knowledge_items` route/model path.
 - `internal/knowledge` owns file type detection, extraction, OCR handoff, text cleanup, deterministic chunking, and chunk search text construction. HTTP handlers should orchestrate persistence, authorization, subscription gating, and task status updates around that package instead of duplicating parsing logic.
 - Knowledge asset upload must persist the original source bytes before processing so retry can rebuild chunks from `source_data`. Retry should clear old chunks, create a processing task, rerun extraction/chunking, and only require restore first if the asset is trashed.
+- Baseline knowledge upload should not call embedding providers. Embedding calls belong to explicit embedding rebuilds, AI enhancement replacement, or query embedding for retrieval.
+- Knowledge embedding rebuilds should update chunk embedding status/provider/model/dimensions and record task state. Provider failures should produce safe task/chunk errors without leaking provider keys.
 - Knowledge base and knowledge asset trash is soft-delete first with a 30-day recovery window. Permanent delete APIs should be explicit; expired purge should remove only expired trashed resources.
 - AI enhancement for knowledge assets should remain asynchronous behind the handler-managed worker/queue until a dedicated queue package is introduced. Baseline extraction and deterministic chunking must be available without AI enhancement.
 - Knowledge asset retry and AI enhancement are separate operations. Retry is a failed parsing/chunking recovery path and should only be offered when the asset status is failed; AI enhancement is a later opt-in refinement path for assets that have usable baseline chunks but were not enhanced when created.
 - OCR for image/PDF assets should go through `ai.OCRProvider` via the `internal/knowledge` OCR adapter. The current concrete OCR path is OpenAI-compatible AI vision/document extraction and is gated by active VIP subscription.
+- Campaign Agent workflow persistence belongs to `internal/database/campaign_workflows.go` and `agent_sessions.go`. Multi-row workflow state changes should stay atomic in the database helper rather than being saved piecemeal from handlers.
+- Campaign Agent workflow handlers may orchestrate node transitions while the project is still handler-centric, but tenant facts must be read by backend code with workspace/user context before they are given to the model for explanation.
+- Agent session allowed actions are a backend contract. Frontend controls should mirror `allowedActions`, but backend handlers must still reject actions that are illegal for the current node.
+- Campaign content materialization should only create campaign, topic, and calendar skeletons from an accepted content plan. It must not create final content drafts, publish schedules, publish jobs, or external platform actions.
+- Campaign content generation creates draft content through the normal generation path and records attribution metadata that links generated content back to the workflow, campaign, calendar item, topic, knowledge bases, and optional skill package.
+- Campaign content generation confirmation must re-read latest calendar rows and reject stale confirmations when a calendar item already has content, publish links, terminal status, or missing generated content.
+- Campaign publish plan generation should tolerate incomplete calendar rows by returning blocked draft rows with blocker reasons; it should not create schedules or jobs until the confirmation endpoint succeeds.
+- Campaign publish plan confirmation must validate latest calendar item content, approval state, media account scope, campaign/channel scope, and publish time bounds before creating schedules/jobs and updating calendar rows.
 - Media account authentication should go through `mediaAuthStrategy` instead of platform-specific conditionals in handlers. Add new authorization styles by implementing a strategy and declaring platform `authorizationMethods`/capability modes.
 - QR-capable platforms may use the shared `scripts/lib/geopress-browser-login.mjs` helper. Non-QR platforms should own a platform-specific interactive script that reports structured state and supported actions through `browserplatform.InteractiveLoginState`.
 - Browser profile locking must be handled as an account/session concern. Reuse an active profile state when possible, and only clean profile locks after confirming no Chromium process owns the profile.

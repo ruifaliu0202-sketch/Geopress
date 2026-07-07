@@ -171,6 +171,11 @@ type campaignPlanConfirmationBuildResult struct {
 	metadata                 map[string]any
 }
 
+type campaignPlanConfirmationLimits struct {
+	maxDraftTopics        int
+	maxDraftCalendarItems int
+}
+
 type campaignCopyRequest struct {
 	Name                          *string                    `json:"name"`
 	Description                   *string                    `json:"description"`
@@ -1553,6 +1558,16 @@ func (h *WorkspaceHandler) campaignByID(workspaceID string, campaignID string) (
 	return model.Campaign{}, false
 }
 
+func (h *WorkspaceHandler) replaceCampaignLocked(item model.Campaign) {
+	for index := range h.campaigns {
+		if h.campaigns[index].WorkspaceID == item.WorkspaceID && h.campaigns[index].ID == item.ID {
+			h.campaigns[index] = item
+			return
+		}
+	}
+	h.campaigns = append([]model.Campaign{item}, h.campaigns...)
+}
+
 func (h *WorkspaceHandler) campaignCalendarItemByID(workspaceID, campaignID, itemID string) (model.CampaignCalendarItem, bool) {
 	for _, item := range h.campaignCalendarItems {
 		if item.WorkspaceID == workspaceID && item.CampaignID == campaignID && item.ID == itemID {
@@ -2024,18 +2039,30 @@ func buildCampaignPlanConfirmation(
 	req campaignPlanConfirmationRequest,
 	now time.Time,
 ) (campaignPlanConfirmationBuildResult, *campaignPlanConfirmationBuildError) {
+	return buildCampaignPlanConfirmationWithLimits(workspaceID, userID, campaign, existingTopics, accounts, req, campaignPlanConfirmationDefaultLimits(), now)
+}
+
+func buildCampaignPlanConfirmationWithLimits(
+	workspaceID string,
+	userID string,
+	campaign model.Campaign,
+	existingTopics []model.CampaignTopic,
+	accounts []model.MediaAccount,
+	req campaignPlanConfirmationRequest,
+	limits campaignPlanConfirmationLimits,
+	now time.Time,
+) (campaignPlanConfirmationBuildResult, *campaignPlanConfirmationBuildError) {
 	const contractVersion = "campaign-plan-confirmation.v1"
-	const maxDraftTopics = 6
-	const maxDraftCalendarItems = 18
+	limits = limits.normalized()
 
 	emptyResult := campaignPlanConfirmationBuildResult{}
 	if len(req.DraftCalendarItems) == 0 {
 		return emptyResult, campaignPlanConfirmationError(http.StatusBadRequest, "draftCalendarItems is required")
 	}
-	if len(req.DraftTopics) > maxDraftTopics {
+	if len(req.DraftTopics) > limits.maxDraftTopics {
 		return emptyResult, campaignPlanConfirmationError(http.StatusBadRequest, "draftTopics exceeds limit")
 	}
-	if len(req.DraftCalendarItems) > maxDraftCalendarItems {
+	if len(req.DraftCalendarItems) > limits.maxDraftCalendarItems {
 		return emptyResult, campaignPlanConfirmationError(http.StatusBadRequest, "draftCalendarItems exceeds limit")
 	}
 
@@ -2218,6 +2245,32 @@ func buildCampaignPlanConfirmation(
 	}
 
 	return result, nil
+}
+
+func campaignPlanConfirmationDefaultLimits() campaignPlanConfirmationLimits {
+	return campaignPlanConfirmationLimits{
+		maxDraftTopics:        ai.MaxCampaignPlanDraftTopics,
+		maxDraftCalendarItems: ai.MaxCampaignPlanDraftCalendarItems,
+	}
+}
+
+func campaignAgentContentMaterializationConfirmationLimits() campaignPlanConfirmationLimits {
+	// Agent 内容规划是一条 plan item 落一个选题和一个日历任务；这里使用内容规划节点自己的上限。
+	return campaignPlanConfirmationLimits{
+		maxDraftTopics:        ai.MaxCampaignContentPlanItems,
+		maxDraftCalendarItems: ai.MaxCampaignContentPlanItems,
+	}
+}
+
+func (limits campaignPlanConfirmationLimits) normalized() campaignPlanConfirmationLimits {
+	defaults := campaignPlanConfirmationDefaultLimits()
+	if limits.maxDraftTopics <= 0 {
+		limits.maxDraftTopics = defaults.maxDraftTopics
+	}
+	if limits.maxDraftCalendarItems <= 0 {
+		limits.maxDraftCalendarItems = defaults.maxDraftCalendarItems
+	}
+	return limits
 }
 
 func campaignPlanConfirmationError(status int, message string) *campaignPlanConfirmationBuildError {

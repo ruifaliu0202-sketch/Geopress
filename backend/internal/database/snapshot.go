@@ -14,37 +14,43 @@ import (
 )
 
 type Snapshot struct {
-	Users                    []model.User
-	SubscriptionPlans        []model.SubscriptionPlan
-	Workspaces               []model.Workspace
-	Members                  []model.WorkspaceMember
-	KnowledgeBases           []model.KnowledgeBase
-	KnowledgeItems           []model.KnowledgeItem
-	KnowledgeAssets          []model.KnowledgeAsset
-	KnowledgeChunks          []model.KnowledgeChunk
-	KnowledgeProcessingTasks []model.KnowledgeProcessingTask
-	PlatformKnowledgeBases   []model.PlatformKnowledgeBase
-	PlatformKnowledgeItems   []model.PlatformKnowledgeItem
-	Platforms                []model.MediaPlatform
-	Accounts                 []model.MediaAccount
-	Contents                 []model.Content
-	Schedules                []model.PublishSchedule
-	Jobs                     []model.PublishJob
-	Generations              []model.GenerationRequest
-	TokenUsageEvents         []model.AITokenUsageEvent
-	Campaigns                []model.Campaign
-	CampaignTopics           []model.CampaignTopic
-	CampaignCalendarItems    []model.CampaignCalendarItem
-	CampaignMetrics          []model.CampaignMetric
-	CampaignRollups          []model.CampaignRollup
-	BrandAssets              []model.BrandAsset
-	BrandGuardrails          []model.BrandGuardrail
-	ApprovalWorkflows        []model.ApprovalWorkflow
-	ApprovalTasks            []model.ApprovalTask
-	ComplianceChecks         []model.ComplianceCheck
-	AgencyClientRelations    []model.AgencyClientRelation
-	ReportPackages           []model.ReportPackage
-	StrategyRecommendations  []model.StrategyRecommendation
+	Users                     []model.User
+	SubscriptionPlans         []model.SubscriptionPlan
+	Workspaces                []model.Workspace
+	Members                   []model.WorkspaceMember
+	KnowledgeBases            []model.KnowledgeBase
+	KnowledgeItems            []model.KnowledgeItem
+	KnowledgeAssets           []model.KnowledgeAsset
+	KnowledgeChunks           []model.KnowledgeChunk
+	KnowledgeProcessingTasks  []model.KnowledgeProcessingTask
+	PlatformKnowledgeBases    []model.PlatformKnowledgeBase
+	PlatformKnowledgeItems    []model.PlatformKnowledgeItem
+	Platforms                 []model.MediaPlatform
+	Accounts                  []model.MediaAccount
+	Contents                  []model.Content
+	Schedules                 []model.PublishSchedule
+	Jobs                      []model.PublishJob
+	Generations               []model.GenerationRequest
+	TokenUsageEvents          []model.AITokenUsageEvent
+	Campaigns                 []model.Campaign
+	AgentSessions             []model.AgentSession
+	AgentMessages             []model.AgentMessage
+	CampaignWorkflows         []model.CampaignWorkflow
+	CampaignWorkflowNodes     []model.CampaignWorkflowNode
+	CampaignWorkflowActions   []model.CampaignWorkflowAction
+	CampaignWorkflowArtifacts []model.CampaignWorkflowArtifact
+	CampaignTopics            []model.CampaignTopic
+	CampaignCalendarItems     []model.CampaignCalendarItem
+	CampaignMetrics           []model.CampaignMetric
+	CampaignRollups           []model.CampaignRollup
+	BrandAssets               []model.BrandAsset
+	BrandGuardrails           []model.BrandGuardrail
+	ApprovalWorkflows         []model.ApprovalWorkflow
+	ApprovalTasks             []model.ApprovalTask
+	ComplianceChecks          []model.ComplianceCheck
+	AgencyClientRelations     []model.AgencyClientRelation
+	ReportPackages            []model.ReportPackage
+	StrategyRecommendations   []model.StrategyRecommendation
 }
 
 type CreatorSnapshot struct {
@@ -125,6 +131,24 @@ func (db *DB) LoadSnapshot(ctx context.Context) (Snapshot, error) {
 		return Snapshot{}, err
 	}
 	if snapshot.Campaigns, err = db.loadCampaigns(ctx); err != nil {
+		return Snapshot{}, err
+	}
+	if snapshot.AgentSessions, err = db.loadAgentSessions(ctx); err != nil {
+		return Snapshot{}, err
+	}
+	if snapshot.AgentMessages, err = db.loadAgentMessages(ctx); err != nil {
+		return Snapshot{}, err
+	}
+	if snapshot.CampaignWorkflows, err = db.loadCampaignWorkflows(ctx); err != nil {
+		return Snapshot{}, err
+	}
+	if snapshot.CampaignWorkflowNodes, err = db.loadCampaignWorkflowNodes(ctx); err != nil {
+		return Snapshot{}, err
+	}
+	if snapshot.CampaignWorkflowActions, err = db.loadCampaignWorkflowActions(ctx); err != nil {
+		return Snapshot{}, err
+	}
+	if snapshot.CampaignWorkflowArtifacts, err = db.loadCampaignWorkflowArtifacts(ctx); err != nil {
 		return Snapshot{}, err
 	}
 	if snapshot.CampaignTopics, err = db.loadCampaignTopics(ctx); err != nil {
@@ -580,6 +604,52 @@ func (db *DB) loadKnowledgeProcessingTasks(ctx context.Context) ([]model.Knowled
 	return db.listKnowledgeProcessingTasks(ctx, "", "")
 }
 
+type knowledgeChunkRows interface {
+	Next() bool
+	Scan(dest ...any) error
+	Err() error
+}
+
+func scanKnowledgeChunkRows(rows knowledgeChunkRows) ([]model.KnowledgeChunk, error) {
+	items := []model.KnowledgeChunk{}
+	for rows.Next() {
+		var item model.KnowledgeChunk
+		var tags string
+		var metadata string
+		var baseIDs string
+		var embedding sql.NullString
+		if err := rows.Scan(
+			&item.ID,
+			&item.AssetID,
+			&item.WorkspaceID,
+			&item.ChunkIndex,
+			&item.Title,
+			&item.Content,
+			&item.SearchText,
+			&item.Summary,
+			&tags,
+			&metadata,
+			&item.Enabled,
+			&embedding,
+			&item.EmbeddingStatus,
+			&item.EmbeddingError,
+			&item.EmbeddingProvider,
+			&item.EmbeddingModel,
+			&item.EmbeddingDimensions,
+			&item.UpdatedAt,
+			&baseIDs,
+		); err != nil {
+			return nil, err
+		}
+		item.KnowledgeBaseIDs = decodeStringSlice(baseIDs)
+		item.Tags = decodeStringSlice(tags)
+		item.Metadata = decodeAnyMap(metadata)
+		item.Embedding = decodeVectorString(embedding.String)
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
 func (db *DB) listKnowledgeAssets(ctx context.Context, workspaceID string, knowledgeBaseID string) ([]model.KnowledgeAsset, error) {
 	rows, err := db.conn.QueryContext(ctx, `
 		SELECT
@@ -680,8 +750,12 @@ func (db *DB) listKnowledgeChunks(ctx context.Context, workspaceID string, asset
 			to_json(kc.tags)::text,
 			kc.metadata::text,
 			kc.enabled,
+			kc.embedding,
 			kc.embedding_status,
 			kc.embedding_error,
+			COALESCE(kc.embedding_provider, ''),
+			COALESCE(kc.embedding_model, ''),
+			COALESCE(kc.embedding_dimensions, 0),
 			kc.updated_at,
 			COALESCE(jsonb_agg(kcb.knowledge_base_id ORDER BY kcb.knowledge_base_id) FILTER (WHERE kcb.knowledge_base_id IS NOT NULL), '[]'::jsonb)::text AS knowledge_base_ids
 		FROM knowledge_chunks kc
@@ -701,38 +775,7 @@ func (db *DB) listKnowledgeChunks(ctx context.Context, workspaceID string, asset
 		return nil, err
 	}
 	defer rows.Close()
-
-	items := []model.KnowledgeChunk{}
-	for rows.Next() {
-		var item model.KnowledgeChunk
-		var tags string
-		var metadata string
-		var baseIDs string
-		if err := rows.Scan(
-			&item.ID,
-			&item.AssetID,
-			&item.WorkspaceID,
-			&item.ChunkIndex,
-			&item.Title,
-			&item.Content,
-			&item.SearchText,
-			&item.Summary,
-			&tags,
-			&metadata,
-			&item.Enabled,
-			&item.EmbeddingStatus,
-			&item.EmbeddingError,
-			&item.UpdatedAt,
-			&baseIDs,
-		); err != nil {
-			return nil, err
-		}
-		item.KnowledgeBaseIDs = decodeStringSlice(baseIDs)
-		item.Tags = decodeStringSlice(tags)
-		item.Metadata = decodeAnyMap(metadata)
-		items = append(items, item)
-	}
-	return items, rows.Err()
+	return scanKnowledgeChunkRows(rows)
 }
 
 func (db *DB) listKnowledgeProcessingTasks(ctx context.Context, workspaceID string, assetID string) ([]model.KnowledgeProcessingTask, error) {
@@ -762,11 +805,12 @@ func (db *DB) listKnowledgeProcessingTasks(ctx context.Context, workspaceID stri
 	items := []model.KnowledgeProcessingTask{}
 	for rows.Next() {
 		var item model.KnowledgeProcessingTask
+		var assetID sql.NullString
 		var startedAt sql.NullTime
 		var finishedAt sql.NullTime
 		if err := rows.Scan(
 			&item.ID,
-			&item.AssetID,
+			&assetID,
 			&item.WorkspaceID,
 			&item.TaskType,
 			&item.Status,
@@ -779,6 +823,7 @@ func (db *DB) listKnowledgeProcessingTasks(ctx context.Context, workspaceID stri
 		); err != nil {
 			return nil, err
 		}
+		item.AssetID = assetID.String
 		if startedAt.Valid {
 			item.StartedAt = &startedAt.Time
 		}
@@ -1419,6 +1464,63 @@ func (db *DB) ListKnowledgeChunks(ctx context.Context, workspaceID string, asset
 	return db.listKnowledgeChunks(ctx, workspaceID, assetID, knowledgeBaseID)
 }
 
+func (db *DB) SearchKnowledgeChunksByEmbedding(ctx context.Context, workspaceID string, knowledgeBaseIDs []string, embedding []float32, provider string, modelName string, dimensions int, limit int) ([]model.KnowledgeChunk, error) {
+	if db == nil || db.conn == nil || len(embedding) == 0 {
+		return []model.KnowledgeChunk{}, nil
+	}
+	if limit <= 0 {
+		limit = 8
+	}
+	rows, err := db.conn.QueryContext(ctx, `
+		SELECT
+			kc.id,
+			kc.asset_id,
+			kc.workspace_id,
+			kc.chunk_index,
+			kc.title,
+			kc.content,
+			kc.search_text,
+			kc.summary,
+			to_json(kc.tags)::text,
+			kc.metadata::text,
+			kc.enabled,
+			kc.embedding,
+			kc.embedding_status,
+			kc.embedding_error,
+			COALESCE(kc.embedding_provider, ''),
+			COALESCE(kc.embedding_model, ''),
+			COALESCE(kc.embedding_dimensions, 0),
+			kc.updated_at,
+			COALESCE(jsonb_agg(kcb.knowledge_base_id ORDER BY kcb.knowledge_base_id) FILTER (WHERE kcb.knowledge_base_id IS NOT NULL), '[]'::jsonb)::text AS knowledge_base_ids
+		FROM knowledge_chunks kc
+		JOIN knowledge_assets ka ON ka.id = kc.asset_id AND ka.workspace_id = kc.workspace_id
+		LEFT JOIN knowledge_chunk_bases kcb ON kcb.chunk_id = kc.id
+		WHERE kc.workspace_id = $1
+		  AND kc.enabled = TRUE
+		  AND kc.embedding IS NOT NULL
+		  AND kc.embedding_status = 'ready'
+		  AND kc.embedding_provider = $3
+		  AND kc.embedding_model = $4
+		  AND kc.embedding_dimensions = $5
+		  AND ka.status = 'ready'
+		  AND ka.deleted_at IS NULL
+		  AND ($2::text[] = '{}'::text[] OR EXISTS (
+			SELECT 1
+			FROM knowledge_chunk_bases filter_kcb
+			WHERE filter_kcb.chunk_id = kc.id
+			  AND filter_kcb.knowledge_base_id = ANY($2::text[])
+		  ))
+		GROUP BY kc.id
+		ORDER BY kc.embedding <=> NULLIF($6, '')::vector
+		LIMIT $7
+	`, workspaceID, pgTextArray(cleanStringSlice(knowledgeBaseIDs)), provider, modelName, dimensions, vectorText(embedding), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanKnowledgeChunkRows(rows)
+}
+
 func (db *DB) ListKnowledgeProcessingTasks(ctx context.Context, workspaceID string, assetID string) ([]model.KnowledgeProcessingTask, error) {
 	if db == nil || db.conn == nil {
 		return []model.KnowledgeProcessingTask{}, nil
@@ -1552,12 +1654,16 @@ func (db *DB) SaveKnowledgeChunk(ctx context.Context, item model.KnowledgeChunk)
 			tags,
 			metadata,
 			enabled,
+			embedding,
 			embedding_status,
 			embedding_error,
+			embedding_provider,
+			embedding_model,
+			embedding_dimensions,
 			created_at,
 			updated_at
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::text[], $10::jsonb, $11, $12, $13, $14, $15)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::text[], $10::jsonb, $11, NULLIF($12, '')::vector, $13, $14, $15, $16, $17, $18, $19)
 		ON CONFLICT (asset_id, chunk_index) DO UPDATE SET
 			workspace_id = EXCLUDED.workspace_id,
 			title = EXCLUDED.title,
@@ -1567,8 +1673,12 @@ func (db *DB) SaveKnowledgeChunk(ctx context.Context, item model.KnowledgeChunk)
 			tags = EXCLUDED.tags,
 			metadata = EXCLUDED.metadata,
 			enabled = EXCLUDED.enabled,
+			embedding = EXCLUDED.embedding,
 			embedding_status = EXCLUDED.embedding_status,
 			embedding_error = EXCLUDED.embedding_error,
+			embedding_provider = EXCLUDED.embedding_provider,
+			embedding_model = EXCLUDED.embedding_model,
+			embedding_dimensions = EXCLUDED.embedding_dimensions,
 			updated_at = EXCLUDED.updated_at
 		RETURNING id
 	`, item.ID,
@@ -1582,8 +1692,12 @@ func (db *DB) SaveKnowledgeChunk(ctx context.Context, item model.KnowledgeChunk)
 		pgTextArray(item.Tags),
 		metadata,
 		item.Enabled,
+		vectorText(item.Embedding),
 		defaultKnowledgeEmbeddingStatus(item.EmbeddingStatus),
 		item.EmbeddingError,
+		item.EmbeddingProvider,
+		item.EmbeddingModel,
+		item.EmbeddingDimensions,
 		updatedAt,
 		updatedAt,
 	).Scan(&persistedChunkID)
@@ -1594,6 +1708,34 @@ func (db *DB) SaveKnowledgeChunk(ctx context.Context, item model.KnowledgeChunk)
 		return err
 	}
 	return tx.Commit()
+}
+
+func (db *DB) UpdateKnowledgeChunkEmbedding(ctx context.Context, item model.KnowledgeChunk) error {
+	if db == nil || db.conn == nil {
+		return nil
+	}
+	_, err := db.conn.ExecContext(ctx, `
+		UPDATE knowledge_chunks
+		SET embedding = NULLIF($4, '')::vector,
+			embedding_status = $5,
+			embedding_error = $6,
+			embedding_provider = $7,
+			embedding_model = $8,
+			embedding_dimensions = $9,
+			updated_at = $10
+		WHERE id = $1 AND asset_id = $2 AND workspace_id = $3
+	`, item.ID,
+		nullString(item.AssetID),
+		item.WorkspaceID,
+		vectorText(item.Embedding),
+		defaultKnowledgeEmbeddingStatus(item.EmbeddingStatus),
+		item.EmbeddingError,
+		item.EmbeddingProvider,
+		item.EmbeddingModel,
+		item.EmbeddingDimensions,
+		defaultTime(item.UpdatedAt),
+	)
+	return err
 }
 
 func (db *DB) ReplaceKnowledgeChunksForAsset(ctx context.Context, assetID string, workspaceID string, items []model.KnowledgeChunk) error {
@@ -1630,12 +1772,16 @@ func (db *DB) ReplaceKnowledgeChunksForAsset(ctx context.Context, assetID string
 				tags,
 				metadata,
 				enabled,
+				embedding,
 				embedding_status,
 				embedding_error,
+				embedding_provider,
+				embedding_model,
+				embedding_dimensions,
 				created_at,
 				updated_at
 			)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::text[], $10::jsonb, $11, $12, $13, $14, $15)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::text[], $10::jsonb, $11, NULLIF($12, '')::vector, $13, $14, $15, $16, $17, $18, $19)
 		`, item.ID,
 			item.AssetID,
 			item.WorkspaceID,
@@ -1647,8 +1793,12 @@ func (db *DB) ReplaceKnowledgeChunksForAsset(ctx context.Context, assetID string
 			pgTextArray(item.Tags),
 			metadata,
 			item.Enabled,
+			vectorText(item.Embedding),
 			defaultKnowledgeEmbeddingStatus(item.EmbeddingStatus),
 			item.EmbeddingError,
+			item.EmbeddingProvider,
+			item.EmbeddingModel,
+			item.EmbeddingDimensions,
 			updatedAt,
 			updatedAt,
 		); err != nil {
@@ -1915,7 +2065,7 @@ func (db *DB) SaveKnowledgeProcessingTask(ctx context.Context, item model.Knowle
 			finished_at = EXCLUDED.finished_at,
 			updated_at = EXCLUDED.updated_at
 	`, item.ID,
-		item.AssetID,
+		nullString(item.AssetID),
 		item.WorkspaceID,
 		defaultKnowledgeProcessingTaskType(item.TaskType),
 		defaultKnowledgeProcessingTaskStatus(item.Status),
@@ -2370,7 +2520,7 @@ func defaultKnowledgeEmbeddingStatus(value string) string {
 	if value != "" {
 		return value
 	}
-	return "pending"
+	return "disabled"
 }
 
 func defaultKnowledgeProcessingTaskType(value string) string {
@@ -2409,6 +2559,57 @@ func pgTextArray(values []string) string {
 		parts = append(parts, strconv.Quote(value))
 	}
 	return "{" + strings.Join(parts, ",") + "}"
+}
+
+func vectorText(values []float32) string {
+	if len(values) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(values))
+	for _, value := range values {
+		parts = append(parts, strconv.FormatFloat(float64(value), 'g', -1, 32))
+	}
+	return "[" + strings.Join(parts, ",") + "]"
+}
+
+func decodeVectorString(value string) []float32 {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil
+	}
+	value = strings.TrimPrefix(strings.TrimSuffix(value, "]"), "[")
+	if strings.TrimSpace(value) == "" {
+		return nil
+	}
+	parts := strings.Split(value, ",")
+	result := make([]float32, 0, len(parts))
+	for _, part := range parts {
+		parsed, err := strconv.ParseFloat(strings.TrimSpace(part), 32)
+		if err != nil {
+			return nil
+		}
+		result = append(result, float32(parsed))
+	}
+	return result
+}
+
+func nullString(value string) sql.NullString {
+	value = strings.TrimSpace(value)
+	return sql.NullString{String: value, Valid: value != ""}
+}
+
+func cleanStringSlice(values []string) []string {
+	result := make([]string, 0, len(values))
+	seen := map[string]bool{}
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" || seen[value] {
+			continue
+		}
+		seen[value] = true
+		result = append(result, value)
+	}
+	return result
 }
 
 func placeholders(count int) string {

@@ -169,21 +169,25 @@ type KnowledgeAsset struct {
 }
 
 type KnowledgeChunk struct {
-	ID               string         `json:"id"`
-	AssetID          string         `json:"assetId"`
-	WorkspaceID      string         `json:"workspaceId"`
-	KnowledgeBaseIDs []string       `json:"knowledgeBaseIds"`
-	ChunkIndex       int            `json:"chunkIndex"`
-	Title            string         `json:"title"`
-	Content          string         `json:"content"`
-	SearchText       string         `json:"searchText"`
-	Summary          string         `json:"summary"`
-	Tags             []string       `json:"tags"`
-	Metadata         map[string]any `json:"metadata"`
-	Enabled          bool           `json:"enabled"`
-	EmbeddingStatus  string         `json:"embeddingStatus"`
-	EmbeddingError   string         `json:"embeddingError"`
-	UpdatedAt        time.Time      `json:"updatedAt"`
+	ID                  string         `json:"id"`
+	AssetID             string         `json:"assetId"`
+	WorkspaceID         string         `json:"workspaceId"`
+	KnowledgeBaseIDs    []string       `json:"knowledgeBaseIds"`
+	ChunkIndex          int            `json:"chunkIndex"`
+	Title               string         `json:"title"`
+	Content             string         `json:"content"`
+	SearchText          string         `json:"searchText"`
+	Summary             string         `json:"summary"`
+	Tags                []string       `json:"tags"`
+	Metadata            map[string]any `json:"metadata"`
+	Enabled             bool           `json:"enabled"`
+	Embedding           []float32      `json:"-"`
+	EmbeddingStatus     string         `json:"embeddingStatus"`
+	EmbeddingError      string         `json:"embeddingError"`
+	EmbeddingProvider   string         `json:"embeddingProvider"`
+	EmbeddingModel      string         `json:"embeddingModel"`
+	EmbeddingDimensions int            `json:"embeddingDimensions"`
+	UpdatedAt           time.Time      `json:"updatedAt"`
 }
 
 type KnowledgeProcessingTask struct {
@@ -686,6 +690,198 @@ type Campaign struct {
 	Metadata        map[string]any `json:"metadata"`
 	CreatedAt       time.Time      `json:"createdAt"`
 	UpdatedAt       time.Time      `json:"updatedAt"`
+}
+
+type CampaignWorkflowStatus string
+
+const (
+	CampaignWorkflowDraft       CampaignWorkflowStatus = "draft"
+	CampaignWorkflowRunning     CampaignWorkflowStatus = "running"
+	CampaignWorkflowWaitingUser CampaignWorkflowStatus = "waiting_user"
+	CampaignWorkflowCompleted   CampaignWorkflowStatus = "completed"
+	CampaignWorkflowFailed      CampaignWorkflowStatus = "failed"
+	CampaignWorkflowCanceled    CampaignWorkflowStatus = "canceled"
+	CampaignWorkflowPaused      CampaignWorkflowStatus = "paused"
+)
+
+type CampaignWorkflowNodeStatus string
+
+const (
+	CampaignWorkflowNodePending     CampaignWorkflowNodeStatus = "pending"
+	CampaignWorkflowNodeRunning     CampaignWorkflowNodeStatus = "running"
+	CampaignWorkflowNodeWaitingUser CampaignWorkflowNodeStatus = "waiting_user"
+	CampaignWorkflowNodeCompleted   CampaignWorkflowNodeStatus = "completed"
+	CampaignWorkflowNodeFailed      CampaignWorkflowNodeStatus = "failed"
+	CampaignWorkflowNodeSkipped     CampaignWorkflowNodeStatus = "skipped"
+	CampaignWorkflowNodeCanceled    CampaignWorkflowNodeStatus = "canceled"
+)
+
+type CampaignWorkflowActorType string
+
+const (
+	CampaignWorkflowActorUser   CampaignWorkflowActorType = "user"
+	CampaignWorkflowActorAI     CampaignWorkflowActorType = "ai"
+	CampaignWorkflowActorSystem CampaignWorkflowActorType = "system"
+)
+
+type CampaignWorkflowArtifactStatus string
+
+const (
+	CampaignWorkflowArtifactDraft      CampaignWorkflowArtifactStatus = "draft"
+	CampaignWorkflowArtifactActive     CampaignWorkflowArtifactStatus = "active"
+	CampaignWorkflowArtifactAccepted   CampaignWorkflowArtifactStatus = "accepted"
+	CampaignWorkflowArtifactRejected   CampaignWorkflowArtifactStatus = "rejected"
+	CampaignWorkflowArtifactSuperseded CampaignWorkflowArtifactStatus = "superseded"
+)
+
+type CampaignGoalBrief struct {
+	Objective       string   `json:"objective"`
+	TargetAudiences []string `json:"targetAudiences"`
+	Products        []string `json:"products"`
+	Period          string   `json:"period"`
+	SuccessMetrics  []string `json:"successMetrics"`
+}
+
+type AgentSessionStatus string
+
+const (
+	AgentSessionActive    AgentSessionStatus = "active"
+	AgentSessionCompleted AgentSessionStatus = "completed"
+	AgentSessionCanceled  AgentSessionStatus = "canceled"
+	AgentSessionFailed    AgentSessionStatus = "failed"
+)
+
+type AgentSessionWindowState string
+
+const (
+	AgentSessionWindowOpen   AgentSessionWindowState = "open"
+	AgentSessionWindowHidden AgentSessionWindowState = "hidden"
+)
+
+type AgentMessageActorType string
+
+const (
+	AgentMessageActorUser   AgentMessageActorType = "user"
+	AgentMessageActorAI     AgentMessageActorType = "ai"
+	AgentMessageActorSystem AgentMessageActorType = "system"
+	AgentMessageActorTool   AgentMessageActorType = "tool"
+)
+
+type AgentMessageType string
+
+const (
+	AgentMessageText       AgentMessageType = "text"
+	AgentMessagePrompt     AgentMessageType = "prompt"
+	AgentMessageArtifact   AgentMessageType = "artifact"
+	AgentMessageAction     AgentMessageType = "action"
+	AgentMessageValidation AgentMessageType = "validation"
+	AgentMessageSystem     AgentMessageType = "system"
+)
+
+type AgentSession struct {
+	ID                        string                  `json:"id"`
+	WorkspaceID               string                  `json:"workspaceId"`
+	UserID                    string                  `json:"userId"`
+	AgentKey                  string                  `json:"agentKey"`
+	Surface                   string                  `json:"surface"`
+	EntryIntent               string                  `json:"entryIntent"`
+	WorkflowDefinitionKey     string                  `json:"workflowDefinitionKey"`
+	WorkflowDefinitionVersion string                  `json:"workflowDefinitionVersion"`
+	ActiveWorkflowID          string                  `json:"activeWorkflowId"`
+	CurrentNodeKey            string                  `json:"currentNodeKey"`
+	Status                    AgentSessionStatus      `json:"status"`
+	WindowState               AgentSessionWindowState `json:"windowState"`
+	AllowedActions            []string                `json:"allowedActions"`
+	Metadata                  map[string]any          `json:"metadata"`
+	CreatedAt                 time.Time               `json:"createdAt"`
+	UpdatedAt                 time.Time               `json:"updatedAt"`
+}
+
+type AgentMessage struct {
+	ID          string                `json:"id"`
+	WorkspaceID string                `json:"workspaceId"`
+	SessionID   string                `json:"sessionId"`
+	WorkflowID  string                `json:"workflowId"`
+	NodeID      string                `json:"nodeId"`
+	ActorType   AgentMessageActorType `json:"actorType"`
+	MessageType AgentMessageType      `json:"messageType"`
+	ContentText string                `json:"contentText"`
+	Content     map[string]any        `json:"content"`
+	ActionType  string                `json:"actionType"`
+	CreatedAt   time.Time             `json:"createdAt"`
+}
+
+type CampaignWorkflow struct {
+	ID                        string                 `json:"id"`
+	WorkspaceID               string                 `json:"workspaceId"`
+	UserID                    string                 `json:"userId"`
+	CampaignID                string                 `json:"campaignId"`
+	AgentSessionID            string                 `json:"agentSessionId"`
+	WorkflowDefinitionKey     string                 `json:"workflowDefinitionKey"`
+	WorkflowDefinitionVersion string                 `json:"workflowDefinitionVersion"`
+	SourceMessageID           string                 `json:"sourceMessageId"`
+	TriggerIntent             string                 `json:"triggerIntent"`
+	Title                     string                 `json:"title"`
+	Objective                 string                 `json:"objective"`
+	AutomationMode            string                 `json:"automationMode"`
+	ApprovalPolicy            string                 `json:"approvalPolicy"`
+	Status                    CampaignWorkflowStatus `json:"status"`
+	CurrentNodeKey            string                 `json:"currentNodeKey"`
+	Brief                     CampaignGoalBrief      `json:"brief"`
+	ContextSnapshot           map[string]any         `json:"contextSnapshot"`
+	Metadata                  map[string]any         `json:"metadata"`
+	CreatedAt                 time.Time              `json:"createdAt"`
+	UpdatedAt                 time.Time              `json:"updatedAt"`
+}
+
+type CampaignWorkflowNode struct {
+	ID                 string                     `json:"id"`
+	WorkspaceID        string                     `json:"workspaceId"`
+	WorkflowID         string                     `json:"workflowId"`
+	NodeKey            string                     `json:"nodeKey"`
+	NodeType           string                     `json:"nodeType"`
+	Title              string                     `json:"title"`
+	Status             CampaignWorkflowNodeStatus `json:"status"`
+	Input              map[string]any             `json:"input"`
+	Output             map[string]any             `json:"output"`
+	ErrorMessage       string                     `json:"errorMessage"`
+	RequiresUserAction bool                       `json:"requiresUserAction"`
+	StartedAt          *time.Time                 `json:"startedAt,omitempty"`
+	CompletedAt        *time.Time                 `json:"completedAt,omitempty"`
+	CreatedAt          time.Time                  `json:"createdAt"`
+	UpdatedAt          time.Time                  `json:"updatedAt"`
+}
+
+type CampaignWorkflowAction struct {
+	ID                  string                    `json:"id"`
+	WorkspaceID         string                    `json:"workspaceId"`
+	WorkflowID          string                    `json:"workflowId"`
+	NodeID              string                    `json:"nodeId"`
+	ActorType           CampaignWorkflowActorType `json:"actorType"`
+	ActorUserID         string                    `json:"actorUserId"`
+	ActionType          string                    `json:"actionType"`
+	Input               map[string]any            `json:"input"`
+	Output              map[string]any            `json:"output"`
+	TargetType          string                    `json:"targetType"`
+	TargetID            string                    `json:"targetId"`
+	GenerationRequestID string                    `json:"generationRequestId"`
+	CreatedAt           time.Time                 `json:"createdAt"`
+}
+
+type CampaignWorkflowArtifact struct {
+	ID                  string                         `json:"id"`
+	WorkspaceID         string                         `json:"workspaceId"`
+	WorkflowID          string                         `json:"workflowId"`
+	NodeID              string                         `json:"nodeId"`
+	ArtifactType        string                         `json:"artifactType"`
+	Version             int                            `json:"version"`
+	Status              CampaignWorkflowArtifactStatus `json:"status"`
+	Content             map[string]any                 `json:"content"`
+	SourceActionID      string                         `json:"sourceActionId"`
+	GenerationRequestID string                         `json:"generationRequestId"`
+	CreatedByType       CampaignWorkflowActorType      `json:"createdByType"`
+	CreatedByUserID     string                         `json:"createdByUserId"`
+	CreatedAt           time.Time                      `json:"createdAt"`
 }
 
 type CampaignTopicStatus string

@@ -64,6 +64,14 @@ import type {
   PublishSchedule,
   Campaign,
   CampaignCalendarItem,
+  CampaignGoalBriefWorkflowResponse,
+  CampaignAccountResourceWorkflowResponse,
+  CampaignContentGenerationWorkflowResponse,
+  CampaignContentMaterializationWorkflowResponse,
+  CampaignContentPlanWorkflowResponse,
+  CampaignKnowledgeContextWorkflowResponse,
+  CampaignPublishMaterializationWorkflowResponse,
+  CampaignPublishPlanWorkflowResponse,
   ApplyCampaignOptimizationSuggestionPayload,
   ApplyCampaignOptimizationSuggestionResponse,
   CampaignContentEnrollmentResponse,
@@ -75,13 +83,29 @@ import type {
   CampaignReportSummary,
   CampaignTopic,
   CreateCampaignPayload,
+  AgentSessionResponse,
+  CreateAgentSessionPayload,
+  CreateCampaignGoalBriefWorkflowPayload,
   UpdateCampaignPayload,
+  ConfirmCampaignGoalBriefPayload,
+  CreateCampaignKnowledgeContextPayload,
+  ContinueCampaignKnowledgeContextPayload,
+  CreateCampaignAccountResourcePayload,
+  ContinueCampaignAccountResourcePayload,
+  ConfirmCampaignContentGenerationPayload,
+  ConfirmCampaignPublishPlanPayload,
+  CreateCampaignContentGenerationPayload,
+  CreateCampaignContentPlanPayload,
+  CreateCampaignPublishPlanPayload,
+  ContinueCampaignContentPlanPayload,
+  MaterializeCampaignContentPayload,
   CreateCampaignCalendarItemPayload,
   CreateCampaignCalendarItemPublishLinkPayload,
   CreateCampaignCopyPayload,
   CreateCampaignPlanConfirmationPayload,
   CreateCampaignPlanDraftPayload,
   CreateCampaignTopicPayload,
+  RegenerateCampaignGoalBriefPayload,
   EnrollCampaignContentPayload,
   Creator,
   CreatorCampaignBrief,
@@ -159,6 +183,41 @@ async function request<T>(path: string, token?: string, workspaceId?: string, in
   }
 
   return response.json() as Promise<T>;
+}
+
+async function requestAllowingStatuses<T>(path: string, allowedStatuses: number[], token?: string, workspaceId?: string, init?: RequestInit): Promise<{ data: T; status: number }> {
+  const headers = new Headers(init?.headers);
+  const isFormDataBody = typeof FormData !== 'undefined' && init?.body instanceof FormData;
+  if (init?.body && !isFormDataBody && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+  if (workspaceId) {
+    headers.set('X-Workspace-ID', workspaceId);
+  }
+
+  const response = await fetch(`${API_BASE_URL}${path}`, {
+    ...init,
+    headers,
+  });
+
+  if (!response.ok && !allowedStatuses.includes(response.status)) {
+    const message = await response.text();
+    let errorMessage = message;
+    try {
+      const data = JSON.parse(message) as { error?: string };
+      if (data.error) {
+        errorMessage = data.error;
+      }
+    } catch {
+      errorMessage = message;
+    }
+    throw new ApiRequestError(errorMessage || `API request failed: ${response.status}`, response.status);
+  }
+
+  return { data: (await response.json()) as T, status: response.status };
 }
 
 export async function login(email: string, password: string): Promise<LoginResponse> {
@@ -776,6 +835,232 @@ export async function createCampaign(
   return request<Campaign>('/campaigns', token, workspaceId, {
     method: 'POST',
     body: JSON.stringify(payload),
+  });
+}
+
+export async function createAgentSession(
+  token: string,
+  workspaceId: string,
+  payload: CreateAgentSessionPayload,
+): Promise<AgentSessionResponse> {
+  return request<AgentSessionResponse>('/agent-sessions', token, workspaceId, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchAgentSession(
+  token: string,
+  workspaceId: string,
+  sessionId: string,
+): Promise<AgentSessionResponse> {
+  return request<AgentSessionResponse>(`/agent-sessions/${sessionId}`, token, workspaceId);
+}
+
+export async function hideAgentSession(
+  token: string,
+  workspaceId: string,
+  sessionId: string,
+): Promise<AgentSessionResponse> {
+  return request<AgentSessionResponse>(`/agent-sessions/${sessionId}/hide`, token, workspaceId, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
+
+export async function cancelAgentSession(
+  token: string,
+  workspaceId: string,
+  sessionId: string,
+): Promise<AgentSessionResponse> {
+  return request<AgentSessionResponse>(`/agent-sessions/${sessionId}/cancel`, token, workspaceId, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
+
+export async function createCampaignGoalBriefWorkflow(
+  token: string,
+  workspaceId: string,
+  payload: CreateCampaignGoalBriefWorkflowPayload,
+): Promise<CampaignGoalBriefWorkflowResponse> {
+  return request<CampaignGoalBriefWorkflowResponse>('/campaign-workflows/goal-briefs', token, workspaceId, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function regenerateCampaignGoalBrief(
+  token: string,
+  workspaceId: string,
+  workflowId: string,
+  payload: RegenerateCampaignGoalBriefPayload,
+): Promise<CampaignGoalBriefWorkflowResponse> {
+  return request<CampaignGoalBriefWorkflowResponse>(`/campaign-workflows/${workflowId}/goal-briefs/regenerate`, token, workspaceId, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function confirmCampaignGoalBrief(
+  token: string,
+  workspaceId: string,
+  workflowId: string,
+  payload: ConfirmCampaignGoalBriefPayload,
+): Promise<{ response: CampaignGoalBriefWorkflowResponse; accepted: boolean }> {
+  const result = await requestAllowingStatuses<CampaignGoalBriefWorkflowResponse>(
+    `/campaign-workflows/${workflowId}/goal-briefs/confirm`,
+    [422],
+    token,
+    workspaceId,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
+  return { response: result.data, accepted: result.status >= 200 && result.status < 300 };
+}
+
+export async function createCampaignKnowledgeContext(
+  token: string,
+  workspaceId: string,
+  workflowId: string,
+  payload: CreateCampaignKnowledgeContextPayload,
+): Promise<CampaignKnowledgeContextWorkflowResponse> {
+  return request<CampaignKnowledgeContextWorkflowResponse>(`/campaign-workflows/${workflowId}/knowledge-context`, token, workspaceId, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function continueCampaignKnowledgeContext(
+  token: string,
+  workspaceId: string,
+  workflowId: string,
+  payload: ContinueCampaignKnowledgeContextPayload,
+): Promise<CampaignKnowledgeContextWorkflowResponse> {
+  return request<CampaignKnowledgeContextWorkflowResponse>(`/campaign-workflows/${workflowId}/knowledge-context/continue`, token, workspaceId, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function createCampaignAccountResource(
+  token: string,
+  workspaceId: string,
+  workflowId: string,
+  payload: CreateCampaignAccountResourcePayload,
+): Promise<CampaignAccountResourceWorkflowResponse> {
+  return request<CampaignAccountResourceWorkflowResponse>(`/campaign-workflows/${workflowId}/account-resource`, token, workspaceId, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function continueCampaignAccountResource(
+  token: string,
+  workspaceId: string,
+  workflowId: string,
+  payload: ContinueCampaignAccountResourcePayload,
+): Promise<CampaignAccountResourceWorkflowResponse> {
+  return request<CampaignAccountResourceWorkflowResponse>(`/campaign-workflows/${workflowId}/account-resource/continue`, token, workspaceId, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function createCampaignContentPlan(
+  token: string,
+  workspaceId: string,
+  workflowId: string,
+  payload: CreateCampaignContentPlanPayload,
+): Promise<CampaignContentPlanWorkflowResponse> {
+  return request<CampaignContentPlanWorkflowResponse>(`/campaign-workflows/${workflowId}/content-plan`, token, workspaceId, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function continueCampaignContentPlan(
+  token: string,
+  workspaceId: string,
+  workflowId: string,
+  payload: ContinueCampaignContentPlanPayload,
+): Promise<CampaignContentPlanWorkflowResponse> {
+  return request<CampaignContentPlanWorkflowResponse>(`/campaign-workflows/${workflowId}/content-plan/continue`, token, workspaceId, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function materializeCampaignContent(
+  token: string,
+  workspaceId: string,
+  workflowId: string,
+  payload: MaterializeCampaignContentPayload,
+): Promise<CampaignContentMaterializationWorkflowResponse> {
+  return request<CampaignContentMaterializationWorkflowResponse>(`/campaign-workflows/${workflowId}/content-materialization`, token, workspaceId, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function createCampaignContentGeneration(
+  token: string,
+  workspaceId: string,
+  workflowId: string,
+  payload: CreateCampaignContentGenerationPayload,
+): Promise<CampaignContentGenerationWorkflowResponse> {
+  return request<CampaignContentGenerationWorkflowResponse>(`/campaign-workflows/${workflowId}/content-generation`, token, workspaceId, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function confirmCampaignContentGeneration(
+  token: string,
+  workspaceId: string,
+  workflowId: string,
+  payload: ConfirmCampaignContentGenerationPayload,
+): Promise<CampaignContentGenerationWorkflowResponse> {
+  return request<CampaignContentGenerationWorkflowResponse>(`/campaign-workflows/${workflowId}/content-generation/confirm`, token, workspaceId, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function createCampaignPublishPlan(
+  token: string,
+  workspaceId: string,
+  workflowId: string,
+  payload: CreateCampaignPublishPlanPayload,
+): Promise<CampaignPublishPlanWorkflowResponse> {
+  return request<CampaignPublishPlanWorkflowResponse>(`/campaign-workflows/${workflowId}/publish-plan`, token, workspaceId, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function confirmCampaignPublishPlan(
+  token: string,
+  workspaceId: string,
+  workflowId: string,
+  payload: ConfirmCampaignPublishPlanPayload,
+): Promise<CampaignPublishMaterializationWorkflowResponse> {
+  return request<CampaignPublishMaterializationWorkflowResponse>(`/campaign-workflows/${workflowId}/publish-plan/confirm`, token, workspaceId, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function discardCampaignWorkflow(
+  token: string,
+  workspaceId: string,
+  workflowId: string,
+): Promise<CampaignGoalBriefWorkflowResponse> {
+  return request<CampaignGoalBriefWorkflowResponse>(`/campaign-workflows/${workflowId}/discard`, token, workspaceId, {
+    method: 'POST',
+    body: JSON.stringify({}),
   });
 }
 

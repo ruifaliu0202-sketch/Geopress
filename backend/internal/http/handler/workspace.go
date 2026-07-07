@@ -55,6 +55,12 @@ type WorkspaceHandler struct {
 	generations                  []model.GenerationRequest
 	tokenUsageEvents             []model.AITokenUsageEvent
 	campaigns                    []model.Campaign
+	agentSessions                []model.AgentSession
+	agentMessages                []model.AgentMessage
+	campaignWorkflows            []model.CampaignWorkflow
+	campaignWorkflowNodes        []model.CampaignWorkflowNode
+	campaignWorkflowActions      []model.CampaignWorkflowAction
+	campaignWorkflowArtifacts    []model.CampaignWorkflowArtifact
 	campaignTopics               []model.CampaignTopic
 	campaignCalendarItems        []model.CampaignCalendarItem
 	campaignMetrics              []model.CampaignMetric
@@ -283,8 +289,13 @@ type updateAIConfigRequest struct {
 	OpenAIAPIKey          string                        `json:"openAIAPIKey"`
 	OpenAIBaseURL         string                        `json:"openAIBaseUrl"`
 	OpenAIModel           string                        `json:"openAIModel"`
+	EmbeddingProvider     string                        `json:"embeddingProvider"`
+	EmbeddingModel        string                        `json:"embeddingModel"`
+	EmbeddingDimensions   int                           `json:"embeddingDimensions"`
+	EmbeddingAPIKey       string                        `json:"embeddingApiKey"`
 	RequestTimeoutSeconds int                           `json:"requestTimeoutSeconds"`
 	ClearAPIKey           bool                          `json:"clearAPIKey"`
+	ClearEmbeddingAPIKey  bool                          `json:"clearEmbeddingApiKey"`
 	GenerationPipeline    ai.GenerationPipelineSettings `json:"generationPipeline"`
 }
 
@@ -801,6 +812,7 @@ func (h *WorkspaceHandler) Register(router gin.IRouter, auth gin.HandlerFunc) {
 	protected.POST("/knowledge-bases", h.CreateKnowledgeBase)
 	protected.POST("/knowledge-bases/:baseId/trash", h.TrashKnowledgeBase)
 	protected.POST("/knowledge-bases/:baseId/restore", h.RestoreKnowledgeBase)
+	protected.POST("/knowledge-bases/:baseId/embeddings/rebuild", h.RebuildKnowledgeBaseEmbeddings)
 	protected.DELETE("/knowledge-bases/:baseId", h.DeleteKnowledgeBase)
 	protected.GET("/knowledge-assets", h.ListKnowledgeAssets)
 	protected.POST("/knowledge-assets", h.CreateKnowledgeAsset)
@@ -843,9 +855,28 @@ func (h *WorkspaceHandler) Register(router gin.IRouter, auth gin.HandlerFunc) {
 	protected.POST("/publish/prepare", h.PreparePublish)
 	protected.POST("/publish-jobs/:jobId/run", h.RunPublishJob)
 	protected.POST("/publish-jobs/:jobId/confirm", h.ConfirmPublishJob)
+	protected.POST("/agent-sessions", h.CreateAgentSession)
+	protected.GET("/agent-sessions/:sessionId", h.GetAgentSession)
+	protected.POST("/agent-sessions/:sessionId/hide", h.HideAgentSession)
+	protected.POST("/agent-sessions/:sessionId/cancel", h.CancelAgentSession)
 	protected.GET("/campaigns", h.ListCampaigns)
 	protected.POST("/campaigns", h.CreateCampaign)
 	protected.POST("/campaigns/plan-drafts", h.CreateCampaignPlanDraft)
+	protected.POST("/campaign-workflows/goal-briefs", h.CreateCampaignGoalBriefWorkflow)
+	protected.POST("/campaign-workflows/:workflowId/goal-briefs/regenerate", h.RegenerateCampaignGoalBrief)
+	protected.POST("/campaign-workflows/:workflowId/goal-briefs/confirm", h.ConfirmCampaignGoalBrief)
+	protected.POST("/campaign-workflows/:workflowId/knowledge-context", h.CreateCampaignKnowledgeContext)
+	protected.POST("/campaign-workflows/:workflowId/knowledge-context/continue", h.ContinueCampaignKnowledgeContext)
+	protected.POST("/campaign-workflows/:workflowId/account-resource", h.CreateCampaignAccountResource)
+	protected.POST("/campaign-workflows/:workflowId/account-resource/continue", h.ContinueCampaignAccountResource)
+	protected.POST("/campaign-workflows/:workflowId/content-plan", h.CreateCampaignContentPlan)
+	protected.POST("/campaign-workflows/:workflowId/content-plan/continue", h.ContinueCampaignContentPlan)
+	protected.POST("/campaign-workflows/:workflowId/content-materialization", h.MaterializeCampaignContent)
+	protected.POST("/campaign-workflows/:workflowId/content-generation", h.CreateCampaignContentGeneration)
+	protected.POST("/campaign-workflows/:workflowId/content-generation/confirm", h.ConfirmCampaignContentGeneration)
+	protected.POST("/campaign-workflows/:workflowId/publish-plan", h.CreateCampaignPublishPlan)
+	protected.POST("/campaign-workflows/:workflowId/publish-plan/confirm", h.ConfirmCampaignPublishPlan)
+	protected.POST("/campaign-workflows/:workflowId/discard", h.DiscardCampaignWorkflow)
 	protected.PUT("/campaigns/:campaignId", h.UpdateCampaign)
 	protected.POST("/campaigns/:campaignId/copies", h.CopyCampaign)
 	protected.POST("/campaigns/:campaignId/plan-confirmations", h.CreateCampaignPlanConfirmation)
@@ -2129,9 +2160,9 @@ func (h *WorkspaceHandler) generateContentFromInput(ctx context.Context, workspa
 		selectedSkillPackageVersion = packageVersion
 	}
 	workspace, _ := h.workspaceByID(workspaceID)
-	chunks := h.retrieveKnowledgeChunksLocked(workspaceID, knowledgeBaseIDs, keywords, 8)
 	h.mu.RUnlock()
 	primaryKnowledgeBaseID := firstString(knowledgeBaseIDs)
+	chunks, retrievalWarnings := h.retrieveKnowledgeChunks(ctx, workspaceID, userID, knowledgeBaseIDs, keywords, keywordPrompt, 8)
 
 	// AI 行为边界：技能包只能在完成权益校验后作为系统侧补充合同注入，不能让租户请求直接覆盖发布格式、Schema 或事实边界。
 	aiReq := ai.GenerateRequest{
@@ -2180,7 +2211,7 @@ func (h *WorkspaceHandler) generateContentFromInput(ctx context.Context, workspa
 		trace.AddStep(ai.GenerationStageInputAnalysis, "输入分析", "skipped", "当前订阅链路未启用独立输入分析。", nil, nil)
 	}
 
-	trace.AddStep(ai.GenerationStageRetrieval, "知识检索", "succeeded", fmt.Sprintf("已检索 %d 个知识片段。", len(chunks)), knowledgeTraceDetails(chunks, knowledgeBaseIDs), warningsForRetrievedChunks(chunks))
+	trace.AddStep(ai.GenerationStageRetrieval, "知识检索", "succeeded", fmt.Sprintf("已检索 %d 个知识片段。", len(chunks)), knowledgeTraceDetails(chunks, knowledgeBaseIDs), append(warningsForRetrievedChunks(chunks), retrievalWarnings...))
 
 	if pipeline.ContentPlan {
 		stage, err := provider.PlanGeneration(ctx, aiReq, analysis)
@@ -3285,14 +3316,26 @@ func (h *WorkspaceHandler) AdminUpdateAIConfig(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "unsupported AI provider"})
 		return
 	}
+	embeddingProvider := strings.TrimSpace(strings.ToLower(req.EmbeddingProvider))
+	if embeddingProvider == "" {
+		embeddingProvider = ai.ProviderMock
+	}
+	if embeddingProvider != ai.ProviderMock && embeddingProvider != ai.ProviderOpenAI && embeddingProvider != ai.ProviderGemini {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "unsupported embedding provider"})
+		return
+	}
 
 	next := ai.Config{
-		Provider:           provider,
-		OpenAIAPIKey:       strings.TrimSpace(req.OpenAIAPIKey),
-		OpenAIBaseURL:      strings.TrimSpace(req.OpenAIBaseURL),
-		OpenAIModel:        strings.TrimSpace(req.OpenAIModel),
-		RequestTimeout:     req.RequestTimeoutSeconds,
-		GenerationPipeline: req.GenerationPipeline,
+		Provider:            provider,
+		OpenAIAPIKey:        strings.TrimSpace(req.OpenAIAPIKey),
+		OpenAIBaseURL:       strings.TrimSpace(req.OpenAIBaseURL),
+		OpenAIModel:         strings.TrimSpace(req.OpenAIModel),
+		EmbeddingProvider:   embeddingProvider,
+		EmbeddingModel:      strings.TrimSpace(req.EmbeddingModel),
+		EmbeddingDimensions: req.EmbeddingDimensions,
+		GeminiAPIKey:        strings.TrimSpace(req.EmbeddingAPIKey),
+		RequestTimeout:      req.RequestTimeoutSeconds,
+		GenerationPipeline:  req.GenerationPipeline,
 	}
 	current := h.aiConfig.Snapshot()
 	if next.OpenAIAPIKey == "" && !req.ClearAPIKey {
@@ -3301,16 +3344,22 @@ func (h *WorkspaceHandler) AdminUpdateAIConfig(c *gin.Context) {
 	if req.ClearAPIKey {
 		next.OpenAIAPIKey = ""
 	}
+	if next.GeminiAPIKey == "" && !req.ClearEmbeddingAPIKey {
+		next.GeminiAPIKey = current.GeminiAPIKey
+	}
+	if req.ClearEmbeddingAPIKey {
+		next.GeminiAPIKey = ""
+	}
 	updated := ai.NewRuntimeConfig(next).Snapshot()
 	if h.db != nil && h.db.SQL() != nil {
 		persistCtx, cancel := context.WithTimeout(c.Request.Context(), 3*time.Second)
 		defer cancel()
-		if err := systemconfig.SaveAIConfig(persistCtx, h.db, updated, req.ClearAPIKey, middleware.CurrentUserID(c)); err != nil {
+		if err := systemconfig.SaveAIConfig(persistCtx, h.db, updated, req.ClearAPIKey, req.ClearEmbeddingAPIKey, middleware.CurrentUserID(c)); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "AI config was not persisted"})
 			return
 		}
 	}
-	h.aiConfig.Update(updated, req.ClearAPIKey)
+	h.aiConfig.Update(updated, req.ClearAPIKey, req.ClearEmbeddingAPIKey)
 
 	c.JSON(http.StatusOK, ai.NewRuntimeConfig(updated).Public())
 }
@@ -3405,6 +3454,12 @@ func (h *WorkspaceHandler) loadDatabaseSnapshot(ctx context.Context) bool {
 	h.generations = snapshot.Generations
 	h.tokenUsageEvents = snapshot.TokenUsageEvents
 	h.campaigns = snapshot.Campaigns
+	h.agentSessions = snapshot.AgentSessions
+	h.agentMessages = snapshot.AgentMessages
+	h.campaignWorkflows = snapshot.CampaignWorkflows
+	h.campaignWorkflowNodes = snapshot.CampaignWorkflowNodes
+	h.campaignWorkflowActions = snapshot.CampaignWorkflowActions
+	h.campaignWorkflowArtifacts = snapshot.CampaignWorkflowArtifacts
 	h.campaignTopics = snapshot.CampaignTopics
 	h.campaignCalendarItems = snapshot.CampaignCalendarItems
 	h.campaignMetrics = snapshot.CampaignMetrics
@@ -3991,6 +4046,38 @@ func (h *WorkspaceHandler) retrieveKnowledgeChunksLocked(workspaceID string, kno
 	return h.retrieveAssetKnowledgeChunksLocked(workspaceID, knowledgeBaseIDs, keywords, limit)
 }
 
+func (h *WorkspaceHandler) retrieveKnowledgeChunks(ctx context.Context, workspaceID string, userID string, knowledgeBaseIDs []string, keywords []string, keywordPrompt string, limit int) ([]ai.KnowledgeChunk, []string) {
+	warnings := []string{}
+	query := knowledgeRetrievalQuery(keywords, keywordPrompt)
+	provider := h.aiConfig.EmbeddingProvider()
+	if provider != nil && h.db != nil && h.db.SQL() != nil && strings.TrimSpace(query) != "" {
+		response, err := provider.EmbedText(ctx, ai.EmbeddingRequest{
+			WorkspaceID: workspaceID,
+			UserID:      userID,
+			Input:       query,
+		})
+		if err != nil {
+			warnings = append(warnings, "语义检索向量生成失败，已回退到关键词检索。")
+		} else if response.Dimensions > 0 {
+			dbCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			items, searchErr := h.db.SearchKnowledgeChunksByEmbedding(dbCtx, workspaceID, knowledgeBaseIDs, response.Embedding, response.Provider, response.Model, response.Dimensions, limit)
+			cancel()
+			if searchErr != nil {
+				warnings = append(warnings, "语义检索查询失败，已回退到关键词检索。")
+			} else if len(items) > 0 {
+				return aiKnowledgeChunksFromModel(items, limit), warnings
+			} else {
+				warnings = append(warnings, "语义检索未命中已向量化片段，已回退到关键词检索。")
+			}
+		}
+	}
+
+	h.mu.RLock()
+	chunks := h.retrieveKnowledgeChunksLocked(workspaceID, knowledgeBaseIDs, keywords, limit)
+	h.mu.RUnlock()
+	return chunks, warnings
+}
+
 func (h *WorkspaceHandler) retrieveAssetKnowledgeChunksLocked(workspaceID string, knowledgeBaseIDs []string, keywords []string, limit int) []ai.KnowledgeChunk {
 	type scoredChunk struct {
 		score int
@@ -4043,6 +4130,31 @@ func (h *WorkspaceHandler) retrieveAssetKnowledgeChunksLocked(workspaceID string
 			Type:             assetKnowledgeChunkType(item.item),
 			Title:            item.item.Title,
 			Content:          item.item.Content,
+		})
+	}
+	return chunks
+}
+
+func knowledgeRetrievalQuery(keywords []string, keywordPrompt string) string {
+	parts := cleanKeywords(keywords)
+	if strings.TrimSpace(keywordPrompt) != "" {
+		parts = append(parts, strings.TrimSpace(keywordPrompt))
+	}
+	return strings.Join(parts, "\n")
+}
+
+func aiKnowledgeChunksFromModel(items []model.KnowledgeChunk, limit int) []ai.KnowledgeChunk {
+	if limit <= 0 || limit > len(items) {
+		limit = len(items)
+	}
+	chunks := make([]ai.KnowledgeChunk, 0, limit)
+	for _, item := range items[:limit] {
+		chunks = append(chunks, ai.KnowledgeChunk{
+			ID:               item.ID,
+			KnowledgeBaseIDs: append([]string(nil), item.KnowledgeBaseIDs...),
+			Type:             assetKnowledgeChunkType(item),
+			Title:            item.Title,
+			Content:          item.Content,
 		})
 	}
 	return chunks
@@ -4108,6 +4220,9 @@ func (h *WorkspaceHandler) recordGeneration(ctx context.Context, item model.Gene
 	h.generations = append([]model.GenerationRequest{item}, h.generations...)
 	h.mu.Unlock()
 
+	if h.db == nil || h.db.SQL() == nil {
+		return
+	}
 	dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	if err := h.db.SaveGenerationRequest(dbCtx, item); err != nil {
@@ -4339,9 +4454,124 @@ func (h *WorkspaceHandler) savePublishJobWithContent(ctx context.Context, job mo
 }
 
 func (h *WorkspaceHandler) saveCampaign(ctx context.Context, item model.Campaign) error {
+	if h.db == nil || h.db.SQL() == nil {
+		return nil
+	}
 	dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	return h.db.SaveCampaign(dbCtx, item)
+}
+
+func (h *WorkspaceHandler) saveCampaignWorkflowStart(ctx context.Context, workflow model.CampaignWorkflow, node model.CampaignWorkflowNode, userAction model.CampaignWorkflowAction, aiAction *model.CampaignWorkflowAction, artifact *model.CampaignWorkflowArtifact) error {
+	if h.db == nil || h.db.SQL() == nil {
+		return nil
+	}
+	dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return h.db.SaveCampaignWorkflowStart(dbCtx, workflow, node, userAction, aiAction, artifact)
+}
+
+func (h *WorkspaceHandler) saveCampaignWorkflowStartWithAgent(ctx context.Context, workflow model.CampaignWorkflow, node model.CampaignWorkflowNode, userAction model.CampaignWorkflowAction, aiAction *model.CampaignWorkflowAction, artifact *model.CampaignWorkflowArtifact, agentSession *model.AgentSession, agentMessages []model.AgentMessage) error {
+	if h.db == nil || h.db.SQL() == nil {
+		return nil
+	}
+	dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return h.db.SaveCampaignWorkflowStartWithAgent(dbCtx, workflow, node, userAction, aiAction, artifact, agentSession, agentMessages)
+}
+
+func (h *WorkspaceHandler) saveCampaignWorkflowRegeneration(ctx context.Context, workflow model.CampaignWorkflow, node model.CampaignWorkflowNode, action model.CampaignWorkflowAction, artifact model.CampaignWorkflowArtifact) error {
+	if h.db == nil || h.db.SQL() == nil {
+		return nil
+	}
+	dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return h.db.SaveCampaignWorkflowRegeneration(dbCtx, workflow, node, action, artifact)
+}
+
+func (h *WorkspaceHandler) saveCampaignWorkflowConfirmation(ctx context.Context, workflow model.CampaignWorkflow, node model.CampaignWorkflowNode, action model.CampaignWorkflowAction, artifact model.CampaignWorkflowArtifact) error {
+	if h.db == nil || h.db.SQL() == nil {
+		return nil
+	}
+	dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return h.db.SaveCampaignWorkflowConfirmation(dbCtx, workflow, node, action, artifact)
+}
+
+func (h *WorkspaceHandler) saveCampaignWorkflowState(ctx context.Context, workflow model.CampaignWorkflow, node model.CampaignWorkflowNode) error {
+	if h.db == nil || h.db.SQL() == nil {
+		return nil
+	}
+	dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return h.db.SaveCampaignWorkflowState(dbCtx, workflow, node)
+}
+
+func (h *WorkspaceHandler) saveCampaignWorkflowKnowledgeContextContinuation(ctx context.Context, workflow model.CampaignWorkflow, completedNode model.CampaignWorkflowNode, nextNode model.CampaignWorkflowNode, action model.CampaignWorkflowAction, artifact model.CampaignWorkflowArtifact) error {
+	return h.saveCampaignWorkflowNodeContinuation(ctx, workflow, completedNode, nextNode, action, artifact)
+}
+
+func (h *WorkspaceHandler) saveCampaignWorkflowNodeContinuation(ctx context.Context, workflow model.CampaignWorkflow, completedNode model.CampaignWorkflowNode, nextNode model.CampaignWorkflowNode, action model.CampaignWorkflowAction, artifact model.CampaignWorkflowArtifact) error {
+	if h.db == nil || h.db.SQL() == nil {
+		return nil
+	}
+	dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return h.db.SaveCampaignWorkflowNodeContinuation(dbCtx, workflow, completedNode, nextNode, action, artifact)
+}
+
+func (h *WorkspaceHandler) saveCampaignWorkflowTerminalContinuation(ctx context.Context, workflow model.CampaignWorkflow, completedNode model.CampaignWorkflowNode, action model.CampaignWorkflowAction, artifact model.CampaignWorkflowArtifact) error {
+	if h.db == nil || h.db.SQL() == nil {
+		return nil
+	}
+	dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return h.db.SaveCampaignWorkflowTerminalContinuation(dbCtx, workflow, completedNode, action, artifact)
+}
+
+func (h *WorkspaceHandler) saveCampaignWorkflowContentMaterialization(ctx context.Context, workflow model.CampaignWorkflow, completedNode model.CampaignWorkflowNode, nextNode *model.CampaignWorkflowNode, action model.CampaignWorkflowAction, artifact model.CampaignWorkflowArtifact, campaign model.Campaign, topics []model.CampaignTopic, items []model.CampaignCalendarItem, agentSession *model.AgentSession, agentMessages []model.AgentMessage) error {
+	if h.db == nil || h.db.SQL() == nil {
+		return nil
+	}
+	dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return h.db.SaveCampaignWorkflowContentMaterialization(dbCtx, workflow, completedNode, nextNode, action, artifact, campaign, topics, items, agentSession, agentMessages)
+}
+
+func (h *WorkspaceHandler) saveCampaignWorkflowContentGenerationConfirmation(ctx context.Context, workflow model.CampaignWorkflow, completedNode model.CampaignWorkflowNode, nextNode model.CampaignWorkflowNode, action model.CampaignWorkflowAction, artifact model.CampaignWorkflowArtifact, items []model.CampaignCalendarItem, agentSession *model.AgentSession, agentMessages []model.AgentMessage) error {
+	if h.db == nil || h.db.SQL() == nil {
+		return nil
+	}
+	dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return h.db.SaveCampaignWorkflowContentGenerationConfirmation(dbCtx, workflow, completedNode, nextNode, action, artifact, items, agentSession, agentMessages)
+}
+
+func (h *WorkspaceHandler) saveCampaignWorkflowPublishMaterialization(ctx context.Context, workflow model.CampaignWorkflow, completedNode model.CampaignWorkflowNode, action model.CampaignWorkflowAction, artifacts []model.CampaignWorkflowArtifact, schedules []model.PublishSchedule, jobs []model.PublishJob, items []model.CampaignCalendarItem, agentSession *model.AgentSession, agentMessages []model.AgentMessage) error {
+	if h.db == nil || h.db.SQL() == nil {
+		return nil
+	}
+	dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return h.db.SaveCampaignWorkflowPublishMaterialization(dbCtx, workflow, completedNode, action, artifacts, schedules, jobs, items, agentSession, agentMessages)
+}
+
+func (h *WorkspaceHandler) saveCampaignWorkflowDiscard(ctx context.Context, workflow model.CampaignWorkflow, node model.CampaignWorkflowNode, action model.CampaignWorkflowAction) error {
+	if h.db == nil || h.db.SQL() == nil {
+		return nil
+	}
+	dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return h.db.SaveCampaignWorkflowDiscard(dbCtx, workflow, node, action)
+}
+
+func (h *WorkspaceHandler) saveCampaignWorkflowAction(ctx context.Context, action model.CampaignWorkflowAction) error {
+	if h.db == nil || h.db.SQL() == nil {
+		return nil
+	}
+	dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return h.db.SaveCampaignWorkflowAction(dbCtx, action)
 }
 
 func (h *WorkspaceHandler) saveCampaignTopic(ctx context.Context, item model.CampaignTopic) error {
@@ -4448,6 +4678,34 @@ func (h *WorkspaceHandler) buildAITokenUsageEvent(generationID, workspaceID, use
 		InputTokens:         response.TokenUsage.InputTokens,
 		OutputTokens:        response.TokenUsage.OutputTokens,
 		TotalTokens:         response.TokenUsage.TotalTokens,
+		InputCostCents:      inputCost,
+		OutputCostCents:     outputCost,
+		TotalCostCents:      inputCost + outputCost,
+		BillingPeriod:       defaultString(user.SubscriptionCurrentPeriod, now.Format("2006-01")),
+		CreatedAt:           now,
+	}
+}
+
+func (h *WorkspaceHandler) buildAITokenUsageEventFromUsage(generationID, workspaceID, userID string, provider string, modelName string, usage ai.TokenUsage, user model.User, now time.Time) model.AITokenUsageEvent {
+	h.mu.RLock()
+	plan, planOK := h.subscriptionPlanByID(user.SubscriptionPlanID)
+	h.mu.RUnlock()
+	if !planOK {
+		plan, _ = h.subscriptionPlanByID(model.SubscriptionPlanFree)
+	}
+	inputCost := billableTokenCostCents(usage.InputTokens, plan.InputTokenPricePer1K)
+	outputCost := billableTokenCostCents(usage.OutputTokens, plan.OutputTokenPricePer1K)
+	return model.AITokenUsageEvent{
+		ID:                  fmt.Sprintf("aiu_%d", now.UnixNano()),
+		UserID:              userID,
+		WorkspaceID:         workspaceID,
+		GenerationRequestID: generationID,
+		Provider:            provider,
+		Model:               modelName,
+		SubscriptionPlanID:  plan.ID,
+		InputTokens:         usage.InputTokens,
+		OutputTokens:        usage.OutputTokens,
+		TotalTokens:         usage.TotalTokens,
 		InputCostCents:      inputCost,
 		OutputCostCents:     outputCost,
 		TotalCostCents:      inputCost + outputCost,

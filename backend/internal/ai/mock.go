@@ -124,6 +124,269 @@ func (p *MockProvider) DraftCampaignPlan(_ context.Context, req CampaignPlanDraf
 	}, nil
 }
 
+func (p *MockProvider) GenerateCampaignGoalBrief(_ context.Context, req CampaignGoalBriefRequest) (CampaignGoalBriefResult, error) {
+	prompt := BuildCampaignGoalBriefPrompt(req)
+	goal := strings.TrimSpace(req.GoalInput)
+
+	products := []string{}
+	for _, marker := range []string{"课程", "课", "服务", "产品", "活动", "品牌"} {
+		if strings.Contains(goal, marker) {
+			products = append(products, mockPhraseAround(goal, marker))
+			break
+		}
+	}
+	if len(products) == 0 {
+		products = []string{"待确认推广对象"}
+	}
+
+	audiences := []string{}
+	for _, marker := range []string{"创作者", "用户", "客户", "企业", "团队", "新人", "老板", "运营"} {
+		if strings.Contains(goal, marker) {
+			audiences = append(audiences, marker)
+		}
+	}
+	if len(audiences) == 0 {
+		audiences = []string{"待确认目标受众"}
+	}
+
+	period := ""
+	for _, marker := range []string{"一周", "两周", "三周", "一个月", "未来", "本周", "下周", "今天", "明天"} {
+		if strings.Contains(goal, marker) {
+			period = marker
+			break
+		}
+	}
+
+	metrics := []string{}
+	for _, marker := range []string{"报名", "咨询", "线索", "转化", "成交", "试听", "私信", "访问", "互动"} {
+		if strings.Contains(goal, marker) {
+			metrics = append(metrics, marker)
+		}
+	}
+	if len(metrics) == 0 {
+		metrics = []string{"线索", "咨询", "转化"}
+	}
+
+	brief := CampaignGoalBrief{
+		Objective:       goal,
+		TargetAudiences: uniqueStrings(audiences),
+		Products:        uniqueStrings(products),
+		Period:          period,
+		SuccessMetrics:  uniqueStrings(metrics),
+	}
+	result := CampaignGoalBriefResult{
+		Brief:         brief,
+		Warnings:      []string{"mock_provider: campaign goal brief is deterministic and should be reviewed by the user"},
+		Prompt:        prompt,
+		Provider:      p.Name(),
+		Model:         p.Model(),
+		PromptVersion: CampaignGoalBriefPromptVersion,
+	}
+	rawObject := map[string]any{"brief": brief, "warnings": result.Warnings}
+	raw, err := json.Marshal(rawObject)
+	if err != nil {
+		return CampaignGoalBriefResult{}, err
+	}
+	result.RawOutput = raw
+	result.TokenUsage = mockTokenUsage(prompt.User, string(raw))
+	return ValidateCampaignGoalBriefResult(result)
+}
+
+func (p *MockProvider) ValidateCampaignGoalBrief(_ context.Context, req CampaignGoalBriefValidationRequest) (CampaignGoalBriefValidationResult, error) {
+	prompt := BuildCampaignGoalBriefValidationPrompt(req)
+	brief, normalizeErr := NormalizeCampaignGoalBrief(req.Brief)
+	issues := []string{}
+	if normalizeErr != nil {
+		issues = append(issues, normalizeErr.Error())
+	}
+	if strings.TrimSpace(req.OriginalGoalInput) != "" && strings.TrimSpace(brief.Objective) != "" {
+		if !mockBriefSharesSignal(req.OriginalGoalInput, brief) {
+			issues = append(issues, "brief may no longer match the original goal input")
+		}
+	}
+	valid := len(issues) == 0
+	result := CampaignGoalBriefValidationResult{
+		Valid:         valid,
+		Brief:         brief,
+		Issues:        issues,
+		Warnings:      []string{},
+		Prompt:        prompt,
+		Provider:      p.Name(),
+		Model:         p.Model(),
+		PromptVersion: CampaignGoalBriefValidationPromptVersion,
+	}
+	rawObject := map[string]any{
+		"valid":    result.Valid,
+		"brief":    result.Brief,
+		"issues":   result.Issues,
+		"warnings": result.Warnings,
+	}
+	raw, err := json.Marshal(rawObject)
+	if err != nil {
+		return CampaignGoalBriefValidationResult{}, err
+	}
+	result.RawOutput = raw
+	result.TokenUsage = mockTokenUsage(prompt.User, string(raw))
+	if normalizeErr != nil {
+		return result, nil
+	}
+	return ValidateCampaignGoalBriefValidationResult(result)
+}
+
+func (p *MockProvider) PlanCampaignKnowledgeRetrieval(_ context.Context, req CampaignKnowledgeRetrievalPlanRequest) (CampaignKnowledgeRetrievalPlanResult, error) {
+	prompt := BuildCampaignKnowledgeRetrievalPlanPrompt(req)
+	queries := uniqueStrings(append([]string{req.Brief.Objective}, append(append([]string{}, req.Brief.Products...), append(req.Brief.TargetAudiences, req.Brief.SuccessMetrics...)...)...))
+	if len(queries) == 0 {
+		queries = []string{"战役目标", "产品", "受众"}
+	}
+	plan := CampaignKnowledgeRetrievalPlan{
+		Intent:          "检索可支撑战役目标、受众、产品和成功指标的工作区知识库上下文。",
+		SemanticQueries: capStrings(queries, MaxCampaignKnowledgeQueries),
+		KeywordQueries:  capStrings(queries, MaxCampaignKnowledgeQueries),
+	}
+	result := CampaignKnowledgeRetrievalPlanResult{
+		Plan:          plan,
+		Warnings:      []string{"mock_provider: retrieval plan is deterministic and should be reviewed with real retrieval results"},
+		Prompt:        prompt,
+		Provider:      p.Name(),
+		Model:         p.Model(),
+		PromptVersion: CampaignKnowledgeRetrievalPlanPromptVersion,
+	}
+	rawObject := map[string]any{"plan": result.Plan, "warnings": result.Warnings}
+	raw, err := json.Marshal(rawObject)
+	if err != nil {
+		return CampaignKnowledgeRetrievalPlanResult{}, err
+	}
+	result.RawOutput = raw
+	result.TokenUsage = mockTokenUsage(prompt.User, string(raw))
+	return ValidateCampaignKnowledgeRetrievalPlanResult(result), nil
+}
+
+func (p *MockProvider) ExplainCampaignKnowledgeContext(_ context.Context, req CampaignKnowledgeContextRequest) (CampaignKnowledgeContextResult, error) {
+	prompt := BuildCampaignKnowledgeContextPrompt(req)
+	candidates := SortCampaignKnowledgeCandidates(req.Candidates)
+	recommendations := make([]CampaignKnowledgeRecommendation, 0, len(candidates))
+	recommendedIDs := make([]string, 0, len(candidates))
+	for _, candidate := range candidates {
+		if candidate.KnowledgeBaseID == "" {
+			continue
+		}
+		recommendedIDs = append(recommendedIDs, candidate.KnowledgeBaseID)
+		reason := "该知识库与当前战役目标存在检索命中，可作为后续内容编排的事实上下文。"
+		if len(candidate.Evidence) > 0 {
+			reason = fmt.Sprintf("命中 %d 个知识片段，能够为当前战役提供可复用素材。", len(candidate.MatchedChunkIDs))
+		}
+		recommendations = append(recommendations, CampaignKnowledgeRecommendation{
+			KnowledgeBaseID: candidate.KnowledgeBaseID,
+			Reason:          reason,
+		})
+	}
+	summary := "已基于工作区候选知识库生成推荐。"
+	warnings := []string{}
+	if len(candidates) == 0 {
+		summary = "当前没有检索到可用知识库上下文。"
+		warnings = append(warnings, "workspace_knowledge_empty: 当前没有可用于该战役的知识库候选。")
+	}
+	result := CampaignKnowledgeContextResult{
+		RecommendedKnowledgeBaseIDs: recommendedIDs,
+		Recommendations:             recommendations,
+		Summary:                     summary,
+		Warnings:                    warnings,
+		Prompt:                      prompt,
+		Provider:                    p.Name(),
+		Model:                       p.Model(),
+		PromptVersion:               CampaignKnowledgeContextPromptVersion,
+	}
+	rawObject := map[string]any{
+		"recommendedKnowledgeBaseIds": result.RecommendedKnowledgeBaseIDs,
+		"recommendations":             result.Recommendations,
+		"summary":                     result.Summary,
+		"warnings":                    result.Warnings,
+	}
+	raw, err := json.Marshal(rawObject)
+	if err != nil {
+		return CampaignKnowledgeContextResult{}, err
+	}
+	result.RawOutput = raw
+	result.TokenUsage = mockTokenUsage(prompt.User, string(raw))
+	return ValidateCampaignKnowledgeContextResult(result, candidates), nil
+}
+
+func (p *MockProvider) GenerateCampaignContentPlan(_ context.Context, req CampaignContentPlanRequest) (CampaignContentPlanResult, error) {
+	prompt := BuildCampaignContentPlanPrompt(req)
+	accountIDs := uniqueStrings(req.AccountResource.RecommendedAccountIDs)
+	if len(accountIDs) == 0 {
+		for _, candidate := range req.AccountResource.AvailableAccounts {
+			if candidate.AccountID != "" {
+				accountIDs = append(accountIDs, candidate.AccountID)
+			}
+		}
+	}
+	knowledgeIDs := uniqueStrings(req.KnowledgeContext.RecommendedKnowledgeBaseIDs)
+	if len(knowledgeIDs) == 0 {
+		for _, candidate := range req.KnowledgeContext.Candidates {
+			if candidate.KnowledgeBaseID != "" {
+				knowledgeIDs = append(knowledgeIDs, candidate.KnowledgeBaseID)
+			}
+		}
+	}
+
+	itemCount := 3
+	if len(req.Brief.Products)+len(req.Brief.TargetAudiences) <= 1 {
+		itemCount = 2
+	}
+	items := make([]CampaignContentPlanItem, 0, itemCount)
+	for index := 0; index < itemCount; index++ {
+		product := indexedOrFirst(req.Brief.Products, index)
+		audience := indexedOrFirst(req.Brief.TargetAudiences, index)
+		title := mockCampaignContentPlanTitle(product, audience, index)
+		items = append(items, CampaignContentPlanItem{
+			ClientID:               fmt.Sprintf("content_item_%d", index+1),
+			Title:                  title,
+			Angle:                  "用工作区知识库事实拆解目标受众的关键顾虑，并给出可执行行动建议。",
+			TargetAudience:         emptyAs(audience, "目标受众"),
+			AccountIDs:             campaignContentPlanRoundRobinIDs(accountIDs, index),
+			PlatformFit:            campaignContentPlanPlatformFit(req.AccountResource, campaignContentPlanRoundRobinIDs(accountIDs, index)),
+			ContentFormat:          "article",
+			KnowledgeReferences:    campaignContentPlanRoundRobinIDs(knowledgeIDs, index),
+			SuggestedPublishWindow: emptyAs(req.Brief.Period, "待排期确认"),
+			SuccessMetric:          emptyAs(indexedOrFirst(req.Brief.SuccessMetrics, index), "互动、咨询或转化"),
+			Status:                 "planned",
+		})
+	}
+	risks := []string{}
+	if len(accountIDs) == 0 {
+		risks = append(risks, "当前内容计划没有绑定可用账号。")
+	}
+	if len(knowledgeIDs) == 0 {
+		risks = append(risks, "当前内容计划缺少知识库引用，后续正文生成需要人工补事实。")
+	}
+	plan := CampaignContentPlan{
+		Objective:       req.Brief.Objective,
+		PlanningPeriod:  emptyAs(req.Brief.Period, "待确认周期"),
+		StrategySummary: "围绕已确认目标、知识库证据和可用账号，先规划内容任务而不生成正文。",
+		Items:           items,
+		Risks:           risks,
+		Assumptions:     []string{"内容任务仍需在进入正文生成前由用户确认。"},
+	}
+	result := CampaignContentPlanResult{
+		Plan:          plan,
+		Warnings:      []string{"mock_provider: content plan is deterministic and should be reviewed by the user"},
+		Prompt:        prompt,
+		Provider:      p.Name(),
+		Model:         p.Model(),
+		PromptVersion: CampaignContentPlanPromptVersion,
+	}
+	rawObject := map[string]any{"plan": result.Plan, "warnings": result.Warnings}
+	raw, err := json.Marshal(rawObject)
+	if err != nil {
+		return CampaignContentPlanResult{}, err
+	}
+	result.RawOutput = raw
+	result.TokenUsage = mockTokenUsage(prompt.User, string(raw))
+	return ValidateCampaignContentPlanResult(result, req)
+}
+
 func (p *MockProvider) Generate(_ context.Context, req GenerateRequest) (GenerateResponse, error) {
 	prompt := BuildPrompt(req)
 	ids := knowledgeIDs(req.KnowledgeChunks)
@@ -519,6 +782,61 @@ func mockCampaignTopicTitle(theme, product, audience, funnelStage string) string
 		parts = append(parts, funnelStage)
 	}
 	return strings.Join(uniqueStrings(parts), " - ")
+}
+
+func mockCampaignContentPlanTitle(product string, audience string, index int) string {
+	if product != "" && audience != "" {
+		return fmt.Sprintf("%s给%s的内容任务 %d", product, audience, index+1)
+	}
+	if product != "" {
+		return fmt.Sprintf("%s推广内容任务 %d", product, index+1)
+	}
+	if audience != "" {
+		return fmt.Sprintf("%s关注问题内容任务 %d", audience, index+1)
+	}
+	return fmt.Sprintf("战役内容任务 %d", index+1)
+}
+
+func mockPhraseAround(value string, marker string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return marker
+	}
+	markerIndex := strings.Index(value, marker)
+	if markerIndex < 0 {
+		return marker
+	}
+	runes := []rune(value)
+	prefixRuneCount := len([]rune(value[:markerIndex]))
+	start := prefixRuneCount - 6
+	if start < 0 {
+		start = 0
+	}
+	end := prefixRuneCount + len([]rune(marker)) + 6
+	if end > len(runes) {
+		end = len(runes)
+	}
+	return strings.Trim(strings.TrimSpace(string(runes[start:end])), "，。,. ")
+}
+
+func mockBriefSharesSignal(original string, brief CampaignGoalBrief) bool {
+	original = strings.TrimSpace(original)
+	if original == "" {
+		return true
+	}
+	signals := append([]string{brief.Objective, brief.Period}, brief.TargetAudiences...)
+	signals = append(signals, brief.Products...)
+	signals = append(signals, brief.SuccessMetrics...)
+	for _, signal := range signals {
+		signal = strings.TrimSpace(signal)
+		if signal == "" || strings.HasPrefix(signal, "待确认") {
+			continue
+		}
+		if strings.Contains(original, signal) || strings.Contains(signal, original) {
+			return true
+		}
+	}
+	return false
 }
 
 func mockTopicStatus(index int) string {

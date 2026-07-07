@@ -26,9 +26,12 @@ import (
 const maxKnowledgeAssetUploadBytes = 20 << 20
 const knowledgeAssetAIEnhancementQueueSize = 64
 
+var errKnowledgeEmbeddingProviderUnavailable = errors.New("knowledge embedding provider unavailable")
+
 type knowledgeAssetAIEnhancementJob struct {
 	AssetID           string
 	WorkspaceID       string
+	UserID            string
 	TaskID            string
 	KnowledgeBaseName string
 	Summary           string
@@ -48,6 +51,30 @@ type createKnowledgeAssetRequest struct {
 	Tags                 []string       `json:"tags"`
 	Metadata             map[string]any `json:"metadata"`
 	AIEnhancementEnabled bool           `json:"aiEnhancementEnabled"`
+}
+
+type rebuildKnowledgeEmbeddingsRequest struct {
+	Limit int `json:"limit"`
+}
+
+type rebuildKnowledgeEmbeddingsResponse struct {
+	Task      model.KnowledgeProcessingTask `json:"task"`
+	Updated   int                           `json:"updated"`
+	Failed    int                           `json:"failed"`
+	Skipped   int                           `json:"skipped"`
+	Provider  string                        `json:"provider"`
+	Model     string                        `json:"model"`
+	Dimension int                           `json:"dimension"`
+}
+
+type knowledgeEmbeddingRunResult struct {
+	Task      model.KnowledgeProcessingTask
+	Updated   int
+	Failed    int
+	Skipped   int
+	Dimension int
+	Provider  string
+	Model     string
 }
 
 type updateKnowledgeAssetBasesRequest struct {
@@ -113,6 +140,43 @@ func (h *WorkspaceHandler) ListKnowledgeAssets(c *gin.Context) {
 	h.mu.RUnlock()
 
 	c.JSON(http.StatusOK, gin.H{"items": items})
+}
+
+func (h *WorkspaceHandler) RebuildKnowledgeBaseEmbeddings(c *gin.Context) {
+	workspaceID, ok := h.authorizedWorkspaceID(c)
+	if !ok {
+		return
+	}
+	baseID := strings.TrimSpace(c.Param("baseId"))
+	var req rebuildKnowledgeEmbeddingsRequest
+	if c.Request.Body != nil {
+		_ = c.ShouldBindJSON(&req)
+	}
+
+	userID := middleware.CurrentUserID(c)
+	h.mu.RLock()
+	base, baseOK := h.knowledgeBaseByIDLocked(workspaceID, baseID)
+	user, userOK := h.userByID(userID)
+	h.mu.RUnlock()
+	if !userOK {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "user not found"})
+		return
+	}
+	if !baseOK || isKnowledgeBaseTrashed(base) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "knowledge base not found"})
+		return
+	}
+
+	result, err := h.rebuildKnowledgeBaseEmbeddings(c.Request.Context(), workspaceID, user.ID, base.ID, req.Limit)
+	if err != nil {
+		if errors.Is(err, errKnowledgeEmbeddingProviderUnavailable) {
+			c.JSON(http.StatusConflict, gin.H{"error": "embedding provider is not configured"})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "knowledge embeddings were not rebuilt"})
+		return
+	}
+	c.JSON(http.StatusOK, result)
 }
 
 func (h *WorkspaceHandler) CreateKnowledgeAsset(c *gin.Context) {
@@ -564,7 +628,7 @@ func (h *WorkspaceHandler) EnhanceKnowledgeAsset(c *gin.Context) {
 	asset.AIEnhancementEnabled = true
 	asset.AIEnhancementStatus = "disabled"
 	input := aiEnhancementInputForKnowledgeAsset(asset)
-	asset, err := h.enqueueKnowledgeAssetAIEnhancement(c.Request.Context(), asset, input, baseName)
+	asset, err := h.enqueueKnowledgeAssetAIEnhancement(c.Request.Context(), asset, input, user.ID, baseName)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "knowledge asset AI enhancement was not queued"})
 		return
@@ -622,6 +686,245 @@ func (h *WorkspaceHandler) ListKnowledgeAssetTasks(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"items": items})
 }
 
+func (h *WorkspaceHandler) rebuildKnowledgeBaseEmbeddings(ctx context.Context, workspaceID string, userID string, baseID string, limit int) (rebuildKnowledgeEmbeddingsResponse, error) {
+	provider := h.aiConfig.EmbeddingProvider()
+	if provider == nil {
+		return rebuildKnowledgeEmbeddingsResponse{}, errKnowledgeEmbeddingProviderUnavailable
+	}
+	h.mu.RLock()
+	user, userOK := h.userByID(userID)
+	h.mu.RUnlock()
+	if !userOK {
+		return rebuildKnowledgeEmbeddingsResponse{}, errors.New("user not found")
+	}
+	if limit <= 0 || limit > 500 {
+		limit = 500
+	}
+
+	now := time.Now().UTC()
+	task := model.KnowledgeProcessingTask{
+		ID:          fmt.Sprintf("kbpt_embed_%d", now.UnixNano()),
+		WorkspaceID: workspaceID,
+		TaskType:    "embedding_rebuild",
+		Status:      "running",
+		Progress:    0,
+		CreatedAt:   now,
+		StartedAt:   &now,
+		UpdatedAt:   now,
+	}
+	if err := h.saveKnowledgeProcessingTask(ctx, task); err != nil {
+		return rebuildKnowledgeEmbeddingsResponse{}, err
+	}
+	h.mu.Lock()
+	h.knowledgeProcessingTasks = upsertKnowledgeProcessingTask(h.knowledgeProcessingTasks, task)
+	targets := h.embeddingRebuildTargetsLocked(workspaceID, baseID, limit)
+	h.mu.Unlock()
+
+	result, err := h.runKnowledgeChunkEmbeddings(ctx, workspaceID, userID, user, provider, task, targets)
+	if err != nil {
+		return rebuildKnowledgeEmbeddingsResponse{}, err
+	}
+
+	return rebuildKnowledgeEmbeddingsResponse{
+		Task:      result.Task,
+		Updated:   result.Updated,
+		Failed:    result.Failed,
+		Skipped:   result.Skipped,
+		Provider:  result.Provider,
+		Model:     result.Model,
+		Dimension: result.Dimension,
+	}, nil
+}
+
+func (h *WorkspaceHandler) runKnowledgeChunkEmbeddings(ctx context.Context, workspaceID string, userID string, user model.User, provider ai.EmbeddingProvider, task model.KnowledgeProcessingTask, targets []model.KnowledgeChunk) (knowledgeEmbeddingRunResult, error) {
+	result := knowledgeEmbeddingRunResult{
+		Task:     task,
+		Provider: provider.Name(),
+		Model:    provider.Model(),
+	}
+	if len(targets) == 0 {
+		finishedAt := time.Now().UTC()
+		task.Status = "succeeded"
+		task.Progress = 100
+		task.FinishedAt = &finishedAt
+		task.UpdatedAt = finishedAt
+		if err := h.saveKnowledgeProcessingTask(ctx, task); err != nil {
+			return result, err
+		}
+		h.mu.Lock()
+		h.knowledgeProcessingTasks = upsertKnowledgeProcessingTask(h.knowledgeProcessingTasks, task)
+		h.mu.Unlock()
+		result.Task = task
+		return result, nil
+	}
+
+	updated := 0
+	failed := 0
+	skipped := 0
+	dimension := 0
+	for index, chunk := range targets {
+		select {
+		case <-ctx.Done():
+			return result, ctx.Err()
+		default:
+		}
+
+		text := knowledgeChunkEmbeddingInput(chunk)
+		if strings.TrimSpace(text) == "" {
+			skipped++
+			chunk.Embedding = nil
+			chunk.EmbeddingStatus = "skipped"
+			chunk.EmbeddingError = "empty chunk text"
+			chunk.EmbeddingProvider = provider.Name()
+			chunk.EmbeddingModel = provider.Model()
+			chunk.EmbeddingDimensions = 0
+			chunk.UpdatedAt = time.Now().UTC()
+			_ = h.updateKnowledgeChunkEmbedding(ctx, chunk)
+			h.updateKnowledgeChunkInMemory(chunk)
+			now := time.Now().UTC()
+			task.Progress = int(float64(index+1) / float64(len(targets)) * 100)
+			task.UpdatedAt = now
+			_ = h.saveKnowledgeProcessingTask(ctx, task)
+			h.mu.Lock()
+			h.knowledgeProcessingTasks = upsertKnowledgeProcessingTask(h.knowledgeProcessingTasks, task)
+			h.mu.Unlock()
+			continue
+		}
+
+		chunk.EmbeddingStatus = "processing"
+		chunk.EmbeddingError = ""
+		chunk.EmbeddingProvider = provider.Name()
+		chunk.EmbeddingModel = provider.Model()
+		chunk.UpdatedAt = time.Now().UTC()
+		_ = h.updateKnowledgeChunkEmbedding(ctx, chunk)
+		h.updateKnowledgeChunkInMemory(chunk)
+
+		response, err := provider.EmbedText(ctx, ai.EmbeddingRequest{
+			WorkspaceID: workspaceID,
+			UserID:      userID,
+			Input:       text,
+		})
+		now := time.Now().UTC()
+		if err != nil {
+			failed++
+			chunk.Embedding = nil
+			chunk.EmbeddingStatus = "failed"
+			chunk.EmbeddingError = safeEmbeddingError(err)
+			chunk.EmbeddingProvider = provider.Name()
+			chunk.EmbeddingModel = provider.Model()
+			chunk.EmbeddingDimensions = 0
+			chunk.UpdatedAt = now
+			_ = h.updateKnowledgeChunkEmbedding(ctx, chunk)
+			h.updateKnowledgeChunkInMemory(chunk)
+		} else {
+			updated++
+			dimension = response.Dimensions
+			chunk.Embedding = append([]float32(nil), response.Embedding...)
+			chunk.EmbeddingStatus = "ready"
+			chunk.EmbeddingError = ""
+			chunk.EmbeddingProvider = response.Provider
+			chunk.EmbeddingModel = response.Model
+			chunk.EmbeddingDimensions = response.Dimensions
+			chunk.UpdatedAt = now
+			if err := h.updateKnowledgeChunkEmbedding(ctx, chunk); err != nil {
+				return result, err
+			}
+			h.updateKnowledgeChunkInMemory(chunk)
+			if response.TokenUsage.TotalTokens > 0 {
+				h.recordAITokenUsage(ctx, h.buildAITokenUsageEventFromUsage(task.ID, workspaceID, userID, response.Provider, response.Model, response.TokenUsage, user, now))
+			}
+		}
+
+		task.Progress = int(float64(index+1) / float64(len(targets)) * 100)
+		task.UpdatedAt = now
+		_ = h.saveKnowledgeProcessingTask(ctx, task)
+		h.mu.Lock()
+		h.knowledgeProcessingTasks = upsertKnowledgeProcessingTask(h.knowledgeProcessingTasks, task)
+		h.mu.Unlock()
+	}
+
+	finishedAt := time.Now().UTC()
+	task.Status = "succeeded"
+	if failed > 0 && updated == 0 {
+		task.Status = "failed"
+		task.ErrorMessage = "all embedding updates failed"
+	}
+	task.Progress = 100
+	task.FinishedAt = &finishedAt
+	task.UpdatedAt = finishedAt
+	if err := h.saveKnowledgeProcessingTask(ctx, task); err != nil {
+		return result, err
+	}
+	h.mu.Lock()
+	h.knowledgeProcessingTasks = upsertKnowledgeProcessingTask(h.knowledgeProcessingTasks, task)
+	h.mu.Unlock()
+
+	result.Task = task
+	result.Updated = updated
+	result.Failed = failed
+	result.Skipped = skipped
+	result.Dimension = dimension
+	return result, nil
+}
+
+func (h *WorkspaceHandler) embeddingRebuildTargetsLocked(workspaceID string, baseID string, limit int) []model.KnowledgeChunk {
+	readyAssets := map[string]bool{}
+	for _, asset := range h.knowledgeAssets {
+		if asset.WorkspaceID == workspaceID && asset.Status == "ready" && !isKnowledgeAssetTrashed(asset) {
+			readyAssets[asset.ID] = true
+		}
+	}
+
+	targets := []model.KnowledgeChunk{}
+	for _, chunk := range h.knowledgeChunks {
+		if chunk.WorkspaceID != workspaceID || !chunk.Enabled || !containsString(chunk.KnowledgeBaseIDs, baseID) {
+			continue
+		}
+		if chunk.AssetID == "" || !readyAssets[chunk.AssetID] {
+			continue
+		}
+		if strings.TrimSpace(knowledgeChunkEmbeddingInput(chunk)) == "" {
+			continue
+		}
+		targets = append(targets, chunk)
+		if limit > 0 && len(targets) >= limit {
+			break
+		}
+	}
+	return targets
+}
+
+func knowledgeChunkEmbeddingInput(chunk model.KnowledgeChunk) string {
+	parts := []string{}
+	if strings.TrimSpace(chunk.Title) != "" {
+		parts = append(parts, "标题："+strings.TrimSpace(chunk.Title))
+	}
+	if strings.TrimSpace(chunk.Summary) != "" {
+		parts = append(parts, "摘要："+strings.TrimSpace(chunk.Summary))
+	}
+	if strings.TrimSpace(chunk.SearchText) != "" {
+		parts = append(parts, "检索文本："+strings.TrimSpace(chunk.SearchText))
+	}
+	if strings.TrimSpace(chunk.Content) != "" {
+		parts = append(parts, "正文："+strings.TrimSpace(chunk.Content))
+	}
+	return strings.Join(parts, "\n")
+}
+
+func safeEmbeddingError(err error) string {
+	if err == nil {
+		return ""
+	}
+	message := strings.TrimSpace(err.Error())
+	if message == "" {
+		return "embedding failed"
+	}
+	if len(message) > 240 {
+		message = message[:240]
+	}
+	return message
+}
+
 func (h *WorkspaceHandler) processKnowledgeAsset(ctx context.Context, asset model.KnowledgeAsset, task model.KnowledgeProcessingTask, input parsedKnowledgeAssetInput, user model.User, knowledgeBaseName string) (model.KnowledgeAsset, model.KnowledgeProcessingTask, []model.KnowledgeChunk, error) {
 	ocrProvider, ocrUnavailableReason := h.knowledgeOCRProvider(user, asset, input)
 	result, err := knowledge.Process(knowledge.ProcessInput{
@@ -675,7 +978,7 @@ func (h *WorkspaceHandler) processKnowledgeAsset(ctx context.Context, asset mode
 	task.Progress = 100
 	task.ErrorMessage = ""
 
-	chunks := knowledgeChunksForAsset(asset, result.Chunks, now)
+	chunks := knowledgeChunksForAsset(asset, result.Chunks, now, "disabled")
 	if len(chunks) == 0 {
 		asset.Status = "failed"
 		asset.ErrorMessage = "no knowledge chunks were produced"
@@ -692,7 +995,7 @@ func (h *WorkspaceHandler) processKnowledgeAsset(ctx context.Context, asset mode
 	if asset.Status != "ready" || !asset.AIEnhancementEnabled {
 		return asset, task, chunks, nil
 	}
-	asset, err = h.enqueueKnowledgeAssetAIEnhancement(ctx, asset, input, knowledgeBaseName)
+	asset, err = h.enqueueKnowledgeAssetAIEnhancement(ctx, asset, input, user.ID, knowledgeBaseName)
 	if err != nil {
 		return asset, task, chunks, err
 	}
@@ -720,7 +1023,7 @@ func (h *WorkspaceHandler) knowledgeOCRProvider(user model.User, asset model.Kno
 	}, ""
 }
 
-func (h *WorkspaceHandler) enqueueKnowledgeAssetAIEnhancement(ctx context.Context, asset model.KnowledgeAsset, input parsedKnowledgeAssetInput, knowledgeBaseName string) (model.KnowledgeAsset, error) {
+func (h *WorkspaceHandler) enqueueKnowledgeAssetAIEnhancement(ctx context.Context, asset model.KnowledgeAsset, input parsedKnowledgeAssetInput, userID string, knowledgeBaseName string) (model.KnowledgeAsset, error) {
 	now := time.Now().UTC()
 	task := model.KnowledgeProcessingTask{
 		ID:          fmt.Sprintf("kbpt_ai_%s_%d", asset.ID, now.UnixNano()),
@@ -748,6 +1051,7 @@ func (h *WorkspaceHandler) enqueueKnowledgeAssetAIEnhancement(ctx context.Contex
 	job := knowledgeAssetAIEnhancementJob{
 		AssetID:           asset.ID,
 		WorkspaceID:       asset.WorkspaceID,
+		UserID:            userID,
 		TaskID:            task.ID,
 		KnowledgeBaseName: knowledgeBaseName,
 		Summary:           input.Summary,
@@ -926,7 +1230,7 @@ func (h *WorkspaceHandler) runKnowledgeAssetAIEnhancement(ctx context.Context, a
 		Tags:              job.Tags,
 		Metadata:          metadata,
 	})
-	enhancedChunks := knowledgeChunksForAsset(asset, enhanced, time.Now().UTC())
+	enhancedChunks := knowledgeChunksForAsset(asset, enhanced, time.Now().UTC(), "pending")
 	if len(enhancedChunks) == 0 {
 		return h.finishKnowledgeAssetAIEnhancementFailure(ctx, asset, task, defaultChunks, errors.New("AI enhancement produced no knowledge chunks"))
 	}
@@ -957,7 +1261,65 @@ func (h *WorkspaceHandler) runKnowledgeAssetAIEnhancement(ctx context.Context, a
 	h.knowledgeProcessingTasks = upsertKnowledgeProcessingTask(h.knowledgeProcessingTasks, task)
 	h.knowledgeChunks = replaceKnowledgeChunksForAssetInMemory(h.knowledgeChunks, asset.ID, enhancedChunks)
 	h.mu.Unlock()
+	h.autoEmbedKnowledgeAssetChunks(ctx, asset, job.UserID, enhancedChunks)
 	return asset, enhancedChunks, nil
+}
+
+func (h *WorkspaceHandler) autoEmbedKnowledgeAssetChunks(ctx context.Context, asset model.KnowledgeAsset, userID string, chunks []model.KnowledgeChunk) {
+	if len(chunks) == 0 || strings.TrimSpace(userID) == "" {
+		return
+	}
+	provider := h.aiConfig.EmbeddingProvider()
+	if provider == nil {
+		return
+	}
+	h.mu.RLock()
+	user, userOK := h.userByID(userID)
+	h.mu.RUnlock()
+	if !userOK {
+		log.Printf("knowledge asset embedding skipped for asset %s: user %s not found", asset.ID, userID)
+		return
+	}
+
+	now := time.Now().UTC()
+	task := model.KnowledgeProcessingTask{
+		ID:          fmt.Sprintf("kbpt_embed_%s_%d", asset.ID, now.UnixNano()),
+		AssetID:     asset.ID,
+		WorkspaceID: asset.WorkspaceID,
+		TaskType:    "embedding_rebuild",
+		Status:      "running",
+		Progress:    0,
+		CreatedAt:   now,
+		StartedAt:   &now,
+		UpdatedAt:   now,
+	}
+	if err := h.saveKnowledgeProcessingTask(ctx, task); err != nil {
+		log.Printf("knowledge asset embedding task was not persisted for asset %s: %v", asset.ID, err)
+		return
+	}
+	h.mu.Lock()
+	h.knowledgeProcessingTasks = upsertKnowledgeProcessingTask(h.knowledgeProcessingTasks, task)
+	h.mu.Unlock()
+
+	if _, err := h.runKnowledgeChunkEmbeddings(ctx, asset.WorkspaceID, userID, user, provider, task, chunks); err != nil {
+		log.Printf("knowledge asset embedding task %s failed: %v", task.ID, err)
+		h.markKnowledgeEmbeddingTaskFailed(ctx, task, err)
+	}
+}
+
+func (h *WorkspaceHandler) markKnowledgeEmbeddingTaskFailed(ctx context.Context, task model.KnowledgeProcessingTask, cause error) {
+	now := time.Now().UTC()
+	task.Status = "failed"
+	task.Progress = 100
+	task.ErrorMessage = safeEmbeddingError(cause)
+	task.FinishedAt = &now
+	task.UpdatedAt = now
+	if err := h.saveKnowledgeProcessingTask(ctx, task); err != nil {
+		log.Printf("knowledge asset embedding failure state was not persisted for task %s: %v", task.ID, err)
+	}
+	h.mu.Lock()
+	h.knowledgeProcessingTasks = upsertKnowledgeProcessingTask(h.knowledgeProcessingTasks, task)
+	h.mu.Unlock()
 }
 
 func (h *WorkspaceHandler) markKnowledgeAssetAIEnhancementJobFailed(ctx context.Context, job knowledgeAssetAIEnhancementJob, cause error) {
@@ -1015,7 +1377,10 @@ func (h *WorkspaceHandler) persistProcessedKnowledgeAsset(ctx context.Context, a
 	return nil
 }
 
-func knowledgeChunksForAsset(asset model.KnowledgeAsset, chunks []knowledge.Chunk, now time.Time) []model.KnowledgeChunk {
+func knowledgeChunksForAsset(asset model.KnowledgeAsset, chunks []knowledge.Chunk, now time.Time, embeddingStatus string) []model.KnowledgeChunk {
+	if strings.TrimSpace(embeddingStatus) == "" {
+		embeddingStatus = "disabled"
+	}
 	items := make([]model.KnowledgeChunk, 0, len(chunks))
 	for _, chunk := range chunks {
 		items = append(items, model.KnowledgeChunk{
@@ -1031,7 +1396,7 @@ func knowledgeChunksForAsset(asset model.KnowledgeAsset, chunks []knowledge.Chun
 			Tags:             append([]string(nil), chunk.Tags...),
 			Metadata:         cloneAnyMap(chunk.Metadata),
 			Enabled:          true,
-			EmbeddingStatus:  "pending",
+			EmbeddingStatus:  embeddingStatus,
 			UpdatedAt:        now,
 		})
 	}
@@ -1250,12 +1615,33 @@ func (h *WorkspaceHandler) saveKnowledgeAsset(ctx context.Context, item model.Kn
 }
 
 func (h *WorkspaceHandler) saveKnowledgeChunk(ctx context.Context, item model.KnowledgeChunk) error {
+	if h.db == nil || h.db.SQL() == nil {
+		return nil
+	}
 	dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	return h.db.SaveKnowledgeChunk(dbCtx, item)
 }
 
+func (h *WorkspaceHandler) updateKnowledgeChunkEmbedding(ctx context.Context, item model.KnowledgeChunk) error {
+	if h.db == nil || h.db.SQL() == nil {
+		return nil
+	}
+	dbCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return h.db.UpdateKnowledgeChunkEmbedding(dbCtx, item)
+}
+
+func (h *WorkspaceHandler) updateKnowledgeChunkInMemory(item model.KnowledgeChunk) {
+	h.mu.Lock()
+	h.knowledgeChunks = upsertKnowledgeChunk(h.knowledgeChunks, item)
+	h.mu.Unlock()
+}
+
 func (h *WorkspaceHandler) replaceKnowledgeChunksForAsset(ctx context.Context, assetID string, workspaceID string, chunks []model.KnowledgeChunk) error {
+	if h.db == nil || h.db.SQL() == nil {
+		return nil
+	}
 	dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	return h.db.ReplaceKnowledgeChunksForAsset(dbCtx, assetID, workspaceID, chunks)
@@ -1286,6 +1672,9 @@ func (h *WorkspaceHandler) deleteKnowledgeAsset(ctx context.Context, workspaceID
 }
 
 func (h *WorkspaceHandler) saveKnowledgeProcessingTask(ctx context.Context, item model.KnowledgeProcessingTask) error {
+	if h.db == nil || h.db.SQL() == nil {
+		return nil
+	}
 	dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	return h.db.SaveKnowledgeProcessingTask(dbCtx, item)

@@ -43,6 +43,449 @@ export type Workspace = {
   createdAt: string;
 };
 
+export type CampaignGoalBrief = {
+  objective: string;
+  targetAudiences: string[];
+  products: string[];
+  period: string;
+  successMetrics: string[];
+};
+
+export type CampaignKnowledgeRetrievalPlan = {
+  intent: string;
+  semanticQueries: string[];
+  keywordQueries: string[];
+};
+
+export type CampaignKnowledgeEvidence = {
+  chunkId: string;
+  title: string;
+  snippet: string;
+  retrievalMode?: CampaignKnowledgeRetrievalMode;
+  score?: number;
+};
+
+export type CampaignKnowledgeRetrievalMode = 'vector' | 'keyword' | 'hybrid' | 'metadata_only';
+
+export type CampaignKnowledgeIndexCoverage = {
+  readyVectorChunks: number;
+  keywordOnlyChunks: number;
+  failedVectorChunks: number;
+  totalChunks: number;
+};
+
+export type CampaignKnowledgeCandidate = {
+  knowledgeBaseId: string;
+  knowledgeBaseName: string;
+  knowledgeBaseDescription: string;
+  status: string;
+  score: number;
+  matchedChunkIds: string[];
+  retrievalMode?: CampaignKnowledgeRetrievalMode;
+  vectorScore?: number;
+  keywordScore?: number;
+  indexCoverage?: CampaignKnowledgeIndexCoverage;
+  warnings?: string[];
+  evidence: CampaignKnowledgeEvidence[];
+};
+
+export type CampaignKnowledgeScanAssessment = {
+  status: 'ready' | 'needs_more_facts' | 'insufficient_facts';
+  confidence: number;
+  recommendedAction: 'continue' | 'add_facts' | 'continue_with_warning';
+  reasons: string[];
+  blocking: boolean;
+};
+
+export type CampaignKnowledgeRecommendation = {
+  knowledgeBaseId: string;
+  reason: string;
+};
+
+export type AgentSessionStatus = 'active' | 'completed' | 'canceled' | 'failed';
+
+export type AgentSessionWindowState = 'open' | 'hidden';
+
+export type AgentSession = {
+  id: string;
+  workspaceId: string;
+  userId: string;
+  agentKey: string;
+  surface: string;
+  entryIntent: string;
+  workflowDefinitionKey: string;
+  workflowDefinitionVersion: string;
+  activeWorkflowId: string;
+  currentNodeKey: string;
+  status: AgentSessionStatus;
+  windowState: AgentSessionWindowState;
+  allowedActions: string[];
+  metadata: Record<string, unknown>;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type AgentMessage = {
+  id: string;
+  workspaceId: string;
+  sessionId: string;
+  workflowId: string;
+  nodeId: string;
+  actorType: 'user' | 'ai' | 'system' | 'tool';
+  messageType: 'text' | 'prompt' | 'artifact' | 'action' | 'validation' | 'system';
+  contentText: string;
+  content: Record<string, unknown>;
+  actionType: string;
+  createdAt: string;
+};
+
+export type AgentSessionResponse = {
+  session: AgentSession;
+  messages: AgentMessage[];
+  activeWorkflow?: CampaignWorkflow;
+  currentNode?: CampaignWorkflowNode;
+};
+
+export type CampaignWorkflowStatus = 'draft' | 'running' | 'waiting_user' | 'completed' | 'failed' | 'canceled' | 'paused';
+
+export type CampaignWorkflowNodeStatus = 'pending' | 'running' | 'waiting_user' | 'completed' | 'failed' | 'skipped' | 'canceled';
+
+export type CampaignWorkflow = {
+  id: string;
+  workspaceId: string;
+  userId: string;
+  campaignId: string;
+  agentSessionId: string;
+  workflowDefinitionKey: string;
+  workflowDefinitionVersion: string;
+  sourceMessageId: string;
+  triggerIntent: string;
+  title: string;
+  objective: string;
+  automationMode: string;
+  approvalPolicy: string;
+  status: CampaignWorkflowStatus;
+  currentNodeKey: string;
+  brief: CampaignGoalBrief;
+  contextSnapshot: Record<string, unknown>;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type CampaignWorkflowNode = {
+  id: string;
+  workspaceId: string;
+  workflowId: string;
+  nodeKey: string;
+  nodeType: string;
+  title: string;
+  status: CampaignWorkflowNodeStatus;
+  input: Record<string, unknown>;
+  output: Record<string, unknown>;
+  errorMessage: string;
+  requiresUserAction: boolean;
+  startedAt?: string;
+  completedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type CampaignWorkflowAction = {
+  id: string;
+  workspaceId: string;
+  workflowId: string;
+  nodeId: string;
+  actorType: 'user' | 'ai' | 'system';
+  actorUserId: string;
+  actionType: string;
+  input: Record<string, unknown>;
+  output: Record<string, unknown>;
+  targetType: string;
+  targetId: string;
+  generationRequestId: string;
+  createdAt: string;
+};
+
+export type CampaignWorkflowArtifact = {
+  id: string;
+  workspaceId: string;
+  workflowId: string;
+  nodeId: string;
+  artifactType: string;
+  version: number;
+  status: 'draft' | 'active' | 'accepted' | 'rejected' | 'superseded';
+  content: Record<string, unknown>;
+  sourceActionId: string;
+  generationRequestId: string;
+  createdByType: 'user' | 'ai' | 'system';
+  createdByUserId: string;
+  createdAt: string;
+};
+
+export type CampaignGoalBriefWorkflowResponse = {
+  workflow: CampaignWorkflow;
+  node: CampaignWorkflowNode;
+  action: CampaignWorkflowAction;
+  artifact: CampaignWorkflowArtifact;
+  warnings: string[];
+  issues: string[];
+  generated: boolean;
+  validated: boolean;
+  agentSession?: AgentSession;
+  agentMessages?: AgentMessage[];
+};
+
+export type CampaignKnowledgeContextWorkflowResponse = {
+  workflow: CampaignWorkflow;
+  node: CampaignWorkflowNode;
+  action: CampaignWorkflowAction;
+  artifact: CampaignWorkflowArtifact;
+  plan: CampaignKnowledgeRetrievalPlan;
+  candidates: CampaignKnowledgeCandidate[];
+  scanAssessment: CampaignKnowledgeScanAssessment;
+  recommendations: CampaignKnowledgeRecommendation[];
+  recommendedKnowledgeBaseIds: string[];
+  summary: string;
+  warnings: string[];
+  agentSession?: AgentSession;
+  agentMessages?: AgentMessage[];
+};
+
+export type CampaignAccountReadinessStatus = 'ready' | 'needs_setup' | 'blocked';
+
+export type CampaignAccountRecommendedAction = 'continue' | 'review_accounts' | 'connect_account';
+
+export type CampaignAccountReadiness = {
+  status: CampaignAccountReadinessStatus;
+  confidence: number;
+  recommendedAction: CampaignAccountRecommendedAction;
+  reasons: string[];
+  blocking: boolean;
+};
+
+export type CampaignAccountResourceCandidate = {
+  account: MediaAccount;
+  platform: MediaPlatform;
+  latestSnapshot?: MediaAccountMetricSnapshot;
+  contentMetricCount: number;
+  dataFreshness: string;
+  score: number;
+  recommended: boolean;
+  publishable: boolean;
+  reasons: string[];
+  warnings: string[];
+};
+
+export type CampaignAccountResourceWorkflowResponse = {
+  workflow: CampaignWorkflow;
+  node: CampaignWorkflowNode;
+  action: CampaignWorkflowAction;
+  artifact: CampaignWorkflowArtifact;
+  availableAccounts: CampaignAccountResourceCandidate[];
+  recommendedAccountIds: string[];
+  blockedAccounts: CampaignAccountResourceCandidate[];
+  readiness: CampaignAccountReadiness;
+  summary: string;
+  warnings: string[];
+  agentSession?: AgentSession;
+  agentMessages?: AgentMessage[];
+};
+
+export type CampaignContentPlan = {
+  objective: string;
+  planningPeriod: string;
+  strategySummary: string;
+  items: CampaignContentPlanItem[];
+  risks: string[];
+  assumptions: string[];
+};
+
+export type CampaignContentPlanItem = {
+  clientId: string;
+  title: string;
+  angle: string;
+  targetAudience: string;
+  accountIds: string[];
+  platformFit: string;
+  contentFormat: string;
+  knowledgeReferences: string[];
+  suggestedPublishWindow: string;
+  successMetric: string;
+  status: string;
+};
+
+export type CampaignContentPlanWorkflowResponse = {
+  workflow: CampaignWorkflow;
+  node: CampaignWorkflowNode;
+  action: CampaignWorkflowAction;
+  artifact: CampaignWorkflowArtifact;
+  plan: CampaignContentPlan;
+  summary: string;
+  warnings: string[];
+  agentSession?: AgentSession;
+  agentMessages?: AgentMessage[];
+};
+
+export type CampaignContentMaterializationWorkflowResponse = {
+  workflow: CampaignWorkflow;
+  node: CampaignWorkflowNode;
+  action: CampaignWorkflowAction;
+  artifact: CampaignWorkflowArtifact;
+  campaign: Campaign;
+  result: CampaignPlanConfirmationResponse;
+  summary: string;
+  warnings: string[];
+  agentSession?: AgentSession;
+  agentMessages?: AgentMessage[];
+};
+
+export type CampaignGeneratedContentItem = {
+  calendarItem: CampaignCalendarItem;
+  content: Content;
+  trace: GenerationTrace;
+};
+
+export type CampaignContentGenerationWorkflowResponse = {
+  workflow: CampaignWorkflow;
+  node: CampaignWorkflowNode;
+  action: CampaignWorkflowAction;
+  artifact: CampaignWorkflowArtifact;
+  generatedItems: CampaignGeneratedContentItem[];
+  calendarItemCount: number;
+  summary: string;
+  warnings: string[];
+  agentSession?: AgentSession;
+  agentMessages?: AgentMessage[];
+};
+
+export type CampaignPublishPlanDraftItem = {
+  calendarItemId: string;
+  contentId: string;
+  mediaAccountId: string;
+  channel: string;
+  title: string;
+  frequency: PublishScheduleFrequency;
+  nextRunAt: string;
+  ready: boolean;
+  blockers: string[];
+};
+
+export type CampaignPublishMaterializedItem = {
+  calendarItem: CampaignCalendarItem;
+  schedule: PublishSchedule;
+  job: PublishJob;
+};
+
+export type CampaignPublishPlanWorkflowResponse = {
+  workflow: CampaignWorkflow;
+  node: CampaignWorkflowNode;
+  action: CampaignWorkflowAction;
+  artifact: CampaignWorkflowArtifact;
+  planItems: CampaignPublishPlanDraftItem[];
+  summary: string;
+  warnings: string[];
+  agentSession?: AgentSession;
+  agentMessages?: AgentMessage[];
+};
+
+export type CampaignPublishMaterializationWorkflowResponse = {
+  workflow: CampaignWorkflow;
+  node: CampaignWorkflowNode;
+  action: CampaignWorkflowAction;
+  artifact: CampaignWorkflowArtifact;
+  result: CampaignPublishMaterializedItem[];
+  summary: string;
+  warnings: string[];
+  agentSession?: AgentSession;
+  agentMessages?: AgentMessage[];
+};
+
+export type CreateCampaignGoalBriefWorkflowPayload = {
+  goalInput: string;
+  automationMode?: string;
+  approvalPolicy?: string;
+  agentSessionId?: string;
+  metadata?: Record<string, unknown>;
+};
+
+export type RegenerateCampaignGoalBriefPayload = {
+  instruction?: string;
+  agentSessionId?: string;
+  metadata?: Record<string, unknown>;
+};
+
+export type ConfirmCampaignGoalBriefPayload = {
+  brief: CampaignGoalBrief;
+  agentSessionId?: string;
+  metadata?: Record<string, unknown>;
+};
+
+export type CreateCampaignKnowledgeContextPayload = {
+  agentSessionId?: string;
+  metadata?: Record<string, unknown>;
+};
+
+export type ContinueCampaignKnowledgeContextPayload = {
+  agentSessionId?: string;
+  metadata?: Record<string, unknown>;
+};
+
+export type CreateCampaignAccountResourcePayload = {
+  agentSessionId?: string;
+  metadata?: Record<string, unknown>;
+};
+
+export type ContinueCampaignAccountResourcePayload = {
+  selectedAccountIds?: string[];
+  agentSessionId?: string;
+  metadata?: Record<string, unknown>;
+};
+
+export type CreateCampaignContentPlanPayload = {
+  agentSessionId?: string;
+  metadata?: Record<string, unknown>;
+};
+
+export type ContinueCampaignContentPlanPayload = {
+  agentSessionId?: string;
+  metadata?: Record<string, unknown>;
+};
+
+export type MaterializeCampaignContentPayload = {
+  agentSessionId?: string;
+  metadata?: Record<string, unknown>;
+};
+
+export type CreateCampaignContentGenerationPayload = {
+  knowledgeBaseIds?: string[];
+  skillPackageVersionId?: string;
+  agentSessionId?: string;
+  metadata?: Record<string, unknown>;
+};
+
+export type ConfirmCampaignContentGenerationPayload = {
+  agentSessionId?: string;
+  metadata?: Record<string, unknown>;
+};
+
+export type CreateCampaignPublishPlanPayload = {
+  agentSessionId?: string;
+  metadata?: Record<string, unknown>;
+};
+
+export type ConfirmCampaignPublishPlanPayload = {
+  agentSessionId?: string;
+  metadata?: Record<string, unknown>;
+};
+
+export type CreateAgentSessionPayload = {
+  agentKey: string;
+  surface?: string;
+  entryIntent?: string;
+  metadata?: Record<string, unknown>;
+};
+
 export type KnowledgeBase = {
   id: string;
   workspaceId: string;
@@ -108,6 +551,9 @@ export type KnowledgeChunk = {
   enabled: boolean;
   embeddingStatus: string;
   embeddingError: string;
+  embeddingProvider: string;
+  embeddingModel: string;
+  embeddingDimensions: number;
   updatedAt: string;
 };
 export type KnowledgeProcessingTask = {

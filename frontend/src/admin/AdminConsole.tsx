@@ -43,7 +43,7 @@ import ManageAccountsOutlinedIcon from '@mui/icons-material/ManageAccountsOutlin
 import Inventory2OutlinedIcon from '@mui/icons-material/Inventory2Outlined';
 import ArticleOutlinedIcon from '@mui/icons-material/ArticleOutlined';
 import WorkspacesOutlinedIcon from '@mui/icons-material/WorkspacesOutlined';
-import { createAdminDataProvider, fetchAdminAIConfig, updateAdminAIConfig, type AdminAIConfig } from './dataProvider';
+import { createAdminDataProvider, fetchAdminAIConfig, updateAdminAIConfig, type AdminAIConfig, type AdminAIProvider, type AdminEmbeddingProvider } from './dataProvider';
 import type { GenerationPipelinePlan, GenerationPipelineSettings } from '../types';
 
 export function AdminConsole({ token, onBack }: { token: string; onBack: () => void }) {
@@ -130,13 +130,18 @@ function AdminDashboard() {
 
 function AIConfigPage({ token }: { token: string }) {
   const [config, setConfig] = useState<AdminAIConfig | null>(null);
-  const [provider, setProvider] = useState<'mock' | 'openai'>('mock');
+  const [provider, setProvider] = useState<AdminAIProvider>('mock');
   const [openAIBaseUrl, setOpenAIBaseUrl] = useState('https://api.openai.com/v1');
   const [openAIModel, setOpenAIModel] = useState('gpt-5.5');
   const [openAIAPIKey, setOpenAIAPIKey] = useState('');
+  const [embeddingProvider, setEmbeddingProvider] = useState<AdminEmbeddingProvider>('mock');
+  const [embeddingModel, setEmbeddingModel] = useState('');
+  const [embeddingDimensions, setEmbeddingDimensions] = useState(1536);
+  const [embeddingAPIKey, setEmbeddingAPIKey] = useState('');
   const [requestTimeoutSeconds, setRequestTimeoutSeconds] = useState(45);
   const [generationPipeline, setGenerationPipeline] = useState<GenerationPipelineSettings>(defaultGenerationPipelineSettings);
   const [clearAPIKey, setClearAPIKey] = useState(false);
+  const [clearEmbeddingAPIKey, setClearEmbeddingAPIKey] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -154,10 +159,15 @@ function AIConfigPage({ token }: { token: string }) {
         setProvider(next.provider);
         setOpenAIBaseUrl(next.openAIBaseUrl);
         setOpenAIModel(next.openAIModel);
+        setEmbeddingProvider(next.embeddingProvider);
+        setEmbeddingModel(next.embeddingModel || defaultEmbeddingModel(next.embeddingProvider));
+        setEmbeddingDimensions(next.embeddingDimensions || 1536);
         setRequestTimeoutSeconds(next.requestTimeoutSeconds);
         setGenerationPipeline(normalizeGenerationPipelineSettings(next.generationPipeline));
         setOpenAIAPIKey('');
+        setEmbeddingAPIKey('');
         setClearAPIKey(false);
+        setClearEmbeddingAPIKey(false);
         setError(null);
       })
       .catch((err) => {
@@ -184,6 +194,14 @@ function AIConfigPage({ token }: { token: string }) {
       setError('请填写模型名称');
       return;
     }
+    if (embeddingProvider !== 'mock' && !embeddingModel.trim()) {
+      setError('请填写 Embedding 模型名称');
+      return;
+    }
+    if (embeddingProvider !== 'mock' && (embeddingDimensions < 1 || embeddingDimensions > 3072)) {
+      setError('Embedding 维度需要在 1 到 3072 之间');
+      return;
+    }
     setSaving(true);
     setError(null);
     setNotice(null);
@@ -193,18 +211,28 @@ function AIConfigPage({ token }: { token: string }) {
         openAIBaseUrl: openAIBaseUrl.trim(),
         openAIModel: openAIModel.trim(),
         openAIAPIKey: openAIAPIKey.trim() || undefined,
+        embeddingProvider,
+        embeddingModel: embeddingModel.trim(),
+        embeddingDimensions,
+        embeddingApiKey: embeddingAPIKey.trim() || undefined,
         requestTimeoutSeconds,
         clearAPIKey,
+        clearEmbeddingAPIKey,
         generationPipeline,
       });
       setConfig(updated);
       setProvider(updated.provider);
       setOpenAIBaseUrl(updated.openAIBaseUrl);
       setOpenAIModel(updated.openAIModel);
+      setEmbeddingProvider(updated.embeddingProvider);
+      setEmbeddingModel(updated.embeddingModel || defaultEmbeddingModel(updated.embeddingProvider));
+      setEmbeddingDimensions(updated.embeddingDimensions || 1536);
       setRequestTimeoutSeconds(updated.requestTimeoutSeconds);
       setGenerationPipeline(normalizeGenerationPipelineSettings(updated.generationPipeline));
       setOpenAIAPIKey('');
+      setEmbeddingAPIKey('');
       setClearAPIKey(false);
+      setClearEmbeddingAPIKey(false);
       setNotice('AI 配置已更新');
     } catch (err) {
       setError(err instanceof Error ? err.message : '保存 AI 配置失败');
@@ -212,6 +240,26 @@ function AIConfigPage({ token }: { token: string }) {
       setSaving(false);
     }
   };
+
+  const handleEmbeddingProviderChange = (nextProvider: AdminEmbeddingProvider) => {
+    setEmbeddingProvider(nextProvider);
+    setEmbeddingModel((current) => {
+      const previousDefault = defaultEmbeddingModel(embeddingProvider);
+      if (!current.trim() || current.trim() === previousDefault) {
+        return defaultEmbeddingModel(nextProvider);
+      }
+      return current;
+    });
+    if (nextProvider !== 'gemini') {
+      setEmbeddingAPIKey('');
+      setClearEmbeddingAPIKey(false);
+    }
+  };
+
+  const geminiKeyHelperText =
+    config?.embeddingProvider === 'gemini' && config.embeddingApiKeyConfigured
+      ? `当前已配置：${config.embeddingApiKeyPreview}`
+      : '当前未配置 Gemini API Key';
 
   return (
     <Box sx={{ p: 3 }}>
@@ -229,7 +277,8 @@ function AIConfigPage({ token }: { token: string }) {
         <Card>
           <CardContent>
             <Stack spacing={2.25}>
-              <MuiTextField select label="Provider" value={provider} onChange={(event) => setProvider(event.target.value as 'mock' | 'openai')} fullWidth disabled={loading || saving}>
+              <Typography fontWeight={700}>生成模型</Typography>
+              <MuiTextField select label="Provider" value={provider} onChange={(event) => setProvider(event.target.value as AdminAIProvider)} fullWidth disabled={loading || saving}>
                 <MenuItem value="mock">Mock Provider</MenuItem>
                 <MenuItem value="openai">OpenAI</MenuItem>
               </MuiTextField>
@@ -257,6 +306,52 @@ function AIConfigPage({ token }: { token: string }) {
               <FormControlLabel
                 control={<Switch checked={clearAPIKey} onChange={(event) => setClearAPIKey(event.target.checked)} disabled={loading || saving} />}
                 label="清除已保存的 API Key"
+              />
+              <Divider />
+              <Typography fontWeight={700}>向量化模型</Typography>
+              <MuiTextField
+                select
+                label="Embedding Provider"
+                value={embeddingProvider}
+                onChange={(event) => handleEmbeddingProviderChange(event.target.value as AdminEmbeddingProvider)}
+                helperText="知识库语义检索使用的向量化服务，与上方生成模型独立配置。"
+                fullWidth
+                disabled={loading || saving}
+              >
+                <MenuItem value="mock">Mock Provider</MenuItem>
+                <MenuItem value="openai">OpenAI Embedding</MenuItem>
+                <MenuItem value="gemini">Gemini Embedding</MenuItem>
+              </MuiTextField>
+              <MuiTextField
+                label="Embedding Model"
+                value={embeddingModel}
+                onChange={(event) => setEmbeddingModel(event.target.value)}
+                helperText="Gemini 推荐 gemini-embedding-2；OpenAI 推荐 text-embedding-3-small。"
+                fullWidth
+                disabled={loading || saving || embeddingProvider === 'mock'}
+              />
+              <MuiTextField
+                label="Embedding 维度"
+                type="number"
+                value={embeddingDimensions}
+                onChange={(event) => setEmbeddingDimensions(Number(event.target.value))}
+                inputProps={{ min: 1, max: 3072 }}
+                helperText="当前知识库向量存储按 1536 维使用；变更维度前需要同步调整存储结构。"
+                fullWidth
+                disabled={loading || saving || embeddingProvider === 'mock'}
+              />
+              <MuiTextField
+                label="Gemini API Key"
+                type="password"
+                value={embeddingAPIKey}
+                onChange={(event) => setEmbeddingAPIKey(event.target.value)}
+                helperText={geminiKeyHelperText}
+                fullWidth
+                disabled={loading || saving || embeddingProvider !== 'gemini' || clearEmbeddingAPIKey}
+              />
+              <FormControlLabel
+                control={<Switch checked={clearEmbeddingAPIKey} onChange={(event) => setClearEmbeddingAPIKey(event.target.checked)} disabled={loading || saving || embeddingProvider !== 'gemini'} />}
+                label="清除已保存的 Gemini API Key"
               />
               <Divider />
               <Typography fontWeight={700}>生成链路</Typography>
@@ -295,6 +390,16 @@ function normalizeGenerationPipelineSettings(value?: GenerationPipelineSettings)
     free: { ...defaultGenerationPipelineSettings.free, ...(value?.free ?? {}) },
     vip: { ...defaultGenerationPipelineSettings.vip, ...(value?.vip ?? {}) },
   };
+}
+
+function defaultEmbeddingModel(provider: AdminEmbeddingProvider) {
+  if (provider === 'gemini') {
+    return 'gemini-embedding-2';
+  }
+  if (provider === 'openai') {
+    return 'text-embedding-3-small';
+  }
+  return '';
 }
 
 function PipelinePlanEditor({

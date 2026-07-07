@@ -586,6 +586,1083 @@ func TestCampaignPlanDraftPreviewHasNoDurableSideEffects(t *testing.T) {
 	}
 }
 
+func TestCampaignGoalBriefWorkflow(t *testing.T) {
+	router, handler := testWorkspaceRouterWithHandler()
+
+	body := bytes.NewBufferString(`{"goalInput":"我想在未来两周推广 AI 写作课，面向个人创作者，目标是试听报名。","automationMode":"semi_auto"}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/campaign-workflows/goal-briefs", body)
+	req.Header.Set("Authorization", "Bearer demo-token")
+	req.Header.Set("X-Workspace-ID", "wks_personal")
+	resp := httptest.NewRecorder()
+	router.ServeHTTP(resp, req)
+	if resp.Code != http.StatusCreated {
+		t.Fatalf("create campaign goal brief workflow status = %d body=%s", resp.Code, resp.Body.String())
+	}
+	var created struct {
+		Workflow model.CampaignWorkflow         `json:"workflow"`
+		Node     model.CampaignWorkflowNode     `json:"node"`
+		Artifact model.CampaignWorkflowArtifact `json:"artifact"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if created.Workflow.ID == "" || created.Workflow.Status != model.CampaignWorkflowWaitingUser {
+		t.Fatalf("workflow not waiting user: %#v", created.Workflow)
+	}
+	if created.Node.Status != model.CampaignWorkflowNodeWaitingUser || !created.Node.RequiresUserAction {
+		t.Fatalf("node not waiting user: %#v", created.Node)
+	}
+	if created.Workflow.CampaignID != "" {
+		t.Fatalf("goal brief workflow should not create campaign: %#v", created.Workflow)
+	}
+	if created.Workflow.Brief.Objective == "" || len(created.Workflow.Brief.SuccessMetrics) == 0 {
+		t.Fatalf("brief was not structured: %#v", created.Workflow.Brief)
+	}
+	if len(handler.campaignWorkflows) != 1 || len(handler.campaignWorkflowArtifacts) != 1 {
+		t.Fatalf("workflow state not recorded: workflows=%d artifacts=%d", len(handler.campaignWorkflows), len(handler.campaignWorkflowArtifacts))
+	}
+
+	confirmBody := bytes.NewBufferString(`{"brief":{"objective":"推广 AI 写作课并获得试听报名","targetAudiences":["个人创作者"],"products":["AI 写作课"],"period":"未来两周","successMetrics":["试听报名"]}}`)
+	confirmReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/campaign-workflows/%s/goal-briefs/confirm", created.Workflow.ID), confirmBody)
+	confirmReq.Header.Set("Authorization", "Bearer demo-token")
+	confirmReq.Header.Set("X-Workspace-ID", "wks_personal")
+	confirmResp := httptest.NewRecorder()
+	router.ServeHTTP(confirmResp, confirmReq)
+	if confirmResp.Code != http.StatusOK {
+		t.Fatalf("confirm campaign goal brief status = %d body=%s", confirmResp.Code, confirmResp.Body.String())
+	}
+	var confirmed struct {
+		Workflow model.CampaignWorkflow         `json:"workflow"`
+		Node     model.CampaignWorkflowNode     `json:"node"`
+		Artifact model.CampaignWorkflowArtifact `json:"artifact"`
+	}
+	if err := json.Unmarshal(confirmResp.Body.Bytes(), &confirmed); err != nil {
+		t.Fatalf("decode confirm response: %v", err)
+	}
+	if confirmed.Workflow.Status != model.CampaignWorkflowWaitingUser ||
+		confirmed.Workflow.CurrentNodeKey != "knowledge_context_selection" ||
+		confirmed.Node.Status != model.CampaignWorkflowNodeCompleted {
+		t.Fatalf("brief was not confirmed: workflow=%#v node=%#v", confirmed.Workflow, confirmed.Node)
+	}
+	if confirmed.Artifact.Status != model.CampaignWorkflowArtifactAccepted {
+		t.Fatalf("accepted artifact missing: %#v", confirmed.Artifact)
+	}
+	if len(handler.generations) < 2 || len(handler.tokenUsageEvents) < 2 {
+		t.Fatalf("AI generation and token usage should be recorded: generations=%d tokenEvents=%d", len(handler.generations), len(handler.tokenUsageEvents))
+	}
+
+	knowledgeReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/campaign-workflows/%s/knowledge-context", created.Workflow.ID), bytes.NewBufferString(`{}`))
+	knowledgeReq.Header.Set("Authorization", "Bearer demo-token")
+	knowledgeReq.Header.Set("X-Workspace-ID", "wks_personal")
+	knowledgeResp := httptest.NewRecorder()
+	router.ServeHTTP(knowledgeResp, knowledgeReq)
+	if knowledgeResp.Code != http.StatusOK {
+		t.Fatalf("knowledge context status = %d body=%s", knowledgeResp.Code, knowledgeResp.Body.String())
+	}
+	var knowledgeContext struct {
+		Workflow                    model.CampaignWorkflow          `json:"workflow"`
+		Node                        model.CampaignWorkflowNode      `json:"node"`
+		Artifact                    model.CampaignWorkflowArtifact  `json:"artifact"`
+		Candidates                  []ai.CampaignKnowledgeCandidate `json:"candidates"`
+		RecommendedKnowledgeBaseIDs []string                        `json:"recommendedKnowledgeBaseIds"`
+	}
+	if err := json.Unmarshal(knowledgeResp.Body.Bytes(), &knowledgeContext); err != nil {
+		t.Fatalf("decode knowledge context response: %v", err)
+	}
+	if knowledgeContext.Workflow.CurrentNodeKey != "knowledge_context_selection" || knowledgeContext.Node.Status != model.CampaignWorkflowNodeWaitingUser {
+		t.Fatalf("knowledge context node not waiting user: workflow=%#v node=%#v", knowledgeContext.Workflow, knowledgeContext.Node)
+	}
+	if knowledgeContext.Artifact.ArtifactType != "campaign_knowledge_context" || knowledgeContext.Artifact.Status != model.CampaignWorkflowArtifactActive {
+		t.Fatalf("knowledge artifact missing: %#v", knowledgeContext.Artifact)
+	}
+	if len(knowledgeContext.Candidates) == 0 || !containsString(knowledgeContext.RecommendedKnowledgeBaseIDs, "kb_personal") {
+		t.Fatalf("knowledge recommendations missing: candidates=%#v recommended=%#v", knowledgeContext.Candidates, knowledgeContext.RecommendedKnowledgeBaseIDs)
+	}
+	if len(handler.generations) < 4 || len(handler.tokenUsageEvents) < 4 {
+		t.Fatalf("knowledge AI calls should be recorded: generations=%d tokenEvents=%d", len(handler.generations), len(handler.tokenUsageEvents))
+	}
+}
+
+func TestCampaignKnowledgeContextUsesVectorRetrievalWhenEmbeddingProviderAvailable(t *testing.T) {
+	embeddingServer := newCampaignKnowledgeEmbeddingServer(t, []float32{1, 0, 0})
+	defer embeddingServer.Close()
+
+	handler := NewWorkspaceHandler(nil, ai.NewRuntimeConfig(ai.Config{
+		Provider:            ai.ProviderMock,
+		EmbeddingProvider:   ai.ProviderOpenAI,
+		EmbeddingModel:      "text-embedding-3-small",
+		EmbeddingDimensions: 3,
+		OpenAIAPIKey:        "test-key",
+		OpenAIBaseURL:       embeddingServer.URL,
+	}))
+	handler.browserLogin = fakeBrowserLoginService{}
+	router := testRouterForHandler(handler)
+
+	now := time.Now().UTC()
+	handler.mu.Lock()
+	handler.knowledgeBases = append(handler.knowledgeBases, model.KnowledgeBase{
+		ID:          "kb_campaign_vector",
+		WorkspaceID: "wks_personal",
+		Name:        "战役向量素材",
+		Description: "用于验证战役扫描优先命中向量索引。",
+		UpdatedAt:   now,
+	})
+	handler.knowledgeAssets = append(handler.knowledgeAssets, model.KnowledgeAsset{
+		ID:               "kba_campaign_vector",
+		WorkspaceID:      "wks_personal",
+		KnowledgeBaseIDs: []string{"kb_campaign_vector"},
+		Title:            "AI 写作课战役素材",
+		Status:           "ready",
+		UpdatedAt:        now,
+	})
+	handler.knowledgeChunks = append(handler.knowledgeChunks,
+		model.KnowledgeChunk{
+			ID:                  "kbc_campaign_vector_001",
+			AssetID:             "kba_campaign_vector",
+			WorkspaceID:         "wks_personal",
+			KnowledgeBaseIDs:    []string{"kb_campaign_vector"},
+			Title:               "AI 写作课试听转化",
+			Content:             "AI 写作课面向个人创作者，核心转化目标是试听报名。",
+			SearchText:          "AI 写作课 个人创作者 试听报名",
+			Tags:                []string{"AI 写作课", "试听报名"},
+			Metadata:            map[string]any{"type": "asset_chunk"},
+			Enabled:             true,
+			Embedding:           []float32{1, 0, 0},
+			EmbeddingStatus:     "ready",
+			EmbeddingProvider:   ai.ProviderOpenAI,
+			EmbeddingModel:      "text-embedding-3-small",
+			EmbeddingDimensions: 3,
+			UpdatedAt:           now,
+		},
+		model.KnowledgeChunk{
+			ID:                  "kbc_campaign_vector_002",
+			AssetID:             "kba_campaign_vector",
+			WorkspaceID:         "wks_personal",
+			KnowledgeBaseIDs:    []string{"kb_campaign_vector"},
+			Title:               "个人创作者报名动机",
+			Content:             "个人创作者在未来两周关注可执行写作方法，适合用试听报名承接。",
+			SearchText:          "个人创作者 未来两周 试听报名 写作方法",
+			Tags:                []string{"个人创作者", "未来两周"},
+			Metadata:            map[string]any{"type": "asset_chunk"},
+			Enabled:             true,
+			Embedding:           []float32{1, 0, 0},
+			EmbeddingStatus:     "ready",
+			EmbeddingProvider:   ai.ProviderOpenAI,
+			EmbeddingModel:      "text-embedding-3-small",
+			EmbeddingDimensions: 3,
+			UpdatedAt:           now.Add(-time.Minute),
+		},
+		model.KnowledgeChunk{
+			ID:                  "kbc_campaign_vector_003",
+			AssetID:             "kba_campaign_vector",
+			WorkspaceID:         "wks_personal",
+			KnowledgeBaseIDs:    []string{"kb_campaign_vector"},
+			Title:               "推广 AI 写作课证据",
+			Content:             "推广 AI 写作课并获得试听报名时，应强调课程价值、报名路径和创作者实际收益。",
+			SearchText:          "推广 AI 写作课 试听报名 课程价值 创作者收益",
+			Tags:                []string{"推广", "课程价值"},
+			Metadata:            map[string]any{"type": "asset_chunk"},
+			Enabled:             true,
+			Embedding:           []float32{1, 0, 0},
+			EmbeddingStatus:     "ready",
+			EmbeddingProvider:   ai.ProviderOpenAI,
+			EmbeddingModel:      "text-embedding-3-small",
+			EmbeddingDimensions: 3,
+			UpdatedAt:           now.Add(-2 * time.Minute),
+		},
+	)
+	handler.mu.Unlock()
+
+	workflowID := createConfirmedCampaignKnowledgeWorkflowForTest(t, router)
+	response := scanCampaignKnowledgeContextForTest(t, router, workflowID)
+	candidate := campaignKnowledgeCandidateForTest(t, response.Candidates, "kb_campaign_vector")
+	if candidate.RetrievalMode != "vector" && candidate.RetrievalMode != "hybrid" {
+		t.Fatalf("retrievalMode = %q, want vector or hybrid; candidate=%#v", candidate.RetrievalMode, candidate)
+	}
+	if candidate.VectorScore <= 0 {
+		t.Fatalf("vectorScore = %v, want positive; candidate=%#v", candidate.VectorScore, candidate)
+	}
+	if candidate.IndexCoverage.ReadyVectorChunks != 3 || candidate.IndexCoverage.TotalChunks != 3 {
+		t.Fatalf("coverage = %#v, want three ready vector chunks", candidate.IndexCoverage)
+	}
+	if response.ScanAssessment.Status != "ready" || response.ScanAssessment.Confidence < 0.7 || response.ScanAssessment.RecommendedAction != "continue" {
+		t.Fatalf("scanAssessment = %#v, want ready confidence", response.ScanAssessment)
+	}
+	if !handlerHasTokenUsageForProviderModel(handler, ai.ProviderOpenAI, "text-embedding-3-small") {
+		t.Fatalf("query embedding token usage was not recorded: %#v", handler.tokenUsageEvents)
+	}
+}
+
+func TestCampaignKnowledgeContextFallsBackToKeywordWhenEmbeddingProviderUnavailable(t *testing.T) {
+	router, handler := testWorkspaceRouterWithHandler()
+	now := time.Now().UTC()
+
+	handler.mu.Lock()
+	handler.knowledgeBases = append(handler.knowledgeBases, model.KnowledgeBase{
+		ID:          "kb_campaign_keyword",
+		WorkspaceID: "wks_personal",
+		Name:        "战役关键词素材",
+		Description: "用于验证 embedding provider 不可用时关键词降级。",
+		UpdatedAt:   now,
+	})
+	handler.knowledgeAssets = append(handler.knowledgeAssets, model.KnowledgeAsset{
+		ID:               "kba_campaign_keyword",
+		WorkspaceID:      "wks_personal",
+		KnowledgeBaseIDs: []string{"kb_campaign_keyword"},
+		Title:            "关键词战役素材",
+		Status:           "ready",
+		UpdatedAt:        now,
+	})
+	handler.knowledgeChunks = append(handler.knowledgeChunks, model.KnowledgeChunk{
+		ID:               "kbc_campaign_keyword_001",
+		AssetID:          "kba_campaign_keyword",
+		WorkspaceID:      "wks_personal",
+		KnowledgeBaseIDs: []string{"kb_campaign_keyword"},
+		Title:            "AI 写作课关键词片段",
+		Content:          "推广 AI 写作课，面向个人创作者，目标是试听报名。",
+		SearchText:       "推广 AI 写作课 个人创作者 试听报名",
+		Tags:             []string{"AI 写作课", "个人创作者"},
+		Metadata:         map[string]any{"type": "asset_chunk"},
+		Enabled:          false,
+		EmbeddingStatus:  "disabled",
+		UpdatedAt:        now,
+	})
+	handler.mu.Unlock()
+
+	workflowID := createConfirmedCampaignKnowledgeWorkflowForTest(t, router)
+	response := scanCampaignKnowledgeContextForTest(t, router, workflowID)
+	candidate := campaignKnowledgeCandidateForTest(t, response.Candidates, "kb_campaign_keyword")
+	if candidate.RetrievalMode != "keyword" {
+		t.Fatalf("retrievalMode = %q, want keyword; candidate=%#v", candidate.RetrievalMode, candidate)
+	}
+	if candidate.VectorScore != 0 || candidate.KeywordScore <= 0 {
+		t.Fatalf("scores = vector %v keyword %d, want keyword-only hit; candidate=%#v", candidate.VectorScore, candidate.KeywordScore, candidate)
+	}
+	if !stringSliceContainsSubstring(response.Warnings, "vector_unavailable") {
+		t.Fatalf("warnings = %#v, want vector unavailable warning", response.Warnings)
+	}
+	if response.ScanAssessment.Status != "needs_more_facts" && response.ScanAssessment.Status != "insufficient_facts" {
+		t.Fatalf("scanAssessment = %#v, want fallback not ready", response.ScanAssessment)
+	}
+	if response.ScanAssessment.Confidence >= 0.7 {
+		t.Fatalf("fallback confidence = %v, want below ready threshold", response.ScanAssessment.Confidence)
+	}
+}
+
+func TestCampaignKnowledgeContextHybridCoverageIncludesDisabledKeywordOnlyChunks(t *testing.T) {
+	embeddingServer := newCampaignKnowledgeEmbeddingServer(t, []float32{1, 0, 0})
+	defer embeddingServer.Close()
+
+	handler := NewWorkspaceHandler(nil, ai.NewRuntimeConfig(ai.Config{
+		Provider:            ai.ProviderMock,
+		EmbeddingProvider:   ai.ProviderOpenAI,
+		EmbeddingModel:      "text-embedding-3-small",
+		EmbeddingDimensions: 3,
+		OpenAIAPIKey:        "test-key",
+		OpenAIBaseURL:       embeddingServer.URL,
+	}))
+	handler.browserLogin = fakeBrowserLoginService{}
+	router := testRouterForHandler(handler)
+
+	now := time.Now().UTC()
+	handler.mu.Lock()
+	handler.knowledgeBases = append(handler.knowledgeBases, model.KnowledgeBase{
+		ID:          "kb_campaign_hybrid",
+		WorkspaceID: "wks_personal",
+		Name:        "战役混合素材",
+		Description: "同时包含可向量检索和仅关键词检索的片段。",
+		UpdatedAt:   now,
+	})
+	handler.knowledgeAssets = append(handler.knowledgeAssets, model.KnowledgeAsset{
+		ID:               "kba_campaign_hybrid",
+		WorkspaceID:      "wks_personal",
+		KnowledgeBaseIDs: []string{"kb_campaign_hybrid"},
+		Title:            "混合索引素材",
+		Status:           "ready",
+		UpdatedAt:        now,
+	})
+	handler.knowledgeChunks = append(handler.knowledgeChunks,
+		model.KnowledgeChunk{
+			ID:                  "kbc_campaign_hybrid_vector",
+			AssetID:             "kba_campaign_hybrid",
+			WorkspaceID:         "wks_personal",
+			KnowledgeBaseIDs:    []string{"kb_campaign_hybrid"},
+			Title:               "语义索引片段",
+			Content:             "用户动机、转化阻力和课程价值主张的语义素材。",
+			SearchText:          "用户动机 转化阻力 课程价值主张",
+			Metadata:            map[string]any{"type": "asset_chunk"},
+			Enabled:             true,
+			Embedding:           []float32{1, 0, 0},
+			EmbeddingStatus:     "ready",
+			EmbeddingProvider:   ai.ProviderOpenAI,
+			EmbeddingModel:      "text-embedding-3-small",
+			EmbeddingDimensions: 3,
+			UpdatedAt:           now,
+		},
+		model.KnowledgeChunk{
+			ID:                  "kbc_campaign_hybrid_keyword",
+			AssetID:             "kba_campaign_hybrid",
+			WorkspaceID:         "wks_personal",
+			KnowledgeBaseIDs:    []string{"kb_campaign_hybrid"},
+			Title:               "禁用向量的基础片段",
+			Content:             "推广 AI 写作课需要面向个人创作者强调试听报名路径。",
+			SearchText:          "推广 AI 写作课 个人创作者 试听报名",
+			Tags:                []string{"试听报名"},
+			Metadata:            map[string]any{"type": "asset_chunk"},
+			Enabled:             false,
+			Embedding:           []float32{1, 0, 0},
+			EmbeddingStatus:     "ready",
+			EmbeddingProvider:   ai.ProviderOpenAI,
+			EmbeddingModel:      "text-embedding-3-small",
+			EmbeddingDimensions: 3,
+			UpdatedAt:           now,
+		},
+	)
+	handler.mu.Unlock()
+
+	workflowID := createConfirmedCampaignKnowledgeWorkflowForTest(t, router)
+	response := scanCampaignKnowledgeContextForTest(t, router, workflowID)
+	candidate := campaignKnowledgeCandidateForTest(t, response.Candidates, "kb_campaign_hybrid")
+	if candidate.RetrievalMode != "hybrid" {
+		t.Fatalf("retrievalMode = %q, want hybrid; candidate=%#v", candidate.RetrievalMode, candidate)
+	}
+	if candidate.IndexCoverage.ReadyVectorChunks != 1 ||
+		candidate.IndexCoverage.KeywordOnlyChunks != 1 ||
+		candidate.IndexCoverage.TotalChunks != 2 {
+		t.Fatalf("coverage = %#v, want one ready vector and one keyword-only chunk", candidate.IndexCoverage)
+	}
+	if candidate.VectorScore <= 0 || candidate.KeywordScore <= 0 {
+		t.Fatalf("scores = vector %v keyword %d, want mixed evidence; candidate=%#v", candidate.VectorScore, candidate.KeywordScore, candidate)
+	}
+}
+
+func TestCampaignKnowledgeContextContinueAcceptsArtifactAndAdvancesToAccountResource(t *testing.T) {
+	embeddingServer := newCampaignKnowledgeEmbeddingServer(t, []float32{1, 0, 0})
+	defer embeddingServer.Close()
+
+	handler := NewWorkspaceHandler(nil, ai.NewRuntimeConfig(ai.Config{
+		Provider:            ai.ProviderMock,
+		EmbeddingProvider:   ai.ProviderOpenAI,
+		EmbeddingModel:      "text-embedding-3-small",
+		EmbeddingDimensions: 3,
+		OpenAIAPIKey:        "test-key",
+		OpenAIBaseURL:       embeddingServer.URL,
+	}))
+	handler.browserLogin = fakeBrowserLoginService{}
+	router := testRouterForHandler(handler)
+
+	now := time.Now().UTC()
+	handler.mu.Lock()
+	handler.knowledgeBases = append(handler.knowledgeBases, model.KnowledgeBase{
+		ID:          "kb_campaign_continue",
+		WorkspaceID: "wks_personal",
+		Name:        "继续流程素材",
+		UpdatedAt:   now,
+	})
+	handler.knowledgeAssets = append(handler.knowledgeAssets, model.KnowledgeAsset{
+		ID:               "kba_campaign_continue",
+		WorkspaceID:      "wks_personal",
+		KnowledgeBaseIDs: []string{"kb_campaign_continue"},
+		Title:            "继续流程素材",
+		Status:           "ready",
+		UpdatedAt:        now,
+	})
+	handler.knowledgeChunks = append(handler.knowledgeChunks, model.KnowledgeChunk{
+		ID:                  "kbc_campaign_continue_001",
+		AssetID:             "kba_campaign_continue",
+		WorkspaceID:         "wks_personal",
+		KnowledgeBaseIDs:    []string{"kb_campaign_continue"},
+		Title:               "AI 写作课试听转化",
+		Content:             "AI 写作课面向个人创作者，核心转化目标是试听报名。",
+		SearchText:          "AI 写作课 个人创作者 试听报名",
+		Tags:                []string{"AI 写作课", "个人创作者", "试听报名"},
+		Metadata:            map[string]any{"type": "asset_chunk"},
+		Enabled:             true,
+		Embedding:           []float32{1, 0, 0},
+		EmbeddingStatus:     "ready",
+		EmbeddingProvider:   ai.ProviderOpenAI,
+		EmbeddingModel:      "text-embedding-3-small",
+		EmbeddingDimensions: 3,
+		UpdatedAt:           now,
+	})
+	handler.accounts = append(handler.accounts, model.MediaAccount{
+		ID:                  "acc_campaign_continue",
+		WorkspaceID:         "wks_personal",
+		PlatformID:          "plt_toutiao",
+		Name:                "AI 写作课头条号",
+		ExternalID:          "ai-writing-course",
+		LoginMethod:         "manual",
+		Status:              "connected",
+		OperatingRole:       "primary",
+		Positioning:         "AI 写作课与个人创作者增长",
+		TargetAudience:      "个人创作者",
+		ContentCategories:   []string{"AI 写作课", "个人创作者"},
+		HealthStatus:        "healthy",
+		AuthorizationScopes: []string{"publish"},
+		LastSyncStatus:      "never_synced",
+		MatrixMetadata:      map[string]any{},
+		LastCheckedAt:       now,
+	})
+	handler.mu.Unlock()
+
+	workflowID := createConfirmedCampaignKnowledgeWorkflowForTest(t, router)
+	_ = scanCampaignKnowledgeContextForTest(t, router, workflowID)
+	req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/campaign-workflows/%s/knowledge-context/continue", workflowID), bytes.NewBufferString(`{"metadata":{"uiSource":"test"}}`))
+	setWorkspaceJSONHeaders(req)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("continue status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var response campaignKnowledgeContextWorkflowResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode continue response: %v", err)
+	}
+	if response.Workflow.CurrentNodeKey != "account_resource_selection" ||
+		response.Node.NodeKey != "account_resource_selection" ||
+		response.Node.Status != model.CampaignWorkflowNodePending {
+		t.Fatalf("workflow did not advance to account resource node: workflow=%#v node=%#v", response.Workflow, response.Node)
+	}
+	if response.Artifact.Status != model.CampaignWorkflowArtifactAccepted {
+		t.Fatalf("knowledge artifact status = %s, want accepted", response.Artifact.Status)
+	}
+
+	handler.mu.RLock()
+	knowledgeNode, _ := handler.campaignWorkflowNodeByKey("wks_personal", workflowID, "knowledge_context_selection")
+	handler.mu.RUnlock()
+	if knowledgeNode.Status != model.CampaignWorkflowNodeCompleted {
+		t.Fatalf("knowledge node status = %s, want completed", knowledgeNode.Status)
+	}
+
+	accountScan := scanCampaignAccountResourceForTest(t, router, workflowID)
+	if accountScan.Workflow.CurrentNodeKey != "account_resource_selection" ||
+		accountScan.Node.Status != model.CampaignWorkflowNodeWaitingUser ||
+		accountScan.Artifact.ArtifactType != "campaign_account_resource" {
+		t.Fatalf("account scan response invalid: workflow=%#v node=%#v artifact=%#v", accountScan.Workflow, accountScan.Node, accountScan.Artifact)
+	}
+	if !containsString(accountScan.RecommendedAccountIDs, "acc_campaign_continue") {
+		t.Fatalf("recommended accounts = %#v, want acc_campaign_continue", accountScan.RecommendedAccountIDs)
+	}
+	if accountScan.Readiness.Status != "ready" || accountScan.Readiness.Confidence < 0.7 {
+		t.Fatalf("account readiness = %#v, want ready", accountScan.Readiness)
+	}
+
+	continueAccountReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/campaign-workflows/%s/account-resource/continue", workflowID), bytes.NewBufferString(`{"metadata":{"uiSource":"test"}}`))
+	setWorkspaceJSONHeaders(continueAccountReq)
+	continueAccountRec := httptest.NewRecorder()
+	router.ServeHTTP(continueAccountRec, continueAccountReq)
+	if continueAccountRec.Code != http.StatusOK {
+		t.Fatalf("continue account status = %d body=%s", continueAccountRec.Code, continueAccountRec.Body.String())
+	}
+	var accountContinue campaignAccountResourceWorkflowResponse
+	if err := json.Unmarshal(continueAccountRec.Body.Bytes(), &accountContinue); err != nil {
+		t.Fatalf("decode account continue response: %v", err)
+	}
+	if accountContinue.Workflow.CurrentNodeKey != "content_plan" ||
+		accountContinue.Node.NodeKey != "content_plan" ||
+		accountContinue.Node.Status != model.CampaignWorkflowNodePending {
+		t.Fatalf("workflow did not advance to content plan: workflow=%#v node=%#v", accountContinue.Workflow, accountContinue.Node)
+	}
+	if accountContinue.Artifact.Status != model.CampaignWorkflowArtifactAccepted {
+		t.Fatalf("account artifact status = %s, want accepted", accountContinue.Artifact.Status)
+	}
+
+	contentPlan := createCampaignContentPlanForTest(t, router, workflowID)
+	if contentPlan.Workflow.CurrentNodeKey != "content_plan" ||
+		contentPlan.Node.NodeKey != "content_plan" ||
+		contentPlan.Node.Status != model.CampaignWorkflowNodeWaitingUser ||
+		contentPlan.Artifact.ArtifactType != "campaign_content_plan" ||
+		contentPlan.Artifact.Status != model.CampaignWorkflowArtifactActive {
+		t.Fatalf("content plan response invalid: workflow=%#v node=%#v artifact=%#v", contentPlan.Workflow, contentPlan.Node, contentPlan.Artifact)
+	}
+	if len(contentPlan.Plan.Items) == 0 {
+		t.Fatalf("content plan items are empty: %#v", contentPlan.Plan)
+	}
+	if !containsString(contentPlan.Plan.Items[0].AccountIDs, "acc_campaign_continue") {
+		t.Fatalf("content plan first item accounts = %#v, want acc_campaign_continue", contentPlan.Plan.Items[0].AccountIDs)
+	}
+	contentPlan = expandCampaignContentPlanArtifactForTest(t, handler, contentPlan, 7)
+
+	continueContentReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/campaign-workflows/%s/content-plan/continue", workflowID), bytes.NewBufferString(`{"metadata":{"uiSource":"test"}}`))
+	setWorkspaceJSONHeaders(continueContentReq)
+	continueContentRec := httptest.NewRecorder()
+	router.ServeHTTP(continueContentRec, continueContentReq)
+	if continueContentRec.Code != http.StatusOK {
+		t.Fatalf("continue content plan status = %d body=%s", continueContentRec.Code, continueContentRec.Body.String())
+	}
+	var contentContinue campaignContentPlanWorkflowResponse
+	if err := json.Unmarshal(continueContentRec.Body.Bytes(), &contentContinue); err != nil {
+		t.Fatalf("decode content continue response: %v", err)
+	}
+	if contentContinue.Workflow.Status != model.CampaignWorkflowRunning ||
+		contentContinue.Workflow.CurrentNodeKey != "content_materialization" ||
+		contentContinue.Node.NodeKey != "content_materialization" ||
+		contentContinue.Node.Status != model.CampaignWorkflowNodePending ||
+		contentContinue.Artifact.Status != model.CampaignWorkflowArtifactAccepted {
+		t.Fatalf("content plan did not advance to materialization: workflow=%#v node=%#v artifact=%#v", contentContinue.Workflow, contentContinue.Node, contentContinue.Artifact)
+	}
+
+	materializeReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/campaign-workflows/%s/content-materialization", workflowID), bytes.NewBufferString(`{"metadata":{"uiSource":"test"}}`))
+	setWorkspaceJSONHeaders(materializeReq)
+	materializeRec := httptest.NewRecorder()
+	router.ServeHTTP(materializeRec, materializeReq)
+	if materializeRec.Code != http.StatusCreated {
+		t.Fatalf("materialize content status = %d body=%s", materializeRec.Code, materializeRec.Body.String())
+	}
+	var materialized campaignContentMaterializationWorkflowResponse
+	if err := json.Unmarshal(materializeRec.Body.Bytes(), &materialized); err != nil {
+		t.Fatalf("decode materialize response: %v", err)
+	}
+	if materialized.Workflow.Status != model.CampaignWorkflowRunning ||
+		materialized.Workflow.CurrentNodeKey != "content_generation" ||
+		materialized.Workflow.CampaignID == "" ||
+		materialized.Node.Status != model.CampaignWorkflowNodeCompleted ||
+		materialized.Artifact.ArtifactType != "campaign_content_materialization" ||
+		materialized.Artifact.Status != model.CampaignWorkflowArtifactAccepted {
+		t.Fatalf("content materialization did not advance to content generation: workflow=%#v node=%#v artifact=%#v", materialized.Workflow, materialized.Node, materialized.Artifact)
+	}
+	if materialized.Campaign.ID == "" || materialized.Campaign.ContentQuota != len(contentPlan.Plan.Items) {
+		t.Fatalf("materialized campaign invalid: %#v", materialized.Campaign)
+	}
+	if materialized.Result.CreatedTopicCount != len(contentPlan.Plan.Items) ||
+		materialized.Result.CreatedCalendarItemCount != len(contentPlan.Plan.Items) {
+		t.Fatalf("materialized result counts invalid: %#v", materialized.Result)
+	}
+	if len(materialized.Result.CalendarItems) == 0 || materialized.Result.CalendarItems[0].MediaAccountID != "acc_campaign_continue" {
+		t.Fatalf("materialized calendar items invalid: %#v", materialized.Result.CalendarItems)
+	}
+
+	contentGenerationReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/campaign-workflows/%s/content-generation", workflowID), bytes.NewBufferString(`{"knowledgeBaseIds":["kb_campaign_continue"],"metadata":{"uiSource":"test"}}`))
+	setWorkspaceJSONHeaders(contentGenerationReq)
+	contentGenerationRec := httptest.NewRecorder()
+	router.ServeHTTP(contentGenerationRec, contentGenerationReq)
+	if contentGenerationRec.Code != http.StatusOK {
+		t.Fatalf("content generation status = %d body=%s", contentGenerationRec.Code, contentGenerationRec.Body.String())
+	}
+	var contentGeneration campaignContentGenerationWorkflowResponse
+	if err := json.Unmarshal(contentGenerationRec.Body.Bytes(), &contentGeneration); err != nil {
+		t.Fatalf("decode content generation response: %v", err)
+	}
+	if contentGeneration.Workflow.Status != model.CampaignWorkflowWaitingUser ||
+		contentGeneration.Workflow.CurrentNodeKey != "content_generation" ||
+		contentGeneration.Node.NodeKey != "content_generation" ||
+		contentGeneration.Node.Status != model.CampaignWorkflowNodeWaitingUser ||
+		contentGeneration.Artifact.ArtifactType != "campaign_content_generation" ||
+		contentGeneration.Artifact.Status != model.CampaignWorkflowArtifactActive ||
+		len(contentGeneration.GeneratedItems) != len(materialized.Result.CalendarItems) {
+		t.Fatalf("content generation response invalid: workflow=%#v node=%#v artifact=%#v items=%d", contentGeneration.Workflow, contentGeneration.Node, contentGeneration.Artifact, len(contentGeneration.GeneratedItems))
+	}
+	if contentGeneration.GeneratedItems[0].Content.ID == "" {
+		t.Fatalf("generated content missing id: %#v", contentGeneration.GeneratedItems[0])
+	}
+
+	confirmContentReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/campaign-workflows/%s/content-generation/confirm", workflowID), bytes.NewBufferString(`{"metadata":{"uiSource":"test"}}`))
+	setWorkspaceJSONHeaders(confirmContentReq)
+	confirmContentRec := httptest.NewRecorder()
+	router.ServeHTTP(confirmContentRec, confirmContentReq)
+	if confirmContentRec.Code != http.StatusOK {
+		t.Fatalf("confirm content generation status = %d body=%s", confirmContentRec.Code, confirmContentRec.Body.String())
+	}
+	var contentConfirmed campaignContentGenerationWorkflowResponse
+	if err := json.Unmarshal(confirmContentRec.Body.Bytes(), &contentConfirmed); err != nil {
+		t.Fatalf("decode content generation confirmation response: %v", err)
+	}
+	if contentConfirmed.Workflow.Status != model.CampaignWorkflowRunning ||
+		contentConfirmed.Workflow.CurrentNodeKey != "publish_plan" ||
+		contentConfirmed.Node.NodeKey != "publish_plan" ||
+		contentConfirmed.Node.Status != model.CampaignWorkflowNodePending ||
+		contentConfirmed.Artifact.Status != model.CampaignWorkflowArtifactAccepted {
+		t.Fatalf("content generation confirmation did not advance to publish plan: workflow=%#v node=%#v artifact=%#v", contentConfirmed.Workflow, contentConfirmed.Node, contentConfirmed.Artifact)
+	}
+	firstGenerated := contentGeneration.GeneratedItems[0]
+	handler.mu.RLock()
+	confirmedItem, confirmedItemOK := handler.campaignCalendarItemByID("wks_personal", materialized.Campaign.ID, firstGenerated.CalendarItem.ID)
+	confirmedContentOK := hasContent(handler.contents, "wks_personal", firstGenerated.Content.ID)
+	handler.mu.RUnlock()
+	if !confirmedItemOK || !confirmedContentOK || confirmedItem.ContentID != firstGenerated.Content.ID || confirmedItem.ApprovalStatus != "approved" {
+		t.Fatalf("confirmed content was not bound and approved: item=%#v contentOK=%v", confirmedItem, confirmedContentOK)
+	}
+
+	publishPlanReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/campaign-workflows/%s/publish-plan", workflowID), bytes.NewBufferString(`{"metadata":{"uiSource":"test"}}`))
+	setWorkspaceJSONHeaders(publishPlanReq)
+	publishPlanRec := httptest.NewRecorder()
+	router.ServeHTTP(publishPlanRec, publishPlanReq)
+	if publishPlanRec.Code != http.StatusOK {
+		t.Fatalf("publish plan status = %d body=%s", publishPlanRec.Code, publishPlanRec.Body.String())
+	}
+	var publishPlan campaignPublishPlanWorkflowResponse
+	if err := json.Unmarshal(publishPlanRec.Body.Bytes(), &publishPlan); err != nil {
+		t.Fatalf("decode publish plan response: %v", err)
+	}
+	readyPublishItems := 0
+	for _, item := range publishPlan.PlanItems {
+		if item.Ready {
+			readyPublishItems++
+		}
+	}
+	if publishPlan.Workflow.Status != model.CampaignWorkflowWaitingUser ||
+		publishPlan.Workflow.CurrentNodeKey != "publish_plan" ||
+		publishPlan.Node.NodeKey != "publish_plan" ||
+		publishPlan.Node.Status != model.CampaignWorkflowNodeWaitingUser ||
+		publishPlan.Artifact.ArtifactType != "campaign_publish_plan" ||
+		publishPlan.Artifact.Status != model.CampaignWorkflowArtifactActive ||
+		readyPublishItems != len(materialized.Result.CalendarItems) {
+		t.Fatalf("publish plan response invalid: workflow=%#v node=%#v artifact=%#v ready=%d items=%#v", publishPlan.Workflow, publishPlan.Node, publishPlan.Artifact, readyPublishItems, publishPlan.PlanItems)
+	}
+
+	confirmPublishPlanReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/campaign-workflows/%s/publish-plan/confirm", workflowID), bytes.NewBufferString(`{"metadata":{"uiSource":"test"}}`))
+	setWorkspaceJSONHeaders(confirmPublishPlanReq)
+	confirmPublishPlanRec := httptest.NewRecorder()
+	router.ServeHTTP(confirmPublishPlanRec, confirmPublishPlanReq)
+	if confirmPublishPlanRec.Code != http.StatusCreated {
+		t.Fatalf("confirm publish plan status = %d body=%s", confirmPublishPlanRec.Code, confirmPublishPlanRec.Body.String())
+	}
+	var publishMaterialized campaignPublishMaterializationWorkflowResponse
+	if err := json.Unmarshal(confirmPublishPlanRec.Body.Bytes(), &publishMaterialized); err != nil {
+		t.Fatalf("decode publish materialization response: %v", err)
+	}
+	if publishMaterialized.Workflow.Status != model.CampaignWorkflowCompleted ||
+		publishMaterialized.Workflow.CurrentNodeKey != "publish_plan" ||
+		publishMaterialized.Node.NodeKey != "publish_plan" ||
+		publishMaterialized.Node.Status != model.CampaignWorkflowNodeCompleted ||
+		publishMaterialized.Artifact.ArtifactType != "campaign_publish_materialization" ||
+		publishMaterialized.Artifact.Status != model.CampaignWorkflowArtifactAccepted ||
+		len(publishMaterialized.Result) != readyPublishItems {
+		t.Fatalf("publish materialization response invalid: workflow=%#v node=%#v artifact=%#v result=%#v", publishMaterialized.Workflow, publishMaterialized.Node, publishMaterialized.Artifact, publishMaterialized.Result)
+	}
+	firstScheduled := publishMaterialized.Result[0]
+	handler.mu.RLock()
+	scheduledItem, scheduledItemOK := handler.campaignCalendarItemByID("wks_personal", materialized.Campaign.ID, firstScheduled.CalendarItem.ID)
+	scheduleOK := false
+	for _, schedule := range handler.schedules {
+		if schedule.WorkspaceID == "wks_personal" && schedule.ID == firstScheduled.Schedule.ID {
+			scheduleOK = true
+			break
+		}
+	}
+	jobOK := false
+	for _, job := range handler.jobs {
+		if job.WorkspaceID == "wks_personal" && job.ID == firstScheduled.Job.ID {
+			jobOK = true
+			break
+		}
+	}
+	handler.mu.RUnlock()
+	if !scheduledItemOK || !scheduleOK || !jobOK || scheduledItem.Status != model.CampaignCalendarScheduled || scheduledItem.PublishScheduleID != firstScheduled.Schedule.ID || scheduledItem.PublishJobID != firstScheduled.Job.ID {
+		t.Fatalf("publish plan confirmation did not persist schedule/job links: item=%#v scheduleOK=%v jobOK=%v result=%#v", scheduledItem, scheduleOK, jobOK, firstScheduled)
+	}
+}
+
+func TestCampaignPublishPlanReturnsBlockedDraftWhenNoCalendarItemsReady(t *testing.T) {
+	embeddingServer := newCampaignKnowledgeEmbeddingServer(t, []float32{1, 0, 0})
+	defer embeddingServer.Close()
+
+	handler := NewWorkspaceHandler(nil, ai.NewRuntimeConfig(ai.Config{
+		Provider:            ai.ProviderMock,
+		EmbeddingProvider:   ai.ProviderOpenAI,
+		EmbeddingModel:      "text-embedding-3-small",
+		EmbeddingDimensions: 3,
+		OpenAIAPIKey:        "test-key",
+		OpenAIBaseURL:       embeddingServer.URL,
+	}))
+	handler.browserLogin = fakeBrowserLoginService{}
+	router := testRouterForHandler(handler)
+
+	now := time.Now().UTC()
+	handler.mu.Lock()
+	handler.knowledgeBases = append(handler.knowledgeBases, model.KnowledgeBase{
+		ID:          "kb_campaign_blocked_publish",
+		WorkspaceID: "wks_personal",
+		Name:        "阻塞发布计划素材",
+		UpdatedAt:   now,
+	})
+	handler.mu.Unlock()
+
+	workflowID := createConfirmedCampaignKnowledgeWorkflowForTest(t, router)
+	_, materialized := advanceCampaignWorkflowToPublishPlanForTest(t, router, handler, workflowID, "")
+
+	handler.mu.Lock()
+	for index := range handler.campaignCalendarItems {
+		if handler.campaignCalendarItems[index].WorkspaceID == "wks_personal" &&
+			handler.campaignCalendarItems[index].CampaignID == materialized.Campaign.ID {
+			handler.campaignCalendarItems[index].MediaAccountID = ""
+			handler.campaignCalendarItems[index].UpdatedAt = now
+		}
+	}
+	handler.mu.Unlock()
+
+	publishPlanReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/campaign-workflows/%s/publish-plan", workflowID), bytes.NewBufferString(`{"metadata":{"uiSource":"test"}}`))
+	setWorkspaceJSONHeaders(publishPlanReq)
+	publishPlanRec := httptest.NewRecorder()
+	router.ServeHTTP(publishPlanRec, publishPlanReq)
+	if publishPlanRec.Code != http.StatusOK {
+		t.Fatalf("publish plan status = %d body=%s", publishPlanRec.Code, publishPlanRec.Body.String())
+	}
+	var publishPlan campaignPublishPlanWorkflowResponse
+	if err := json.Unmarshal(publishPlanRec.Body.Bytes(), &publishPlan); err != nil {
+		t.Fatalf("decode publish plan response: %v", err)
+	}
+	readyPublishItems := 0
+	blockedByAccount := 0
+	for _, item := range publishPlan.PlanItems {
+		if item.Ready {
+			readyPublishItems++
+		}
+		if containsString(item.Blockers, "missing_media_account") {
+			blockedByAccount++
+		}
+	}
+	if publishPlan.Workflow.Status != model.CampaignWorkflowWaitingUser ||
+		publishPlan.Node.Status != model.CampaignWorkflowNodeWaitingUser ||
+		readyPublishItems != 0 ||
+		blockedByAccount != len(materialized.Result.CalendarItems) {
+		t.Fatalf("blocked publish plan invalid: workflow=%#v node=%#v ready=%d blockedByAccount=%d items=%#v", publishPlan.Workflow, publishPlan.Node, readyPublishItems, blockedByAccount, publishPlan.PlanItems)
+	}
+}
+
+func newCampaignKnowledgeEmbeddingServer(t *testing.T, embedding []float32) *httptest.Server {
+	t.Helper()
+	data, err := json.Marshal(embedding)
+	if err != nil {
+		t.Fatalf("marshal embedding: %v", err)
+	}
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/embeddings" {
+			t.Fatalf("embedding path = %s, want /embeddings", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"model":"text-embedding-3-small","data":[{"embedding":%s}],"usage":{"input_tokens":5,"output_tokens":0,"total_tokens":5}}`, string(data))
+	}))
+}
+
+func createConfirmedCampaignKnowledgeWorkflowForTest(t *testing.T, router *gin.Engine) string {
+	t.Helper()
+	body := bytes.NewBufferString(`{"goalInput":"我想在未来两周推广 AI 写作课，面向个人创作者，目标是试听报名。","automationMode":"semi_auto"}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/campaign-workflows/goal-briefs", body)
+	setWorkspaceJSONHeaders(req)
+	resp := httptest.NewRecorder()
+	router.ServeHTTP(resp, req)
+	if resp.Code != http.StatusCreated {
+		t.Fatalf("create campaign goal brief workflow status = %d body=%s", resp.Code, resp.Body.String())
+	}
+	var created struct {
+		Workflow model.CampaignWorkflow `json:"workflow"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode workflow response: %v", err)
+	}
+	if created.Workflow.ID == "" {
+		t.Fatalf("created workflow missing id: %#v", created.Workflow)
+	}
+
+	confirmBody := bytes.NewBufferString(`{"brief":{"objective":"推广 AI 写作课并获得试听报名","targetAudiences":["个人创作者"],"products":["AI 写作课"],"period":"未来两周","successMetrics":["试听报名"]}}`)
+	confirmReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/campaign-workflows/%s/goal-briefs/confirm", created.Workflow.ID), confirmBody)
+	setWorkspaceJSONHeaders(confirmReq)
+	confirmResp := httptest.NewRecorder()
+	router.ServeHTTP(confirmResp, confirmReq)
+	if confirmResp.Code != http.StatusOK {
+		t.Fatalf("confirm campaign goal brief status = %d body=%s", confirmResp.Code, confirmResp.Body.String())
+	}
+	return created.Workflow.ID
+}
+
+func scanCampaignKnowledgeContextForTest(t *testing.T, router *gin.Engine, workflowID string) campaignKnowledgeContextWorkflowResponse {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/campaign-workflows/%s/knowledge-context", workflowID), bytes.NewBufferString(`{}`))
+	setWorkspaceJSONHeaders(req)
+	resp := httptest.NewRecorder()
+	router.ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("knowledge context status = %d body=%s", resp.Code, resp.Body.String())
+	}
+	var response campaignKnowledgeContextWorkflowResponse
+	if err := json.Unmarshal(resp.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode knowledge context response: %v", err)
+	}
+	return response
+}
+
+func scanCampaignAccountResourceForTest(t *testing.T, router *gin.Engine, workflowID string) campaignAccountResourceWorkflowResponse {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/campaign-workflows/%s/account-resource", workflowID), bytes.NewBufferString(`{}`))
+	setWorkspaceJSONHeaders(req)
+	resp := httptest.NewRecorder()
+	router.ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("account resource status = %d body=%s", resp.Code, resp.Body.String())
+	}
+	var response campaignAccountResourceWorkflowResponse
+	if err := json.Unmarshal(resp.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode account resource response: %v", err)
+	}
+	return response
+}
+
+func createCampaignContentPlanForTest(t *testing.T, router *gin.Engine, workflowID string) campaignContentPlanWorkflowResponse {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/campaign-workflows/%s/content-plan", workflowID), bytes.NewBufferString(`{}`))
+	setWorkspaceJSONHeaders(req)
+	resp := httptest.NewRecorder()
+	router.ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("content plan status = %d body=%s", resp.Code, resp.Body.String())
+	}
+	var response campaignContentPlanWorkflowResponse
+	if err := json.Unmarshal(resp.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode content plan response: %v", err)
+	}
+	return response
+}
+
+func expandCampaignContentPlanArtifactForTest(t *testing.T, handler *WorkspaceHandler, response campaignContentPlanWorkflowResponse, itemCount int) campaignContentPlanWorkflowResponse {
+	t.Helper()
+	if itemCount <= len(response.Plan.Items) {
+		return response
+	}
+	if len(response.Plan.Items) == 0 {
+		t.Fatalf("cannot expand empty campaign content plan")
+	}
+	base := response.Plan.Items[0]
+	items := append([]ai.CampaignContentPlanItem{}, response.Plan.Items...)
+	for len(items) < itemCount {
+		index := len(items)
+		item := base
+		item.ClientID = fmt.Sprintf("expanded_content_item_%d", index+1)
+		item.Title = fmt.Sprintf("%s %d", base.Title, index+1)
+		item.Angle = fmt.Sprintf("%s（扩展任务 %d）", base.Angle, index+1)
+		items = append(items, item)
+	}
+	response.Plan.Items = items
+	response.Artifact.Content["plan"] = response.Plan
+	response.Artifact.Content["contentPlanItemCount"] = len(items)
+
+	handler.mu.Lock()
+	handler.replaceCampaignWorkflowArtifactLocked(response.Artifact)
+	handler.mu.Unlock()
+	return response
+}
+
+func advanceCampaignWorkflowToPublishPlanForTest(t *testing.T, router *gin.Engine, handler *WorkspaceHandler, workflowID string, knowledgeBaseID string) (campaignContentGenerationWorkflowResponse, campaignContentMaterializationWorkflowResponse) {
+	t.Helper()
+
+	_ = scanCampaignKnowledgeContextForTest(t, router, workflowID)
+	continueKnowledgeReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/campaign-workflows/%s/knowledge-context/continue", workflowID), bytes.NewBufferString(`{"metadata":{"uiSource":"test"}}`))
+	setWorkspaceJSONHeaders(continueKnowledgeReq)
+	continueKnowledgeRec := httptest.NewRecorder()
+	router.ServeHTTP(continueKnowledgeRec, continueKnowledgeReq)
+	if continueKnowledgeRec.Code != http.StatusOK {
+		t.Fatalf("continue knowledge status = %d body=%s", continueKnowledgeRec.Code, continueKnowledgeRec.Body.String())
+	}
+
+	_ = scanCampaignAccountResourceForTest(t, router, workflowID)
+	continueAccountReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/campaign-workflows/%s/account-resource/continue", workflowID), bytes.NewBufferString(`{"metadata":{"uiSource":"test"}}`))
+	setWorkspaceJSONHeaders(continueAccountReq)
+	continueAccountRec := httptest.NewRecorder()
+	router.ServeHTTP(continueAccountRec, continueAccountReq)
+	if continueAccountRec.Code != http.StatusOK {
+		t.Fatalf("continue account status = %d body=%s", continueAccountRec.Code, continueAccountRec.Body.String())
+	}
+
+	contentPlan := createCampaignContentPlanForTest(t, router, workflowID)
+	continueContentReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/campaign-workflows/%s/content-plan/continue", workflowID), bytes.NewBufferString(`{"metadata":{"uiSource":"test"}}`))
+	setWorkspaceJSONHeaders(continueContentReq)
+	continueContentRec := httptest.NewRecorder()
+	router.ServeHTTP(continueContentRec, continueContentReq)
+	if continueContentRec.Code != http.StatusOK {
+		t.Fatalf("continue content plan status = %d body=%s", continueContentRec.Code, continueContentRec.Body.String())
+	}
+	if contentPlan.Workflow.ID == "" {
+		t.Fatalf("content plan response missing workflow id: %#v", contentPlan.Workflow)
+	}
+
+	materializeReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/campaign-workflows/%s/content-materialization", workflowID), bytes.NewBufferString(`{"metadata":{"uiSource":"test"}}`))
+	setWorkspaceJSONHeaders(materializeReq)
+	materializeRec := httptest.NewRecorder()
+	router.ServeHTTP(materializeRec, materializeReq)
+	if materializeRec.Code != http.StatusCreated {
+		t.Fatalf("materialize content status = %d body=%s", materializeRec.Code, materializeRec.Body.String())
+	}
+	var materialized campaignContentMaterializationWorkflowResponse
+	if err := json.Unmarshal(materializeRec.Body.Bytes(), &materialized); err != nil {
+		t.Fatalf("decode materialize response: %v", err)
+	}
+
+	body := `{"metadata":{"uiSource":"test"}}`
+	if strings.TrimSpace(knowledgeBaseID) != "" {
+		body = fmt.Sprintf(`{"knowledgeBaseIds":["%s"],"metadata":{"uiSource":"test"}}`, knowledgeBaseID)
+	}
+	contentGenerationReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/campaign-workflows/%s/content-generation", workflowID), bytes.NewBufferString(body))
+	setWorkspaceJSONHeaders(contentGenerationReq)
+	contentGenerationRec := httptest.NewRecorder()
+	router.ServeHTTP(contentGenerationRec, contentGenerationReq)
+	if contentGenerationRec.Code != http.StatusOK {
+		t.Fatalf("content generation status = %d body=%s", contentGenerationRec.Code, contentGenerationRec.Body.String())
+	}
+	var contentGeneration campaignContentGenerationWorkflowResponse
+	if err := json.Unmarshal(contentGenerationRec.Body.Bytes(), &contentGeneration); err != nil {
+		t.Fatalf("decode content generation response: %v", err)
+	}
+
+	confirmContentReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/campaign-workflows/%s/content-generation/confirm", workflowID), bytes.NewBufferString(`{"metadata":{"uiSource":"test"}}`))
+	setWorkspaceJSONHeaders(confirmContentReq)
+	confirmContentRec := httptest.NewRecorder()
+	router.ServeHTTP(confirmContentRec, confirmContentReq)
+	if confirmContentRec.Code != http.StatusOK {
+		t.Fatalf("confirm content generation status = %d body=%s", confirmContentRec.Code, confirmContentRec.Body.String())
+	}
+
+	return contentGeneration, materialized
+}
+
+func campaignKnowledgeCandidateForTest(t *testing.T, candidates []ai.CampaignKnowledgeCandidate, knowledgeBaseID string) ai.CampaignKnowledgeCandidate {
+	t.Helper()
+	for _, candidate := range candidates {
+		if candidate.KnowledgeBaseID == knowledgeBaseID {
+			return candidate
+		}
+	}
+	t.Fatalf("candidate %s not found in %#v", knowledgeBaseID, candidates)
+	return ai.CampaignKnowledgeCandidate{}
+}
+
+func handlerHasTokenUsageForProviderModel(handler *WorkspaceHandler, provider string, modelName string) bool {
+	handler.mu.RLock()
+	defer handler.mu.RUnlock()
+	for _, event := range handler.tokenUsageEvents {
+		if event.Provider == provider && event.Model == modelName {
+			return true
+		}
+	}
+	return false
+}
+
+func stringSliceContainsSubstring(values []string, needle string) bool {
+	for _, value := range values {
+		if strings.Contains(value, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestCampaignAgentSessionControlsGoalBriefWorkflow(t *testing.T) {
+	router, handler := testWorkspaceRouterWithHandler()
+
+	sessionReq := httptest.NewRequest(http.MethodPost, "/api/agent-sessions", bytes.NewBufferString(`{
+		"agentKey": "campaign_agent",
+		"surface": "campaigns",
+		"entryIntent": "campaign.create"
+	}`))
+	setWorkspaceJSONHeaders(sessionReq)
+	sessionResp := httptest.NewRecorder()
+	router.ServeHTTP(sessionResp, sessionReq)
+	if sessionResp.Code != http.StatusCreated {
+		t.Fatalf("create agent session status = %d body=%s", sessionResp.Code, sessionResp.Body.String())
+	}
+	var sessionCreated struct {
+		Session  model.AgentSession   `json:"session"`
+		Messages []model.AgentMessage `json:"messages"`
+	}
+	if err := json.Unmarshal(sessionResp.Body.Bytes(), &sessionCreated); err != nil {
+		t.Fatalf("decode agent session: %v", err)
+	}
+	if sessionCreated.Session.CurrentNodeKey != "goal_intake" || !containsString(sessionCreated.Session.AllowedActions, "submit_goal") {
+		t.Fatalf("agent session did not enter goal intake: %#v", sessionCreated.Session)
+	}
+	if len(sessionCreated.Messages) != 1 || sessionCreated.Messages[0].ActorType != model.AgentMessageActorAI {
+		t.Fatalf("agent prompt message missing: %#v", sessionCreated.Messages)
+	}
+
+	body := bytes.NewBufferString(fmt.Sprintf(`{
+		"agentSessionId": %q,
+		"goalInput": "我要推广企业知识库产品，面向成长型团队，目标是预约演示。"
+	}`, sessionCreated.Session.ID))
+	goalReq := httptest.NewRequest(http.MethodPost, "/api/campaign-workflows/goal-briefs", body)
+	setWorkspaceJSONHeaders(goalReq)
+	goalResp := httptest.NewRecorder()
+	router.ServeHTTP(goalResp, goalReq)
+	if goalResp.Code != http.StatusCreated {
+		t.Fatalf("create campaign goal brief with agent status = %d body=%s", goalResp.Code, goalResp.Body.String())
+	}
+	var created struct {
+		Workflow      model.CampaignWorkflow         `json:"workflow"`
+		Node          model.CampaignWorkflowNode     `json:"node"`
+		AgentSession  *model.AgentSession            `json:"agentSession"`
+		AgentMessages []model.AgentMessage           `json:"agentMessages"`
+		Artifact      model.CampaignWorkflowArtifact `json:"artifact"`
+	}
+	if err := json.Unmarshal(goalResp.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode campaign goal brief response: %v", err)
+	}
+	if created.Workflow.AgentSessionID != sessionCreated.Session.ID || created.Workflow.WorkflowDefinitionKey != "campaign_creation_v1" {
+		t.Fatalf("workflow was not bound to agent session: %#v", created.Workflow)
+	}
+	if created.AgentSession == nil || created.AgentSession.ActiveWorkflowID != created.Workflow.ID || created.AgentSession.CurrentNodeKey != "goal_brief" {
+		t.Fatalf("agent session did not bind workflow: %#v", created.AgentSession)
+	}
+	if !containsString(created.AgentSession.AllowedActions, "confirm") || len(created.AgentMessages) != 2 {
+		t.Fatalf("agent controlled actions/messages missing: session=%#v messages=%#v", created.AgentSession, created.AgentMessages)
+	}
+
+	hideReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/agent-sessions/%s/hide", sessionCreated.Session.ID), bytes.NewBufferString(`{}`))
+	setWorkspaceJSONHeaders(hideReq)
+	hideResp := httptest.NewRecorder()
+	router.ServeHTTP(hideResp, hideReq)
+	if hideResp.Code != http.StatusOK {
+		t.Fatalf("hide agent session status = %d body=%s", hideResp.Code, hideResp.Body.String())
+	}
+	var hidden struct {
+		Session        model.AgentSession     `json:"session"`
+		ActiveWorkflow model.CampaignWorkflow `json:"activeWorkflow"`
+	}
+	if err := json.Unmarshal(hideResp.Body.Bytes(), &hidden); err != nil {
+		t.Fatalf("decode hidden agent session: %v", err)
+	}
+	if hidden.Session.WindowState != model.AgentSessionWindowHidden {
+		t.Fatalf("session was not hidden: %#v", hidden.Session)
+	}
+	if hidden.ActiveWorkflow.Status == model.CampaignWorkflowCanceled {
+		t.Fatalf("hide should not cancel workflow: %#v", hidden.ActiveWorkflow)
+	}
+	if len(handler.agentSessions) != 1 || len(handler.agentMessages) < 3 {
+		t.Fatalf("agent state not recorded: sessions=%d messages=%d", len(handler.agentSessions), len(handler.agentMessages))
+	}
+
+	cancelSessionReq := httptest.NewRequest(http.MethodPost, "/api/agent-sessions", bytes.NewBufferString(`{
+		"agentKey": "campaign_agent",
+		"surface": "campaigns_cancel",
+		"entryIntent": "campaign.create"
+	}`))
+	setWorkspaceJSONHeaders(cancelSessionReq)
+	cancelSessionResp := httptest.NewRecorder()
+	router.ServeHTTP(cancelSessionResp, cancelSessionReq)
+	if cancelSessionResp.Code != http.StatusCreated {
+		t.Fatalf("create cancel agent session status = %d body=%s", cancelSessionResp.Code, cancelSessionResp.Body.String())
+	}
+	var cancelSessionCreated struct {
+		Session model.AgentSession `json:"session"`
+	}
+	if err := json.Unmarshal(cancelSessionResp.Body.Bytes(), &cancelSessionCreated); err != nil {
+		t.Fatalf("decode cancel session: %v", err)
+	}
+	cancelReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/agent-sessions/%s/cancel", cancelSessionCreated.Session.ID), bytes.NewBufferString(`{}`))
+	setWorkspaceJSONHeaders(cancelReq)
+	cancelResp := httptest.NewRecorder()
+	router.ServeHTTP(cancelResp, cancelReq)
+	if cancelResp.Code != http.StatusOK {
+		t.Fatalf("cancel agent session status = %d body=%s", cancelResp.Code, cancelResp.Body.String())
+	}
+	var canceled struct {
+		Session model.AgentSession `json:"session"`
+	}
+	if err := json.Unmarshal(cancelResp.Body.Bytes(), &canceled); err != nil {
+		t.Fatalf("decode canceled session: %v", err)
+	}
+	if canceled.Session.Status != model.AgentSessionCanceled || !containsString(canceled.Session.AllowedActions, "hide_session") {
+		t.Fatalf("agent session was not canceled as terminal state: %#v", canceled.Session)
+	}
+}
+
 func TestCampaignPlanDraftInheritsCampaignAccountScopeWithoutSideEffects(t *testing.T) {
 	router, handler := testWorkspaceRouterWithHandler()
 	campaignBody := bytes.NewBufferString(`{
@@ -2312,6 +3389,69 @@ func findMediaPlatformForTest(items []model.MediaPlatform, id string) (model.Med
 	return model.MediaPlatform{}, false
 }
 
+func TestAdminUpdateAIConfigSupportsGeminiEmbeddingProvider(t *testing.T) {
+	router, handler := testWorkspaceRouterWithHandler()
+	body := bytes.NewBufferString(`{
+		"provider": "openai",
+		"openAIBaseUrl": "https://example.test/v1",
+		"openAIModel": "gpt-test",
+		"openAIAPIKey": "sk-test",
+		"embeddingProvider": "gemini",
+		"embeddingModel": "gemini-embedding-2",
+		"embeddingDimensions": 1536,
+		"embeddingApiKey": "gemini-test-key",
+		"requestTimeoutSeconds": 60
+	}`)
+	req := httptest.NewRequest(http.MethodPut, "/api/admin/ai-config", body)
+	req.Header.Set("Authorization", "Bearer demo-token")
+	req.Header.Set("Content-Type", "application/json")
+
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d, body = %s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+
+	var response ai.PublicConfig
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if response.EmbeddingProvider != ai.ProviderGemini ||
+		response.EmbeddingModel != "gemini-embedding-2" ||
+		response.EmbeddingDimensions != 1536 ||
+		!response.EmbeddingAPIKeyConfigured ||
+		response.EmbeddingAPIKeyPreview == "" ||
+		response.EmbeddingAPIKeyPreview == "gemini-test-key" {
+		t.Fatalf("unexpected embedding config response: %#v", response)
+	}
+	if snapshot := handler.aiConfig.Snapshot(); snapshot.GeminiAPIKey != "gemini-test-key" {
+		t.Fatalf("runtime Gemini API key = %q, want saved key", snapshot.GeminiAPIKey)
+	}
+
+	clearBody := bytes.NewBufferString(`{
+		"provider": "openai",
+		"openAIBaseUrl": "https://example.test/v1",
+		"openAIModel": "gpt-test",
+		"embeddingProvider": "gemini",
+		"embeddingModel": "gemini-embedding-2",
+		"embeddingDimensions": 1536,
+		"requestTimeoutSeconds": 60,
+		"clearEmbeddingAPIKey": true
+	}`)
+	clearReq := httptest.NewRequest(http.MethodPut, "/api/admin/ai-config", clearBody)
+	clearReq.Header.Set("Authorization", "Bearer demo-token")
+	clearReq.Header.Set("Content-Type", "application/json")
+
+	clearRec := httptest.NewRecorder()
+	router.ServeHTTP(clearRec, clearReq)
+	if clearRec.Code != http.StatusOK {
+		t.Fatalf("clear status = %d, want %d, body = %s", clearRec.Code, http.StatusOK, clearRec.Body.String())
+	}
+	if snapshot := handler.aiConfig.Snapshot(); snapshot.GeminiAPIKey != "" {
+		t.Fatalf("runtime Gemini API key = %q, want cleared", snapshot.GeminiAPIKey)
+	}
+}
+
 func TestAdminManagePlatformKnowledgeMarketplace(t *testing.T) {
 	router := testWorkspaceRouter()
 	baseBody := bytes.NewBufferString(`{
@@ -2533,6 +3673,73 @@ func TestCreateKnowledgeAssetFromJSONProcessesText(t *testing.T) {
 	router.ServeHTTP(chunkRec, chunkReq)
 	if chunkRec.Code != http.StatusOK {
 		t.Fatalf("list chunks status = %d, want %d, body = %s", chunkRec.Code, http.StatusOK, chunkRec.Body.String())
+	}
+}
+
+func TestRebuildKnowledgeBaseEmbeddingsRequiresConfiguredProvider(t *testing.T) {
+	router := testWorkspaceRouter()
+	req := httptest.NewRequest(http.MethodPost, "/api/knowledge-bases/kb_brand/embeddings/rebuild", bytes.NewBufferString(`{}`))
+	req.Header.Set("Authorization", "Bearer demo-token")
+	req.Header.Set("X-Workspace-ID", "wks_acme")
+	req.Header.Set("Content-Type", "application/json")
+
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want %d, body = %s", rec.Code, http.StatusConflict, rec.Body.String())
+	}
+}
+
+func TestCreateKnowledgeAssetDoesNotAutoEmbedBasicChunksWhenProviderConfigured(t *testing.T) {
+	embeddingServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatalf("basic knowledge upload should not call embedding provider, got %s", r.URL.Path)
+	}))
+	defer embeddingServer.Close()
+
+	handler := NewWorkspaceHandler(nil, ai.NewRuntimeConfig(ai.Config{
+		Provider:            ai.ProviderMock,
+		EmbeddingProvider:   ai.ProviderOpenAI,
+		EmbeddingModel:      "text-embedding-3-small",
+		EmbeddingDimensions: 3,
+		OpenAIAPIKey:        "test-key",
+		OpenAIBaseURL:       embeddingServer.URL,
+	}))
+	handler.browserLogin = fakeBrowserLoginService{}
+	router := testRouterForHandler(handler)
+
+	body := bytes.NewBufferString(`{
+		"knowledgeBaseIds": ["kb_brand"],
+		"title": "基础拆分素材",
+		"text": "普通上传只需要生成基础知识片段，不应自动写入向量索引。",
+		"mimeType": "text/markdown",
+		"originalFilename": "basic-chunks.md"
+	}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/knowledge-assets", body)
+	req.Header.Set("Authorization", "Bearer demo-token")
+	req.Header.Set("X-Workspace-ID", "wks_acme")
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create asset status = %d, want %d, body = %s", rec.Code, http.StatusCreated, rec.Body.String())
+	}
+	var response struct {
+		Asset  model.KnowledgeAsset   `json:"asset"`
+		Chunks []model.KnowledgeChunk `json:"chunks"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatalf("unmarshal asset response: %v", err)
+	}
+	if len(response.Chunks) == 0 {
+		t.Fatal("created chunks should not be empty")
+	}
+	chunks := listKnowledgeAssetChunksForTest(t, router, response.Asset.ID)
+	if len(chunks) == 0 || chunks[0].EmbeddingStatus != "disabled" || chunks[0].EmbeddingModel != "" || chunks[0].EmbeddingDimensions != 0 {
+		t.Fatalf("basic chunk embedding state = %#v, want disabled with no model/dimensions", chunks)
+	}
+	tasks := listKnowledgeAssetTasksForTest(t, router, response.Asset.ID)
+	if hasKnowledgeTaskWithStatuses(tasks, "embedding_rebuild", []string{"queued", "running", "succeeded", "failed"}) {
+		t.Fatalf("basic upload should not create embedding task: %#v", tasks)
 	}
 }
 
@@ -3022,6 +4229,9 @@ func TestCreateKnowledgeAssetAIEnhancementForVIP(t *testing.T) {
 	if len(response.Chunks) == 0 {
 		t.Fatal("default chunks should be returned")
 	}
+	if response.Chunks[0].EmbeddingStatus != "disabled" {
+		t.Fatalf("default chunk embeddingStatus = %s, want disabled", response.Chunks[0].EmbeddingStatus)
+	}
 	if bytes.Contains([]byte(response.Asset.ExtractedText), []byte("### 使用边界")) || knowledgeChunksContain(response.Chunks, "仅使用上方已确认信息") {
 		t.Fatalf("POST response waited for AI-enhanced markdown: asset=%s chunks=%#v", response.Asset.ExtractedText, response.Chunks)
 	}
@@ -3055,6 +4265,63 @@ func TestCreateKnowledgeAssetAIEnhancementForVIP(t *testing.T) {
 	if !knowledgeChunksSearchTextContain(finalChunks, "品牌与产品资料") ||
 		!knowledgeChunksSearchTextContain(finalChunks, "使用边界") {
 		t.Fatalf("searchText missing base name or enhanced content: %#v", finalChunks)
+	}
+}
+
+func TestAIEnhancedKnowledgeAssetAutoEmbedsReplacedChunksWhenProviderConfigured(t *testing.T) {
+	embeddingServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/embeddings" {
+			t.Fatalf("embedding path = %s, want /embeddings", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"model":"text-embedding-3-small","data":[{"embedding":[0.21,0.32,0.43]}],"usage":{"input_tokens":4,"total_tokens":4}}`))
+	}))
+	defer embeddingServer.Close()
+
+	handler := NewWorkspaceHandler(nil, ai.NewRuntimeConfig(ai.Config{
+		Provider:            ai.ProviderMock,
+		EmbeddingProvider:   ai.ProviderOpenAI,
+		EmbeddingModel:      "text-embedding-3-small",
+		EmbeddingDimensions: 3,
+		OpenAIAPIKey:        "test-key",
+		OpenAIBaseURL:       embeddingServer.URL,
+	}))
+	handler.browserLogin = fakeBrowserLoginService{}
+	router := testRouterForHandler(handler)
+
+	body := bytes.NewBufferString(`{
+		"knowledgeBaseIds": ["kb_brand"],
+		"title": "增强后向量化素材",
+		"text": "客户通过内容矩阵提升线索质量，并建立稳定复盘机制。",
+		"mimeType": "text/markdown",
+		"originalFilename": "enhanced-auto-embed.md",
+		"aiEnhancementEnabled": true
+	}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/knowledge-assets", body)
+	req.Header.Set("Authorization", "Bearer demo-token")
+	req.Header.Set("X-Workspace-ID", "wks_acme")
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create asset status = %d, want %d, body = %s", rec.Code, http.StatusCreated, rec.Body.String())
+	}
+
+	var response struct {
+		Asset model.KnowledgeAsset `json:"asset"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatalf("unmarshal asset response: %v", err)
+	}
+	_ = waitForKnowledgeTaskStatus(t, router, response.Asset.ID, "ai_enhance", "succeeded")
+	_ = waitForKnowledgeTaskStatus(t, router, response.Asset.ID, "embedding_rebuild", "succeeded")
+
+	chunks := listKnowledgeAssetChunksForTest(t, router, response.Asset.ID)
+	if len(chunks) == 0 || chunks[0].EmbeddingStatus != "ready" || chunks[0].EmbeddingDimensions != 3 {
+		t.Fatalf("enhanced chunk embedding state = %#v, want ready/3", chunks)
+	}
+	if !knowledgeChunksContain(chunks, "仅使用上方已确认信息") {
+		t.Fatalf("expected enhanced chunks after embedding: %#v", chunks)
 	}
 }
 

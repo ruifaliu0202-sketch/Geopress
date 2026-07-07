@@ -31,4 +31,5 @@ export type NavItem = {
   key: ViewKey;
   label: string;
   icon: ReactNode;
+  group?: string;
 };
