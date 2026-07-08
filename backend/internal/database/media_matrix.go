@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"time"
 
+	"geopress/backend/internal/domain"
 	"geopress/backend/internal/model"
 )
 
@@ -575,6 +576,7 @@ func saveMediaAccountTx(ctx context.Context, execer interface {
 	for key, value := range item.CredentialMeta {
 		credentials[key] = value
 	}
+	credentials["connectMethodId"] = item.ConnectMethodID
 	credentials["loginMethod"] = item.LoginMethod
 	credentialsJSON, err := json.Marshal(credentials)
 	if err != nil {
@@ -1138,10 +1140,15 @@ func hydrateMediaAccountFromStorage(
 	nextSyncAt sql.NullTime,
 ) {
 	item.CredentialMeta = decodeStringMap(credentials)
+	item.ConnectMethodID = item.CredentialMeta["connectMethodId"]
 	item.LoginMethod = item.CredentialMeta["loginMethod"]
 	if item.LoginMethod == "" {
-		item.LoginMethod = "manual"
+		item.LoginMethod = domain.LoginMethodForConnectMethodID(item.ConnectMethodID)
 	}
+	if item.ConnectMethodID == "" {
+		item.ConnectMethodID = defaultConnectMethodIDForLoginMethod(item.LoginMethod)
+	}
+	delete(item.CredentialMeta, "connectMethodId")
 	delete(item.CredentialMeta, "loginMethod")
 	item.ContentCategories = decodeStringSlice(contentCategories)
 	item.AuthorizationScopes = decodeStringSlice(authorizationScopes)
@@ -1250,6 +1257,19 @@ func defaultString(value string, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+func defaultConnectMethodIDForLoginMethod(value string) string {
+	switch value {
+	case "qr":
+		return "qr_browser"
+	case "phone":
+		return "phone_sms_browser"
+	case "api":
+		return "api_token"
+	default:
+		return "manual_publish"
+	}
 }
 
 func jsonText(value map[string]any) (string, error) {

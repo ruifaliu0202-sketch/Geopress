@@ -264,6 +264,7 @@ type MediaAccount struct {
 	PlatformID          string            `json:"platformId"`
 	Name                string            `json:"name"`
 	ExternalID          string            `json:"externalId"`
+	ConnectMethodID     string            `json:"connectMethodId"`
 	LoginMethod         string            `json:"loginMethod"`
 	CredentialMeta      map[string]string `json:"credentialMeta,omitempty"`
 	Status              string            `json:"status"`

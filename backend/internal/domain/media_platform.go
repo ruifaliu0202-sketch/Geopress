@@ -88,8 +88,22 @@ type ConnectorCapabilityContract struct {
 	Notes          string                  `json:"notes,omitempty"`
 }
 
+type ConnectMethod struct {
+	ID             string                  `json:"id"`
+	Label          string                  `json:"label"`
+	Description    string                  `json:"description,omitempty"`
+	Type           AuthorizationMethod     `json:"type"`
+	Mode           ConnectorCapabilityMode `json:"mode"`
+	Recommended    bool                    `json:"recommended,omitempty"`
+	RequiredFields []string                `json:"requiredFields"`
+	Unlocks        []ConnectorCapability   `json:"unlocks"`
+	Notes          string                  `json:"notes,omitempty"`
+	RateLimit      ConnectorRateLimit      `json:"rateLimit,omitempty"`
+}
+
 type MediaPlatformCapabilities struct {
 	AuthorizationMethods []AuthorizationMethod         `json:"authorizationMethods"`
+	ConnectMethods       []ConnectMethod               `json:"connectMethods"`
 	PublishModes         []PublishMode                 `json:"publishModes"`
 	ContentFormats       []string                      `json:"contentFormats"`
 	Capabilities         []ConnectorCapabilityContract `json:"capabilities"`
@@ -98,6 +112,13 @@ type MediaPlatformCapabilities struct {
 
 func (caps MediaPlatformCapabilities) WithDefaults() MediaPlatformCapabilities {
 	caps.AuthorizationMethods = uniqueAuthorizationMethods(caps.AuthorizationMethods)
+	caps.ConnectMethods = normalizeConnectMethods(caps.ConnectMethods)
+	if len(caps.AuthorizationMethods) == 0 && len(caps.ConnectMethods) > 0 {
+		caps.AuthorizationMethods = authorizationMethodsFromConnectMethods(caps.ConnectMethods)
+	}
+	if len(caps.ConnectMethods) == 0 {
+		caps.ConnectMethods = defaultConnectMethodsForAuthorization(caps.AuthorizationMethods)
+	}
 	caps.PublishModes = uniquePublishModes(caps.PublishModes)
 	caps.ContentFormats = uniqueStrings(caps.ContentFormats)
 	caps.Capabilities = normalizeCapabilityContracts(caps.Capabilities)
@@ -109,6 +130,7 @@ func (caps MediaPlatformCapabilities) WithDefaults() MediaPlatformCapabilities {
 
 func (caps MediaPlatformCapabilities) IsZero() bool {
 	return len(caps.AuthorizationMethods) == 0 &&
+		len(caps.ConnectMethods) == 0 &&
 		len(caps.PublishModes) == 0 &&
 		len(caps.ContentFormats) == 0 &&
 		len(caps.Capabilities) == 0 &&
@@ -127,8 +149,31 @@ func (caps MediaPlatformCapabilities) HasCapability(name ConnectorCapability) bo
 func DefaultXiaohongshuCapabilities() MediaPlatformCapabilities {
 	return MediaPlatformCapabilities{
 		AuthorizationMethods: []AuthorizationMethod{AuthorizationMethodQRLogin},
-		PublishModes:         []PublishMode{PublishModeManual, PublishModeBrowser},
-		ContentFormats:       []string{"article", "image"},
+		ConnectMethods: []ConnectMethod{
+			{
+				ID:             "qr_browser",
+				Label:          "扫码登录",
+				Description:    "使用平台 App 扫码确认，由 Geopress 托管浏览器登录态。",
+				Type:           AuthorizationMethodQRLogin,
+				Mode:           ConnectorCapabilityModeBrowser,
+				Recommended:    true,
+				RequiredFields: []string{},
+				Unlocks:        []ConnectorCapability{ConnectorCapabilityAuthorization, ConnectorCapabilityContentPublish},
+				Notes:          "不保存动态平台请求头，失败时保留人工发布确认路径。",
+			},
+			{
+				ID:             "manual_publish",
+				Label:          "手动发布",
+				Description:    "只创建渠道账号资产，系统生成发布包，由用户复制到平台后台。",
+				Type:           AuthorizationMethodManualOnly,
+				Mode:           ConnectorCapabilityModeManual,
+				RequiredFields: []string{},
+				Unlocks:        []ConnectorCapability{ConnectorCapabilityManualPublish},
+				Notes:          "适合暂不希望保存浏览器登录态或账号风控较高的场景。",
+			},
+		},
+		PublishModes:   []PublishMode{PublishModeManual, PublishModeBrowser},
+		ContentFormats: []string{"article", "image"},
 		Capabilities: []ConnectorCapabilityContract{
 			{
 				Name:           ConnectorCapabilityAuthorization,
@@ -200,6 +245,7 @@ func LegacyCapabilities(supportsArticle, supportsImage, supportsScheduling bool,
 
 	return MediaPlatformCapabilities{
 		AuthorizationMethods: authorizationMethods,
+		ConnectMethods:       defaultConnectMethodsForAuthorization(authorizationMethods),
 		PublishModes:         publishModes,
 		ContentFormats:       contentFormats,
 		Capabilities: []ConnectorCapabilityContract{
@@ -230,6 +276,160 @@ func connectorModeForAuthorization(methods []AuthorizationMethod) ConnectorCapab
 		}
 	}
 	return ConnectorCapabilityModeManual
+}
+
+func ConnectMethodByID(methods []ConnectMethod, id string) (ConnectMethod, bool) {
+	for _, method := range methods {
+		if method.ID == id {
+			return method, true
+		}
+	}
+	return ConnectMethod{}, false
+}
+
+func LoginMethodForConnectMethod(method ConnectMethod) string {
+	switch method.Type {
+	case AuthorizationMethodQRLogin:
+		return "qr"
+	case AuthorizationMethodPhoneSMS:
+		return "phone"
+	case AuthorizationMethodOAuth, AuthorizationMethodAPIToken:
+		return "api"
+	default:
+		return "manual"
+	}
+}
+
+func LoginMethodForConnectMethodID(id string) string {
+	switch id {
+	case "qr_browser":
+		return "qr"
+	case "phone_sms_browser":
+		return "phone"
+	case "oauth", "api_token":
+		return "api"
+	default:
+		return "manual"
+	}
+}
+
+func normalizeConnectMethods(items []ConnectMethod) []ConnectMethod {
+	if len(items) == 0 {
+		return []ConnectMethod{}
+	}
+	seen := map[string]bool{}
+	normalized := make([]ConnectMethod, 0, len(items))
+	for _, item := range items {
+		if item.ID == "" || seen[item.ID] || !supportedAuthorizationMethods[item.Type] {
+			continue
+		}
+		if !supportedConnectorCapabilityModes[item.Mode] {
+			item.Mode = connectorModeForAuthorization([]AuthorizationMethod{item.Type})
+		}
+		item.RequiredFields = uniqueStrings(item.RequiredFields)
+		item.Unlocks = uniqueConnectorCapabilities(item.Unlocks)
+		if item.Label == "" {
+			item.Label = connectMethodLabel(item.Type, item.Mode)
+		}
+		seen[item.ID] = true
+		normalized = append(normalized, item)
+	}
+	return normalized
+}
+
+func authorizationMethodsFromConnectMethods(items []ConnectMethod) []AuthorizationMethod {
+	methods := make([]AuthorizationMethod, 0, len(items))
+	for _, item := range items {
+		methods = append(methods, item.Type)
+	}
+	return uniqueAuthorizationMethods(methods)
+}
+
+func defaultConnectMethodsForAuthorization(methods []AuthorizationMethod) []ConnectMethod {
+	if len(methods) == 0 {
+		return []ConnectMethod{}
+	}
+	result := make([]ConnectMethod, 0, len(methods))
+	for _, method := range methods {
+		switch method {
+		case AuthorizationMethodQRLogin:
+			result = append(result, ConnectMethod{
+				ID:             "qr_browser",
+				Label:          "扫码登录",
+				Description:    "使用平台 App 扫码确认，由 Geopress 托管浏览器登录态。",
+				Type:           AuthorizationMethodQRLogin,
+				Mode:           ConnectorCapabilityModeBrowser,
+				Recommended:    len(result) == 0,
+				RequiredFields: []string{},
+				Unlocks:        []ConnectorCapability{ConnectorCapabilityAuthorization, ConnectorCapabilityContentPublish},
+			})
+		case AuthorizationMethodPhoneSMS:
+			result = append(result, ConnectMethod{
+				ID:             "phone_sms_browser",
+				Label:          "手机号验证码",
+				Description:    "在 Geopress 托管浏览器中提交手机号、图形验证码和短信验证码。",
+				Type:           AuthorizationMethodPhoneSMS,
+				Mode:           ConnectorCapabilityModeBrowser,
+				Recommended:    len(result) == 0,
+				RequiredFields: []string{"phoneNumber"},
+				Unlocks:        []ConnectorCapability{ConnectorCapabilityAuthorization, ConnectorCapabilityContentPublish},
+			})
+		case AuthorizationMethodOAuth:
+			result = append(result, ConnectMethod{
+				ID:             "oauth",
+				Label:          "OAuth 授权",
+				Description:    "跳转平台官方授权页后回到 Geopress。",
+				Type:           AuthorizationMethodOAuth,
+				Mode:           ConnectorCapabilityModeAPI,
+				Recommended:    len(result) == 0,
+				RequiredFields: []string{},
+				Unlocks:        []ConnectorCapability{ConnectorCapabilityAuthorization, ConnectorCapabilityContentPublish, ConnectorCapabilityProfileSync},
+			})
+		case AuthorizationMethodAPIToken:
+			result = append(result, ConnectMethod{
+				ID:             "api_token",
+				Label:          "API Token",
+				Description:    "使用平台后台生成的接口令牌连接。",
+				Type:           AuthorizationMethodAPIToken,
+				Mode:           ConnectorCapabilityModeAPI,
+				Recommended:    len(result) == 0,
+				RequiredFields: []string{"apiToken"},
+				Unlocks:        []ConnectorCapability{ConnectorCapabilityAuthorization, ConnectorCapabilityContentPublish, ConnectorCapabilityProfileSync},
+			})
+		case AuthorizationMethodManualOnly:
+			result = append(result, ConnectMethod{
+				ID:             "manual_publish",
+				Label:          "手动发布",
+				Description:    "只创建渠道账号资产，系统生成发布包，由用户复制到平台后台。",
+				Type:           AuthorizationMethodManualOnly,
+				Mode:           ConnectorCapabilityModeManual,
+				Recommended:    len(result) == 0,
+				RequiredFields: []string{},
+				Unlocks:        []ConnectorCapability{ConnectorCapabilityManualPublish},
+			})
+		}
+	}
+	return normalizeConnectMethods(result)
+}
+
+func connectMethodLabel(method AuthorizationMethod, mode ConnectorCapabilityMode) string {
+	switch method {
+	case AuthorizationMethodQRLogin:
+		return "扫码登录"
+	case AuthorizationMethodPhoneSMS:
+		return "手机号验证码"
+	case AuthorizationMethodOAuth:
+		return "OAuth 授权"
+	case AuthorizationMethodAPIToken:
+		return "API Token"
+	case AuthorizationMethodManualOnly:
+		return "手动发布"
+	default:
+		if mode == ConnectorCapabilityModeManual {
+			return "手动连接"
+		}
+		return string(method)
+	}
 }
 
 func normalizeCapabilityContracts(items []ConnectorCapabilityContract) []ConnectorCapabilityContract {
@@ -285,6 +485,22 @@ func uniquePublishModes(values []PublishMode) []PublishMode {
 	result := make([]PublishMode, 0, len(values))
 	for _, value := range values {
 		if value == "" || seen[value] || !supportedPublishModes[value] {
+			continue
+		}
+		seen[value] = true
+		result = append(result, value)
+	}
+	return result
+}
+
+func uniqueConnectorCapabilities(values []ConnectorCapability) []ConnectorCapability {
+	if len(values) == 0 {
+		return []ConnectorCapability{}
+	}
+	seen := map[ConnectorCapability]bool{}
+	result := make([]ConnectorCapability, 0, len(values))
+	for _, value := range values {
+		if value == "" || seen[value] || !supportedConnectorCapabilities[value] {
 			continue
 		}
 		seen[value] = true

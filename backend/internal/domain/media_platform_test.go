@@ -17,6 +17,9 @@ func TestDefaultXiaohongshuCapabilities(t *testing.T) {
 	if len(caps.AuthorizationMethods) != 1 || caps.AuthorizationMethods[0] != AuthorizationMethodQRLogin {
 		t.Fatalf("authorization methods = %#v, want qr_login", caps.AuthorizationMethods)
 	}
+	if len(caps.ConnectMethods) == 0 || caps.ConnectMethods[0].ID != "qr_browser" {
+		t.Fatalf("connect methods = %#v, want qr_browser first", caps.ConnectMethods)
+	}
 }
 
 func TestLegacyCapabilitiesFromOldMediaPlatformFields(t *testing.T) {
@@ -31,6 +34,9 @@ func TestLegacyCapabilitiesFromOldMediaPlatformFields(t *testing.T) {
 	if len(caps.PublishModes) != 2 || caps.PublishModes[1] != PublishModeAPI {
 		t.Fatalf("publish modes = %#v, want manual and api", caps.PublishModes)
 	}
+	if len(caps.ConnectMethods) == 0 || caps.ConnectMethods[0].ID != "qr_browser" {
+		t.Fatalf("legacy connect methods = %#v, want qr_browser", caps.ConnectMethods)
+	}
 	if len(caps.ContentFormats) != 1 || caps.ContentFormats[0] != "article" {
 		t.Fatalf("content formats = %#v, want article", caps.ContentFormats)
 	}
@@ -39,8 +45,13 @@ func TestLegacyCapabilitiesFromOldMediaPlatformFields(t *testing.T) {
 func TestCapabilitiesWithDefaultsFiltersUnknownValues(t *testing.T) {
 	caps := MediaPlatformCapabilities{
 		AuthorizationMethods: []AuthorizationMethod{AuthorizationMethodQRLogin, AuthorizationMethod("unknown"), AuthorizationMethodQRLogin},
-		PublishModes:         []PublishMode{PublishModeManual, PublishMode("unknown"), PublishModeManual},
-		ContentFormats:       []string{"article", "", "article"},
+		ConnectMethods: []ConnectMethod{
+			{ID: "qr_browser", Type: AuthorizationMethodQRLogin, Mode: ConnectorCapabilityModeBrowser},
+			{ID: "bad", Type: AuthorizationMethod("unknown"), Mode: ConnectorCapabilityModeBrowser},
+			{ID: "qr_browser", Type: AuthorizationMethodQRLogin, Mode: ConnectorCapabilityModeBrowser},
+		},
+		PublishModes:   []PublishMode{PublishModeManual, PublishMode("unknown"), PublishModeManual},
+		ContentFormats: []string{"article", "", "article"},
 		Capabilities: []ConnectorCapabilityContract{
 			{Name: ConnectorCapabilityAuthorization, Enabled: true},
 			{Name: ConnectorCapabilityAuthorization, Enabled: true, Mode: ConnectorCapabilityModeAPI},
@@ -50,6 +61,9 @@ func TestCapabilitiesWithDefaultsFiltersUnknownValues(t *testing.T) {
 
 	if len(caps.AuthorizationMethods) != 1 || caps.AuthorizationMethods[0] != AuthorizationMethodQRLogin {
 		t.Fatalf("authorization methods = %#v, want one qr_login", caps.AuthorizationMethods)
+	}
+	if len(caps.ConnectMethods) != 1 || caps.ConnectMethods[0].ID != "qr_browser" {
+		t.Fatalf("connect methods = %#v, want one qr_browser", caps.ConnectMethods)
 	}
 	if len(caps.PublishModes) != 1 || caps.PublishModes[0] != PublishModeManual {
 		t.Fatalf("publish modes = %#v, want one manual", caps.PublishModes)

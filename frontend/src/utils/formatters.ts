@@ -50,12 +50,28 @@ export function supportsBrowserLogin(platformTypeValue?: string) {
   return platformTypeValue === 'xiaohongshu' || platformTypeValue === 'netease' || platformTypeValue === 'toutiao' || platformTypeValue === 'sohu';
 }
 
+export function platformConnectMethods(platform?: MediaPlatform | null) {
+  return platform?.capabilities?.connectMethods ?? [];
+}
+
+export function platformConnectMethod(platform: MediaPlatform | null | undefined, methodId?: string) {
+  return platformConnectMethods(platform).find((method) => method.id === methodId) ?? null;
+}
+
+export function connectMethodLabel(platform: MediaPlatform | null | undefined, methodId?: string, fallbackLoginMethod?: string) {
+  const method = platformConnectMethod(platform, methodId);
+  if (method) {
+    return method.label;
+  }
+  return loginMethodLabel(fallbackLoginMethod);
+}
+
 export function supportsInteractiveLogin(platform?: MediaPlatform | null) {
-  return Boolean(platform?.credentialFields.includes('phoneNumber') || platform?.capabilities?.authorizationMethods?.includes('phone_sms'));
+  return platformConnectMethods(platform).some((method) => method.id === 'phone_sms_browser' || method.type === 'phone_sms');
 }
 
 export function supportsMediaAccountLogin(platform?: MediaPlatform | null) {
-  return supportsBrowserLogin(platform?.type) || supportsInteractiveLogin(platform);
+  return platformConnectMethods(platform).some((method) => method.mode === 'browser') || supportsBrowserLogin(platform?.type) || supportsInteractiveLogin(platform);
 }
 
 export function loginMethodLabel(value?: string) {

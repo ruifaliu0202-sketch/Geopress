@@ -146,6 +146,7 @@ type createMediaAccountRequest struct {
 	PlatformID          string         `json:"platformId"`
 	Name                string         `json:"name"`
 	ExternalID          string         `json:"externalId"`
+	ConnectMethodID     string         `json:"connectMethodId"`
 	LoginMethod         string         `json:"loginMethod"`
 	PhoneNumber         string         `json:"phoneNumber"`
 	AccountGroup        string         `json:"accountGroup"`
@@ -535,6 +536,7 @@ func NewWorkspaceHandlerWithError(db *database.DB, aiConfig *ai.RuntimeConfig) (
 				PlatformID:          "plt_xiaohongshu",
 				Name:                "Acme 小红书",
 				ExternalID:          "AcmeGrowth",
+				ConnectMethodID:     "qr_browser",
 				LoginMethod:         "qr",
 				CredentialMeta:      map[string]string{},
 				Status:              "pending_login",
@@ -557,6 +559,7 @@ func NewWorkspaceHandlerWithError(db *database.DB, aiConfig *ai.RuntimeConfig) (
 				PlatformID:          "plt_xiaohongshu",
 				Name:                "Ava 小红书",
 				ExternalID:          "AvaCreator",
+				ConnectMethodID:     "qr_browser",
 				LoginMethod:         "qr",
 				CredentialMeta:      map[string]string{},
 				Status:              "pending_login",
@@ -758,8 +761,31 @@ func defaultBrowserArticlePlatform(id string, name string, platformType string) 
 		CredentialFields:   []string{"qrLogin"},
 		Capabilities: domain.MediaPlatformCapabilities{
 			AuthorizationMethods: []domain.AuthorizationMethod{domain.AuthorizationMethodQRLogin},
-			PublishModes:         []domain.PublishMode{domain.PublishModeManual, domain.PublishModeBrowser},
-			ContentFormats:       []string{"article", "image"},
+			ConnectMethods: []domain.ConnectMethod{
+				{
+					ID:             "qr_browser",
+					Label:          "扫码登录",
+					Description:    "使用平台 App 扫码确认，由 Geopress 托管浏览器登录态。",
+					Type:           domain.AuthorizationMethodQRLogin,
+					Mode:           domain.ConnectorCapabilityModeBrowser,
+					Recommended:    true,
+					RequiredFields: []string{},
+					Unlocks:        []domain.ConnectorCapability{domain.ConnectorCapabilityAuthorization, domain.ConnectorCapabilityContentPublish},
+					Notes:          "适合需要自动发布和账号资料同步的官方账号。",
+				},
+				{
+					ID:             "manual_publish",
+					Label:          "手动发布",
+					Description:    "只创建渠道账号资产，系统生成发布包，由用户复制到平台后台。",
+					Type:           domain.AuthorizationMethodManualOnly,
+					Mode:           domain.ConnectorCapabilityModeManual,
+					RequiredFields: []string{},
+					Unlocks:        []domain.ConnectorCapability{domain.ConnectorCapabilityManualPublish},
+					Notes:          "适合账号风控较高或暂不保存浏览器登录态的场景。",
+				},
+			},
+			PublishModes:   []domain.PublishMode{domain.PublishModeManual, domain.PublishModeBrowser},
+			ContentFormats: []string{"article", "image"},
 			Capabilities: []domain.ConnectorCapabilityContract{
 				{
 					Name:           domain.ConnectorCapabilityAuthorization,
@@ -787,6 +813,29 @@ func defaultPhoneSMSBrowserArticlePlatform(id string, name string, platformType 
 	platform := defaultBrowserArticlePlatform(id, name, platformType)
 	platform.CredentialFields = []string{"phoneNumber"}
 	platform.Capabilities.AuthorizationMethods = []domain.AuthorizationMethod{domain.AuthorizationMethodPhoneSMS}
+	platform.Capabilities.ConnectMethods = []domain.ConnectMethod{
+		{
+			ID:             "phone_sms_browser",
+			Label:          "手机号验证码",
+			Description:    "通过托管浏览器进入平台登录页，用户在 Geopress 中提交手机号、图形验证码和短信验证码。",
+			Type:           domain.AuthorizationMethodPhoneSMS,
+			Mode:           domain.ConnectorCapabilityModeBrowser,
+			Recommended:    true,
+			RequiredFields: []string{"phoneNumber"},
+			Unlocks:        []domain.ConnectorCapability{domain.ConnectorCapabilityAuthorization, domain.ConnectorCapabilityContentPublish},
+			Notes:          "验证码只用于本次登录流程，不作为长期凭证保存。",
+		},
+		{
+			ID:             "manual_publish",
+			Label:          "手动发布",
+			Description:    "只创建渠道账号资产，系统生成发布包，由用户复制到平台后台。",
+			Type:           domain.AuthorizationMethodManualOnly,
+			Mode:           domain.ConnectorCapabilityModeManual,
+			RequiredFields: []string{},
+			Unlocks:        []domain.ConnectorCapability{domain.ConnectorCapabilityManualPublish},
+			Notes:          "适合账号风控较高或暂不保存浏览器登录态的场景。",
+		},
+	}
 	for index := range platform.Capabilities.Capabilities {
 		if platform.Capabilities.Capabilities[index].Name == domain.ConnectorCapabilityAuthorization {
 			platform.Capabilities.Capabilities[index].Notes = "通过服务端托管浏览器完成手机号短信验证码登录；验证码由用户在前端输入，不保存短信验证码。"
@@ -1600,49 +1649,46 @@ func (h *WorkspaceHandler) CreateMediaAccount(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "media platform is not enabled"})
 		return
 	}
+	platform.EnsureCapabilities()
 
-	// 平台能力先从账号绑定方式收敛：小红书等 QR 平台不接受普通用户绕过受支持的授权路径。
 	phoneNumber, phoneOK := cleanPhoneNumber(req.PhoneNumber)
 	if !phoneOK {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "phoneNumber is invalid"})
 		return
 	}
 
-	requiresPhone := platformRequiresCredential(platform, "phoneNumber")
-	requiresQR := platformRequiresCredential(platform, "qrLogin")
-	loginMethod := strings.TrimSpace(strings.ToLower(req.LoginMethod))
-	if loginMethod == "" {
-		if requiresQR {
-			loginMethod = "qr"
-		} else if phoneNumber != "" || requiresPhone {
-			loginMethod = "phone"
-		} else {
-			loginMethod = "manual"
+	connectMethodID := strings.TrimSpace(req.ConnectMethodID)
+	if connectMethodID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "connectMethodId is required"})
+		return
+	}
+	connectMethod, methodOK := domain.ConnectMethodByID(platform.Capabilities.ConnectMethods, connectMethodID)
+	if !methodOK {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "connect method is not supported by this media platform"})
+		return
+	}
+	loginMethod := domain.LoginMethodForConnectMethod(connectMethod)
+	for _, field := range connectMethod.RequiredFields {
+		if field == "phoneNumber" && phoneNumber == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "phoneNumber is required for this connect method"})
+			return
 		}
-	}
-	if loginMethod != "manual" && loginMethod != "phone" && loginMethod != "qr" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "loginMethod is invalid"})
-		return
-	}
-	if requiresQR && loginMethod != "qr" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "qr login is required for this media platform"})
-		return
-	}
-	if requiresPhone && loginMethod != "phone" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "phone login is required for this media platform"})
-		return
 	}
 	if loginMethod == "phone" && phoneNumber == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "phoneNumber is required for phone login"})
 		return
 	}
 
-	credentialMeta := map[string]string{}
+	credentialMeta := map[string]string{
+		"connectMethodId":   connectMethod.ID,
+		"connectMethodType": string(connectMethod.Type),
+		"connectMethodMode": string(connectMethod.Mode),
+	}
 	if loginMethod == "phone" && phoneNumber != "" {
 		credentialMeta["phoneNumber"] = phoneNumber
 	}
 	status := "connected"
-	if loginMethod == "phone" || loginMethod == "qr" {
+	if loginMethod == "phone" || loginMethod == "qr" || loginMethod == "api" {
 		status = "pending_login"
 	}
 
@@ -1652,6 +1698,7 @@ func (h *WorkspaceHandler) CreateMediaAccount(c *gin.Context) {
 		PlatformID:          platformID,
 		Name:                name,
 		ExternalID:          strings.TrimSpace(req.ExternalID),
+		ConnectMethodID:     connectMethod.ID,
 		LoginMethod:         loginMethod,
 		CredentialMeta:      credentialMeta,
 		Status:              status,

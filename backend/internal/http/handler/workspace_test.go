@@ -34,7 +34,7 @@ func TestCreateXiaohongshuMediaAccountWithQRLogin(t *testing.T) {
 		"platformId": "plt_xiaohongshu",
 		"name": "小红书账号",
 		"externalId": "xhs-demo",
-		"loginMethod": "qr"
+		"connectMethodId": "qr_browser"
 	}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/media-accounts", body)
 	req.Header.Set("Authorization", "Bearer demo-token")
@@ -3180,13 +3180,13 @@ func TestLoginRejectsWrongDemoPassword(t *testing.T) {
 	}
 }
 
-func TestCreateXiaohongshuMediaAccountRejectsPhoneLogin(t *testing.T) {
+func TestCreateMediaAccountRejectsUnsupportedConnectMethod(t *testing.T) {
 	router := testWorkspaceRouter()
 	body := bytes.NewBufferString(`{
 		"platformId": "plt_xiaohongshu",
 		"name": "小红书账号",
 		"externalId": "xhs-demo",
-		"loginMethod": "phone",
+		"connectMethodId": "phone_sms_browser",
 		"phoneNumber": "17864293035"
 	}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/media-accounts", body)
@@ -3254,7 +3254,7 @@ func TestDefaultManualMediaPlatformsSupportAccountBindingAndPrepare(t *testing.T
 		"platformId": "plt_toutiao",
 		"name": "头条号账号",
 		"externalId": "toutiao-demo",
-		"loginMethod": "qr"
+		"connectMethodId": "qr_browser"
 	}`)
 	accountReq := httptest.NewRequest(http.MethodPost, "/api/media-accounts", accountBody)
 	accountReq.Header.Set("Authorization", "Bearer demo-token")
@@ -5533,7 +5533,7 @@ func TestSohuPhoneSMSInteractiveLoginFlow(t *testing.T) {
 		"platformId": "plt_sohu",
 		"name": "搜狐号账号",
 		"externalId": "sohu-demo",
-		"loginMethod": "phone",
+		"connectMethodId": "phone_sms_browser",
 		"phoneNumber": "13800000000"
 	}`)
 	createReq := httptest.NewRequest(http.MethodPost, "/api/media-accounts", body)
@@ -5703,7 +5703,7 @@ func createXiaohongshuAccount(t *testing.T, router *gin.Engine) model.MediaAccou
 		"platformId": "plt_xiaohongshu",
 		"name": "小红书账号",
 		"externalId": "xhs-demo",
-		"loginMethod": "qr"
+		"connectMethodId": "qr_browser"
 	}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/media-accounts", body)
 	req.Header.Set("Authorization", "Bearer demo-token")
@@ -5730,7 +5730,7 @@ func createSohuPhoneAccount(t *testing.T, router *gin.Engine) model.MediaAccount
 		"platformId": "plt_sohu",
 		"name": "搜狐号账号",
 		"externalId": "sohu-demo",
-		"loginMethod": "phone",
+		"connectMethodId": "phone_sms_browser",
 		"phoneNumber": "13800000000"
 	}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/media-accounts", body)

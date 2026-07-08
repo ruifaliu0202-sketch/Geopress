@@ -16,6 +16,8 @@ export type ViewKey =
   | 'settings'
   | 'admin';
 
+export type WorkspaceModuleKey = 'home' | 'create' | 'publish' | 'library' | 'matrix' | 'settings';
+
 export type DialogKey =
   | 'knowledgeBase'
   | 'knowledgeAsset'
@@ -31,5 +33,8 @@ export type NavItem = {
   key: ViewKey;
   label: string;
   icon: ReactNode;
+  module?: WorkspaceModuleKey;
+  moduleLabel?: string;
+  order?: number;
   group?: string;
 };

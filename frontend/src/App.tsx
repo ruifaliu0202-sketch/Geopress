@@ -21,6 +21,7 @@ import {
 import AccountTreeOutlinedIcon from '@mui/icons-material/AccountTreeOutlined';
 import ArticleOutlinedIcon from '@mui/icons-material/ArticleOutlined';
 import AutorenewIcon from '@mui/icons-material/Autorenew';
+import AddIcon from '@mui/icons-material/Add';
 import DashboardOutlinedIcon from '@mui/icons-material/DashboardOutlined';
 import HelpOutlineIcon from '@mui/icons-material/HelpOutline';
 import KeyOutlinedIcon from '@mui/icons-material/KeyOutlined';
@@ -75,25 +76,28 @@ import {
 } from './theme';
 
 const navItems: NavItem[] = [
-  { key: 'overview', label: '概览', group: '开始', icon: <DashboardOutlinedIcon /> },
-  { key: 'generate', label: 'AI 创作', group: '内容生产', icon: <ArticleOutlinedIcon /> },
-  { key: 'knowledge', label: '知识库', group: '内容生产', icon: <PsychologyAltOutlinedIcon /> },
-  { key: 'contents', label: '内容', group: '内容生产', icon: <AccountTreeOutlinedIcon /> },
-  { key: 'skillPackages', label: '技能包', group: '内容生产', icon: <LocalMallOutlinedIcon /> },
-  { key: 'accounts', label: '媒体账号', group: '发布运营', icon: <KeyOutlinedIcon /> },
-  { key: 'mediaMatrix', label: '媒体矩阵', group: '发布运营', icon: <HubOutlinedIcon /> },
-  { key: 'schedules', label: '计划', group: '发布运营', icon: <ScheduleOutlinedIcon /> },
-  { key: 'jobs', label: '任务', group: '发布运营', icon: <PublishOutlinedIcon /> },
-  { key: 'campaigns', label: '战役', group: '增长项目', icon: <CampaignOutlinedIcon /> },
-  { key: 'creators', label: '达人合作', group: '增长项目', icon: <GroupsOutlinedIcon /> },
-  { key: 'brandCompliance', label: '品牌合规', group: '增长项目', icon: <PolicyOutlinedIcon /> },
-  { key: 'settings', label: '工作区', group: '系统/管理', icon: <SettingsOutlinedIcon /> },
+  { key: 'overview', label: '首页', module: 'home', moduleLabel: 'Home', group: 'Home', order: 10, icon: <DashboardOutlinedIcon /> },
+  { key: 'generate', label: 'AI 创作', module: 'create', moduleLabel: 'Create', group: 'Create', order: 20, icon: <ArticleOutlinedIcon /> },
+  { key: 'contents', label: '草稿内容', module: 'create', moduleLabel: 'Create', group: 'Create', order: 21, icon: <AccountTreeOutlinedIcon /> },
+  { key: 'campaigns', label: '战役 Agent', module: 'create', moduleLabel: 'Create', group: 'Create', order: 22, icon: <CampaignOutlinedIcon /> },
+  { key: 'skillPackages', label: '技能包', module: 'create', moduleLabel: 'Create', group: 'Create', order: 23, icon: <LocalMallOutlinedIcon /> },
+  { key: 'schedules', label: '发布计划', module: 'publish', moduleLabel: 'Publish', group: 'Publish', order: 30, icon: <ScheduleOutlinedIcon /> },
+  { key: 'jobs', label: '发布任务', module: 'publish', moduleLabel: 'Publish', group: 'Publish', order: 31, icon: <PublishOutlinedIcon /> },
+  { key: 'knowledge', label: '知识素材', module: 'library', moduleLabel: 'Library', group: 'Library', order: 40, icon: <PsychologyAltOutlinedIcon /> },
+  { key: 'mediaMatrix', label: '媒体矩阵', module: 'matrix', moduleLabel: 'Matrix', group: 'Matrix', order: 50, icon: <HubOutlinedIcon /> },
+  { key: 'creators', label: '达人合作', module: 'matrix', moduleLabel: 'Matrix', group: 'Matrix', order: 51, icon: <GroupsOutlinedIcon /> },
+  { key: 'accounts', label: '账号绑定', module: 'settings', moduleLabel: 'Settings', group: 'Settings', order: 60, icon: <KeyOutlinedIcon /> },
+  { key: 'brandCompliance', label: '品牌合规', module: 'settings', moduleLabel: 'Settings', group: 'Settings', order: 61, icon: <PolicyOutlinedIcon /> },
+  { key: 'settings', label: '工作区设置', module: 'settings', moduleLabel: 'Settings', group: 'Settings', order: 62, icon: <SettingsOutlinedIcon /> },
 ];
 
 const adminNavItem: NavItem = {
   key: 'admin',
   label: '平台后台',
-  group: '系统/管理',
+  module: 'settings',
+  moduleLabel: 'Settings',
+  group: 'Settings',
+  order: 63,
   icon: <ManageAccountsOutlinedIcon />,
 };
 
@@ -144,7 +148,7 @@ const workspaceTourSteps: OnboardingTourStep[] = [
     title: 'Step 6：绑定媒体账号',
     targetId: 'media-bind-account',
     placement: 'bottom',
-    content: '点击绑定账号，选择小红书平台。账号创建后，在账号列表里继续扫码完成连接。',
+    content: '点击绑定账号，选择渠道和连接方式。账号名称会先保存，随后在右侧连接面板完成扫码或验证码步骤。',
   },
   {
     id: 'generate',
@@ -791,6 +795,22 @@ function App({
               </IconButton>
             </Tooltip>
           )}
+          <Button
+            variant="contained"
+            startIcon={<AddIcon />}
+            onClick={() => setDialog('generate')}
+            data-tour-id="top-new-action"
+            sx={{
+              flex: '0 0 auto',
+              minWidth: { xs: 40, sm: 96 },
+              px: { xs: 1.25, sm: 1.75 },
+              '& .MuiButton-startIcon': { ml: 0, mr: { xs: 0, sm: 0.75 } },
+            }}
+          >
+            <Box component="span" sx={{ display: { xs: 'none', sm: 'inline' } }}>
+              新建
+            </Box>
+          </Button>
           <Stack sx={{ display: { xs: 'none', md: 'flex' }, minWidth: 0, maxWidth: 220 }}>
             <Typography variant="body2" fontWeight={700} noWrap>
               {user?.name ?? '用户'}

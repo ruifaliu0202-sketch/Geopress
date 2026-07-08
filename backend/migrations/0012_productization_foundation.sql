@@ -11,6 +11,44 @@ SET capabilities = jsonb_build_object(
             WHEN credential_fields @> '["qrLogin"]'::jsonb THEN '["qr_login"]'::jsonb
             ELSE '["manual_only"]'::jsonb
         END,
+    'connectMethods',
+        CASE
+            WHEN credential_fields @> '["qrLogin"]'::jsonb THEN
+                jsonb_build_array(
+                    jsonb_build_object(
+                        'id', 'qr_browser',
+                        'label', '扫码登录',
+                        'description', '使用平台 App 扫码确认，由 Geopress 托管浏览器登录态。',
+                        'type', 'qr_login',
+                        'mode', 'browser',
+                        'recommended', true,
+                        'requiredFields', '[]'::jsonb,
+                        'unlocks', '["authorization","content_publish"]'::jsonb
+                    ),
+                    jsonb_build_object(
+                        'id', 'manual_publish',
+                        'label', '手动发布',
+                        'description', '只创建渠道账号资产，系统生成发布包，由用户复制到平台后台。',
+                        'type', 'manual_only',
+                        'mode', 'manual',
+                        'requiredFields', '[]'::jsonb,
+                        'unlocks', '["manual_publish"]'::jsonb
+                    )
+                )
+            ELSE
+                jsonb_build_array(
+                    jsonb_build_object(
+                        'id', 'manual_publish',
+                        'label', '手动发布',
+                        'description', '只创建渠道账号资产，系统生成发布包，由用户复制到平台后台。',
+                        'type', 'manual_only',
+                        'mode', 'manual',
+                        'recommended', true,
+                        'requiredFields', '[]'::jsonb,
+                        'unlocks', '["manual_publish"]'::jsonb
+                    )
+                )
+        END,
     'publishModes',
         CASE
             WHEN supports_scheduling THEN '["manual","api"]'::jsonb
@@ -53,6 +91,29 @@ WHERE capabilities = '{}'::jsonb;
 UPDATE media_platforms
 SET capabilities = '{
     "authorizationMethods": ["qr_login"],
+    "connectMethods": [
+        {
+            "id": "qr_browser",
+            "label": "扫码登录",
+            "description": "使用平台 App 扫码确认，由 Geopress 托管浏览器登录态。",
+            "type": "qr_login",
+            "mode": "browser",
+            "recommended": true,
+            "requiredFields": [],
+            "unlocks": ["authorization", "content_publish"],
+            "notes": "Server-managed browser QR login; dynamic platform request headers are not persisted."
+        },
+        {
+            "id": "manual_publish",
+            "label": "手动发布",
+            "description": "只创建渠道账号资产，系统生成发布包，由用户复制到平台后台。",
+            "type": "manual_only",
+            "mode": "manual",
+            "requiredFields": [],
+            "unlocks": ["manual_publish"],
+            "notes": "Use generated publish packages when browser login is not desired."
+        }
+    ],
     "publishModes": ["manual", "browser"],
     "contentFormats": ["article", "image"],
     "capabilities": [

@@ -93,7 +93,7 @@ import type {
   StrategyRecommendation,
   WorkspaceData,
 } from '../../types';
-import { accountName, contentName, formatDate, formatMoney, loginMethodLabel, mediaAccountStatusLabel, platformName, splitKeywords } from '../../utils/formatters';
+import { accountName, connectMethodLabel, contentName, formatDate, formatMoney, mediaAccountStatusLabel, platformName, splitKeywords } from '../../utils/formatters';
 import { CampaignWorkbench } from './campaigns/CampaignWorkbench';
 
 type ProductPageProps = {
@@ -326,6 +326,7 @@ type MatrixAccountView = {
   status: string;
   healthStatus: string;
   dataFreshness: string;
+  connectMethodId: string;
   loginMethod: string;
   followerCount: number;
   contentCount: number;
@@ -512,6 +513,7 @@ function matrixAccountViews(items: MediaAccountMatrixItem[], data: WorkspaceData
       status: item.account.status,
       healthStatus: item.account.healthStatus || 'unknown',
       dataFreshness: item.dataFreshness || latestSnapshot?.freshnessStatus || 'missing',
+      connectMethodId: item.account.connectMethodId,
       loginMethod: item.account.loginMethod,
       followerCount: latestSnapshot?.followerCount ?? 0,
       contentCount: latestSnapshot?.contentCount ?? accountMetrics.length,
@@ -1294,7 +1296,7 @@ export function MediaMatrixView({ token, workspaceId, data, onChanged }: Product
                     <Chip label={selectedAccount.platformName} color="primary" />
                     <Chip label={selectedAccount.group} color="primary" variant="outlined" />
                     <Chip label={sohuStatusLabel(selectedAccount.healthStatus)} color={sohuStatusColor(selectedAccount.healthStatus)} />
-                    <Chip label={loginMethodLabel(selectedAccount.loginMethod)} variant="outlined" />
+                    <Chip label={connectMethodLabel(data.mediaPlatforms.find((platform) => platform.id === selectedAccount.platformId), selectedAccount.connectMethodId, selectedAccount.loginMethod)} variant="outlined" />
                   </Stack>
                   <Stack spacing={1}>
                     <InfoRow label="账号" value={`${selectedAccount.name} / ${selectedAccount.externalId || selectedAccount.id}`} />

@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactElement, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Box,
@@ -22,6 +22,8 @@ import {
   Paper,
   Select,
   Stack,
+  Tab,
+  Tabs,
   TextField,
   Tooltip,
   Typography,
@@ -29,20 +31,24 @@ import {
 import AddIcon from '@mui/icons-material/Add';
 import AccountCircleOutlinedIcon from '@mui/icons-material/AccountCircleOutlined';
 import AssignmentTurnedInOutlinedIcon from '@mui/icons-material/AssignmentTurnedInOutlined';
+import AutoAwesomeOutlinedIcon from '@mui/icons-material/AutoAwesomeOutlined';
+import CalendarMonthOutlinedIcon from '@mui/icons-material/CalendarMonthOutlined';
 import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
 import ChevronRightIcon from '@mui/icons-material/ChevronRight';
 import CloudSyncOutlinedIcon from '@mui/icons-material/CloudSyncOutlined';
-import ContentPasteSearchOutlinedIcon from '@mui/icons-material/ContentPasteSearchOutlined';
 import LoginOutlinedIcon from '@mui/icons-material/LoginOutlined';
-import ErrorOutlineOutlinedIcon from '@mui/icons-material/ErrorOutlineOutlined';
+import EditNoteOutlinedIcon from '@mui/icons-material/EditNoteOutlined';
 import FactCheckOutlinedIcon from '@mui/icons-material/FactCheckOutlined';
 import Inventory2OutlinedIcon from '@mui/icons-material/Inventory2Outlined';
 import LibraryBooksOutlinedIcon from '@mui/icons-material/LibraryBooksOutlined';
+import LightbulbOutlinedIcon from '@mui/icons-material/LightbulbOutlined';
 import PsychologyAltOutlinedIcon from '@mui/icons-material/PsychologyAltOutlined';
 import PublishedWithChangesOutlinedIcon from '@mui/icons-material/PublishedWithChangesOutlined';
+import RocketLaunchOutlinedIcon from '@mui/icons-material/RocketLaunchOutlined';
 import ScheduleOutlinedIcon from '@mui/icons-material/ScheduleOutlined';
 import SyncOutlinedIcon from '@mui/icons-material/SyncOutlined';
 import TuneOutlinedIcon from '@mui/icons-material/TuneOutlined';
+import ViewKanbanOutlinedIcon from '@mui/icons-material/ViewKanbanOutlined';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 import DriveFileMoveOutlinedIcon from '@mui/icons-material/DriveFileMoveOutlined';
 import type { DialogKey, ViewKey } from '../../appTypes';
@@ -59,7 +65,7 @@ import {
   trashKnowledgeBase,
   updateKnowledgeAssetBases,
 } from '../../api';
-import { InfoRow, MetricCard, Section, VIPFeatureButton } from '../../components/common';
+import { InfoRow, Section, VIPFeatureButton } from '../../components/common';
 import { selectedSurfaceSx } from '../../components/surfaceStyles';
 import {
   ContentTable,
@@ -183,6 +189,34 @@ type KnowledgeAssetFilter = 'all' | 'ready' | 'processing' | 'failed' | 'unassig
 type ContentFilter = 'all' | Content['status'] | 'manual' | 'ai';
 type ScheduleFilter = 'all' | 'enabled' | 'paused';
 type JobFilter = 'all' | 'active' | 'manual_pending' | 'failed' | 'succeeded';
+type CreateTab = 'ideas' | 'templates' | 'drafts' | 'agent';
+type IdeaLaneKey = 'unassigned' | 'toWrite' | 'writing' | 'ready';
+type PublishCenterMode = 'list' | 'calendar';
+type PublishStatusFilter = 'all' | 'queue' | 'drafts' | 'manual' | 'failed' | 'sent';
+type PublishContentTypeFilter = 'all' | 'manual' | 'ai';
+type PublishDateFilter = 'all' | 'week' | 'future' | 'unscheduled';
+type PublishItemKind = 'schedule' | 'job' | 'draft';
+type PublishStatusGroup = Exclude<PublishStatusFilter, 'all'>;
+
+type PublishCenterItem = {
+  id: string;
+  kind: PublishItemKind;
+  statusGroup: PublishStatusGroup;
+  title: string;
+  contentId: string;
+  contentTitle: string;
+  contentType: PublishContentTypeFilter;
+  accountId: string;
+  accountName: string;
+  platformId: string;
+  platformName: string;
+  statusLabel: string;
+  statusTone: OperationalTone;
+  scheduledAt?: string;
+  message: string;
+  diagnostic: string;
+  externalUrl?: string;
+};
 
 type SummaryCardItem = {
   label: string;
@@ -191,6 +225,16 @@ type SummaryCardItem = {
   tone?: OperationalTone;
   selected?: boolean;
   onClick?: () => void;
+};
+
+type CreateTemplateDefinition = {
+  id: string;
+  platform: string;
+  format: string;
+  scenario: string;
+  inputs: string[];
+  output: string;
+  tone: OperationalTone;
 };
 
 const operationalToneColor: Record<OperationalTone, string> = {
@@ -220,6 +264,45 @@ const publishJobStatusOptions: Record<string, StatusChipOption> = {
   failed: { label: '失败', color: 'error' },
 };
 
+const createTemplateDefinitions: CreateTemplateDefinition[] = [
+  {
+    id: 'xhs-product-note',
+    platform: '小红书',
+    format: '图文种草',
+    scenario: '新品卖点拆解',
+    inputs: ['产品事实', '目标人群', '使用场景'],
+    output: '标题、正文结构、标签和发布检查项',
+    tone: 'info',
+  },
+  {
+    id: 'toutiao-explainer',
+    platform: '头条号',
+    format: '长文解析',
+    scenario: '行业观点或案例复盘',
+    inputs: ['核心观点', '证据材料', '反常识结论'],
+    output: '导语、分段论证、结尾行动建议',
+    tone: 'success',
+  },
+  {
+    id: 'sohu-brand-update',
+    platform: '搜狐号',
+    format: '品牌动态',
+    scenario: '企业新闻和活动预告',
+    inputs: ['事件时间', '关键人物', '业务价值'],
+    output: '新闻式标题、摘要、正文和合规提醒',
+    tone: 'warning',
+  },
+  {
+    id: 'campaign-agent',
+    platform: '多平台',
+    format: '活动内容包',
+    scenario: '增长项目启动',
+    inputs: ['活动目标', '账号范围', '发布周期'],
+    output: '选题计划、内容任务、发布时间建议',
+    tone: 'default',
+  },
+];
+
 const generatedContentStatusLegendOptions: StatusChipOption[] = [
   contentStatusOptions.draft,
   contentStatusOptions.review,
@@ -230,15 +313,6 @@ const generatedContentStatusLegendOptions: StatusChipOption[] = [
 ];
 
 const allContentStatusLegendOptions: StatusChipOption[] = [...generatedContentStatusLegendOptions, contentStatusOptions.archived];
-
-const publishJobStatusLegendOptions: StatusChipOption[] = [
-  publishJobStatusOptions.queued,
-  publishJobStatusOptions.running,
-  publishJobStatusOptions.manual_pending,
-  publishJobStatusOptions.retrying,
-  publishJobStatusOptions.succeeded,
-  publishJobStatusOptions.failed,
-];
 
 const knowledgeAssetFilterLabels: Record<KnowledgeAssetFilter, string> = {
   all: '全部资产',
@@ -277,6 +351,28 @@ const jobFilterLabels: Record<JobFilter, string> = {
   succeeded: '成功',
 };
 
+const publishStatusFilterLabels: Record<PublishStatusFilter, string> = {
+  all: '全部',
+  queue: '队列',
+  drafts: '草稿',
+  manual: '人工',
+  failed: '失败',
+  sent: '已发送',
+};
+
+const publishContentTypeFilterLabels: Record<PublishContentTypeFilter, string> = {
+  all: '全部类型',
+  manual: '手动内容',
+  ai: 'AI 内容',
+};
+
+const publishDateFilterLabels: Record<PublishDateFilter, string> = {
+  all: '全部时间',
+  week: '本周',
+  future: '未来',
+  unscheduled: '未排程',
+};
+
 function countBy<T>(items: T[], predicate: (item: T) => boolean) {
   return items.reduce((total, item) => total + (predicate(item) ? 1 : 0), 0);
 }
@@ -286,6 +382,29 @@ function percentageLabel(value: number, total: number) {
     return '0%';
   }
   return `${Math.round((value / total) * 100)}%`;
+}
+
+function relativeDateLabel(value: string) {
+  if (!value) {
+    return '-';
+  }
+  const time = new Date(value).getTime();
+  if (Number.isNaN(time)) {
+    return value;
+  }
+  const diffMs = time - Date.now();
+  const absMs = Math.abs(diffMs);
+  const hourMs = 60 * 60 * 1000;
+  const dayMs = 24 * hourMs;
+  if (absMs < hourMs) {
+    return diffMs >= 0 ? '1 小时内' : '刚刚';
+  }
+  if (absMs < dayMs) {
+    const hours = Math.max(1, Math.round(absMs / hourMs));
+    return diffMs >= 0 ? `${hours} 小时后` : `${hours} 小时前`;
+  }
+  const days = Math.max(1, Math.round(absMs / dayMs));
+  return diffMs >= 0 ? `${days} 天后` : `${days} 天前`;
 }
 
 function isKnowledgeAssetProcessing(asset: KnowledgeAsset) {
@@ -361,6 +480,214 @@ function matchesJobFilter(job: WorkspaceData['publishJobs'][number], filter: Job
     return job.status === 'succeeded';
   }
   return true;
+}
+
+function contentTitle(data: WorkspaceData, contentId: string) {
+  return data.contents.find((content) => content.id === contentId)?.title || '未命名内容';
+}
+
+function accountForPublishItem(data: WorkspaceData, accountId: string) {
+  return data.mediaAccounts.find((account) => account.id === accountId);
+}
+
+function platformNameForAccount(data: WorkspaceData, accountId: string) {
+  const account = accountForPublishItem(data, accountId);
+  if (!account) {
+    return '未选择平台';
+  }
+  return data.mediaPlatforms.find((platform) => platform.id === account.platformId)?.name || account.platformId || '未知平台';
+}
+
+function publishContentType(data: WorkspaceData, contentId: string): PublishContentTypeFilter {
+  const content = data.contents.find((item) => item.id === contentId);
+  return content?.source === 'manual' ? 'manual' : 'ai';
+}
+
+function accountDiagnostic(account: WorkspaceData['mediaAccounts'][number] | undefined) {
+  if (!account) {
+    return '缺少媒体账号';
+  }
+  if (account.status !== 'connected') {
+    return `账号${mediaAccountStatusLabel(account.status)}`;
+  }
+  if (accountHasHealthWarning(account)) {
+    return account.healthNotes || account.lastSyncMessage || '账号有健康提示';
+  }
+  return '账号状态正常';
+}
+
+function publishItemDateValue(item: PublishCenterItem) {
+  if (!item.scheduledAt) {
+    return Number.POSITIVE_INFINITY;
+  }
+  const value = new Date(item.scheduledAt).getTime();
+  return Number.isNaN(value) ? Number.POSITIVE_INFINITY : value;
+}
+
+function publishStatusTone(statusGroup: PublishStatusGroup): OperationalTone {
+  if (statusGroup === 'failed') {
+    return 'error';
+  }
+  if (statusGroup === 'manual') {
+    return 'warning';
+  }
+  if (statusGroup === 'sent') {
+    return 'success';
+  }
+  if (statusGroup === 'queue') {
+    return 'info';
+  }
+  return 'default';
+}
+
+function buildPublishCenterItems(data: WorkspaceData): PublishCenterItem[] {
+  const items: PublishCenterItem[] = [];
+  const scheduledContentIds = new Set<string>();
+
+  data.publishSchedules.forEach((schedule) => {
+    scheduledContentIds.add(schedule.contentId);
+    const account = accountForPublishItem(data, schedule.mediaAccountId);
+    const platformName = platformNameForAccount(data, schedule.mediaAccountId);
+    const statusGroup: PublishStatusGroup = schedule.enabled ? 'queue' : 'drafts';
+    items.push({
+      id: `schedule-${schedule.id}`,
+      kind: 'schedule',
+      statusGroup,
+      title: schedule.name || contentTitle(data, schedule.contentId),
+      contentId: schedule.contentId,
+      contentTitle: contentTitle(data, schedule.contentId),
+      contentType: publishContentType(data, schedule.contentId),
+      accountId: schedule.mediaAccountId,
+      accountName: account?.name || '未选择账号',
+      platformId: account?.platformId || '',
+      platformName,
+      statusLabel: schedule.enabled ? '队列中' : '计划暂停',
+      statusTone: publishStatusTone(statusGroup),
+      scheduledAt: schedule.nextRunAt,
+      message: schedule.enabled ? '等待下次自动触发' : '计划已暂停，不会自动生成任务',
+      diagnostic: accountDiagnostic(account),
+    });
+  });
+
+  data.publishJobs.forEach((job) => {
+    scheduledContentIds.add(job.contentId);
+    const account = accountForPublishItem(data, job.mediaAccountId);
+    const platformName = platformNameForAccount(data, job.mediaAccountId);
+    const statusGroup: PublishStatusGroup =
+      job.status === 'succeeded'
+        ? 'sent'
+        : job.status === 'failed'
+          ? 'failed'
+          : job.status === 'manual_pending'
+            ? 'manual'
+            : 'queue';
+    const statusOption = statusChipOption(job.status, publishJobStatusOptions);
+    items.push({
+      id: `job-${job.id}`,
+      kind: 'job',
+      statusGroup,
+      title: contentTitle(data, job.contentId),
+      contentId: job.contentId,
+      contentTitle: contentTitle(data, job.contentId),
+      contentType: publishContentType(data, job.contentId),
+      accountId: job.mediaAccountId,
+      accountName: account?.name || '未选择账号',
+      platformId: account?.platformId || '',
+      platformName,
+      statusLabel: statusOption.label,
+      statusTone: publishStatusTone(statusGroup),
+      scheduledAt: job.scheduledAt,
+      message: job.lastMessage || (job.externalUrl ? '已记录外部发布结果' : '暂无任务消息'),
+      diagnostic: accountDiagnostic(account),
+      externalUrl: job.externalUrl || undefined,
+    });
+  });
+
+  data.contents
+    .filter((content) => (content.status === 'draft' || content.status === 'approved') && !scheduledContentIds.has(content.id))
+    .forEach((content) => {
+      const account = content.attributedMediaAccountId ? accountForPublishItem(data, content.attributedMediaAccountId) : undefined;
+      const platformName = content.attributedMediaAccountId ? platformNameForAccount(data, content.attributedMediaAccountId) : '未选择平台';
+      items.push({
+        id: `draft-${content.id}`,
+        kind: 'draft',
+        statusGroup: 'drafts',
+        title: content.title || '未命名内容',
+        contentId: content.id,
+        contentTitle: content.title || '未命名内容',
+        contentType: content.source === 'manual' ? 'manual' : 'ai',
+        accountId: content.attributedMediaAccountId || '',
+        accountName: account?.name || '未选择账号',
+        platformId: account?.platformId || '',
+        platformName,
+        statusLabel: content.status === 'approved' ? '可排程' : '草稿',
+        statusTone: 'default',
+        message: content.status === 'approved' ? '内容已通过，可进入发布准备' : '草稿可继续编辑或准备发布',
+        diagnostic: content.attributedMediaAccountId ? accountDiagnostic(account) : '尚未绑定发布账号',
+      });
+    });
+
+  return items.sort((first, second) => publishItemDateValue(first) - publishItemDateValue(second));
+}
+
+function dateRangeMatches(item: PublishCenterItem, filter: PublishDateFilter) {
+  if (filter === 'all') {
+    return true;
+  }
+  if (filter === 'unscheduled') {
+    return !item.scheduledAt;
+  }
+  if (!item.scheduledAt) {
+    return false;
+  }
+  const itemDate = new Date(item.scheduledAt);
+  if (Number.isNaN(itemDate.getTime())) {
+    return false;
+  }
+  const now = new Date();
+  if (filter === 'future') {
+    return itemDate.getTime() >= now.getTime();
+  }
+  const weekStart = startOfWeek(now);
+  const weekEnd = new Date(weekStart);
+  weekEnd.setDate(weekStart.getDate() + 7);
+  return itemDate.getTime() >= weekStart.getTime() && itemDate.getTime() < weekEnd.getTime();
+}
+
+function matchesPublishCenterFilters(
+  item: PublishCenterItem,
+  statusFilter: PublishStatusFilter,
+  platformFilter: string,
+  accountFilter: string,
+  contentTypeFilter: PublishContentTypeFilter,
+  dateFilter: PublishDateFilter,
+) {
+  if (statusFilter !== 'all' && item.statusGroup !== statusFilter) {
+    return false;
+  }
+  if (platformFilter !== 'all' && item.platformId !== platformFilter) {
+    return false;
+  }
+  if (accountFilter !== 'all' && item.accountId !== accountFilter) {
+    return false;
+  }
+  if (contentTypeFilter !== 'all' && item.contentType !== contentTypeFilter) {
+    return false;
+  }
+  return dateRangeMatches(item, dateFilter);
+}
+
+function startOfWeek(date: Date) {
+  const start = new Date(date);
+  const day = start.getDay();
+  const offset = day === 0 ? -6 : 1 - day;
+  start.setHours(0, 0, 0, 0);
+  start.setDate(start.getDate() + offset);
+  return start;
+}
+
+function sameCalendarDate(first: Date, second: Date) {
+  return first.getFullYear() === second.getFullYear() && first.getMonth() === second.getMonth() && first.getDate() === second.getDate();
 }
 
 function accountRequiresAuthorization(account: WorkspaceData['mediaAccounts'][number]) {
@@ -538,6 +865,132 @@ function StatusLegend({ icon, title, options }: { icon: ReactNode; title: string
           {options.map((option) => (
             <StatusChip key={option.label} option={option} />
           ))}
+        </Stack>
+      </Stack>
+    </Paper>
+  );
+}
+
+function CompactItemList({
+  items,
+  emptyLabel,
+}: {
+  items: Array<{ id: string; title: string; helper: string; meta?: string; tone?: OperationalTone; action?: ReactNode }>;
+  emptyLabel: string;
+}) {
+  if (items.length === 0) {
+    return (
+      <Paper variant="outlined" sx={{ p: 2, bgcolor: 'action.hover' }}>
+        <Typography color="text.secondary">{emptyLabel}</Typography>
+      </Paper>
+    );
+  }
+  return (
+    <Stack spacing={1}>
+      {items.map((item) => {
+        const tone = item.tone ?? 'default';
+        return (
+          <Paper key={item.id} variant="outlined" sx={{ p: 1.5 }}>
+            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.25} alignItems={{ xs: 'flex-start', sm: 'center' }} sx={{ minWidth: 0 }}>
+              <Box
+                sx={{
+                  width: 8,
+                  height: 36,
+                  borderRadius: 1,
+                  bgcolor: operationalToneColor[tone],
+                  flex: '0 0 auto',
+                  display: { xs: 'none', sm: 'block' },
+                }}
+              />
+              <Box sx={{ minWidth: 0, flex: 1 }}>
+                <Typography fontWeight={800} sx={{ overflowWrap: 'anywhere' }}>
+                  {item.title}
+                </Typography>
+                <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
+                  {item.helper}
+                </Typography>
+              </Box>
+              {item.meta && (
+                <Chip
+                  size="small"
+                  label={item.meta}
+                  variant="outlined"
+                  sx={{ maxWidth: '100%', '& .MuiChip-label': { overflowWrap: 'anywhere', whiteSpace: 'normal' } }}
+                />
+              )}
+              {item.action}
+            </Stack>
+          </Paper>
+        );
+      })}
+    </Stack>
+  );
+}
+
+function CreateTemplateCard({ template, onUse }: { template: CreateTemplateDefinition; onUse: () => void }) {
+  return (
+    <Paper
+      variant="outlined"
+      sx={{
+        height: '100%',
+        minHeight: 224,
+        p: 1.75,
+        borderColor: template.tone === 'warning' ? 'warning.light' : template.tone === 'success' ? 'success.light' : 'divider',
+      }}
+    >
+      <Stack spacing={1.25} sx={{ height: '100%', minWidth: 0 }}>
+        <Stack direction="row" spacing={1} alignItems="flex-start" justifyContent="space-between" sx={{ minWidth: 0 }}>
+          <Box sx={{ minWidth: 0 }}>
+            <Typography fontWeight={900} sx={{ overflowWrap: 'anywhere' }}>
+              {template.scenario}
+            </Typography>
+            <Typography variant="body2" color="text.secondary" sx={{ mt: 0.25 }}>
+              {template.platform} / {template.format}
+            </Typography>
+          </Box>
+          <AutoAwesomeOutlinedIcon sx={{ color: operationalToneColor[template.tone], flex: '0 0 auto' }} />
+        </Stack>
+        <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap>
+          {template.inputs.map((input) => (
+            <Chip key={input} size="small" label={input} variant="outlined" sx={{ borderRadius: 1 }} />
+          ))}
+        </Stack>
+        <Typography color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
+          输出：{template.output}
+        </Typography>
+        <Button variant="outlined" onClick={onUse} sx={{ mt: 'auto', alignSelf: 'flex-start' }}>
+          使用模板
+        </Button>
+      </Stack>
+    </Paper>
+  );
+}
+
+function IdeaLane({
+  title,
+  helper,
+  count,
+  children,
+}: {
+  title: string;
+  helper: string;
+  count: number;
+  children: ReactNode;
+}) {
+  return (
+    <Paper variant="outlined" sx={{ height: '100%', minHeight: 220, p: 1.5, bgcolor: 'action.hover' }}>
+      <Stack spacing={1.25} sx={{ height: '100%', minWidth: 0 }}>
+        <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={1}>
+          <Box sx={{ minWidth: 0 }}>
+            <Typography fontWeight={900}>{title}</Typography>
+            <Typography variant="body2" color="text.secondary">
+              {helper}
+            </Typography>
+          </Box>
+          <Chip size="small" label={count} />
+        </Stack>
+        <Stack spacing={1} sx={{ minWidth: 0 }}>
+          {children}
         </Stack>
       </Stack>
     </Paper>
@@ -986,16 +1439,16 @@ export function ActiveView({
     return <BrandComplianceView token={token} workspaceId={workspaceId} data={workspace} onChanged={onChanged} />;
   }
   if (view === 'generate') {
-    return <GenerateView data={workspace} openDialog={openDialog} />;
+    return <GenerateView data={workspace} openDialog={openDialog} onPreparePublish={onPreparePublish} />;
   }
   if (view === 'contents') {
     return <ContentsView contents={workspace.contents} openDialog={openDialog} onPreparePublish={onPreparePublish} />;
   }
   if (view === 'schedules') {
-    return <SchedulesView data={workspace} openDialog={openDialog} />;
+    return <SchedulesView data={workspace} openDialog={openDialog} onPreparePublish={onPreparePublish} />;
   }
   if (view === 'jobs') {
-    return <JobsView data={workspace} />;
+    return <JobsView data={workspace} openDialog={openDialog} onPreparePublish={onPreparePublish} />;
   }
   if (view === 'settings') {
     return <SettingsView workspace={currentWorkspace} user={workspace.user} />;
@@ -1017,10 +1470,29 @@ function OverviewView({
   const processingKnowledgeAssets = countBy(data.knowledgeAssets, isKnowledgeAssetProcessing);
   const connectedAccounts = countBy(data.mediaAccounts, (account) => account.status === 'connected');
   const accountsNeedAuth = countBy(data.mediaAccounts, accountRequiresAuthorization);
+  const healthWarningAccounts = data.mediaAccounts.filter(accountHasHealthWarning);
+  const draftContents = data.contents.filter((content) => content.status === 'draft');
   const publishableContents = data.contents.filter((content) => content.status === 'draft' || content.status === 'approved');
   const activeJobs = data.publishJobs.filter((job) => matchesJobFilter(job, 'active') || job.status === 'manual_pending');
   const failedJobs = data.publishJobs.filter((job) => job.status === 'failed');
+  const manualPendingJobs = data.publishJobs.filter((job) => job.status === 'manual_pending');
+  const queuedJobs = data.publishJobs.filter((job) => job.status === 'queued' || job.status === 'running' || job.status === 'retrying');
   const nextPublishContent = publishableContents[0];
+  const nextSchedules = [...data.publishSchedules]
+    .filter((schedule) => schedule.enabled)
+    .sort((first, second) => new Date(first.nextRunAt).getTime() - new Date(second.nextRunAt).getTime())
+    .slice(0, 3);
+  const nextJobs = [...activeJobs]
+    .sort((first, second) => new Date(first.scheduledAt).getTime() - new Date(second.scheduledAt).getTime())
+    .slice(0, 3);
+  const contentById = new Map(data.contents.map((content) => [content.id, content]));
+  const accountById = new Map(data.mediaAccounts.map((account) => [account.id, account]));
+  const platformById = new Map(data.mediaPlatforms.map((platform) => [platform.id, platform]));
+  const todayLabel = new Intl.DateTimeFormat('zh-CN', {
+    month: 'long',
+    day: 'numeric',
+    weekday: 'long',
+  }).format(new Date());
   const knowledgeStatus =
     data.knowledgeBases.length === 0
       ? '还没有知识库包'
@@ -1051,66 +1523,235 @@ function OverviewView({
         : data.publishSchedules.length > 0
           ? `${data.publishSchedules.length} 个计划等待触发`
           : '还没有发布计划';
+  const firstSteps = [
+    {
+      icon: <AccountCircleOutlinedIcon />,
+      title: '连接发布账号',
+      status: accountStatus,
+      description: '先让至少一个媒体账号处于已连接状态，后续排程和发布任务才有承接账号。',
+      tone: accountsNeedAuth > 0 ? ('warning' as const) : connectedAccounts > 0 ? ('success' as const) : ('default' as const),
+      actionLabel: '绑定账号',
+      onAction: () => openDialog('mediaAccount'),
+    },
+    {
+      icon: <LibraryBooksOutlinedIcon />,
+      title: '添加产品事实和素材',
+      status: knowledgeStatus,
+      description: '知识资产让 AI 创作引用真实资料，也能在活动 Agent 扫描时提供证据。',
+      tone: failedKnowledgeAssets > 0 ? ('error' as const) : readyKnowledgeAssets > 0 ? ('success' as const) : ('warning' as const),
+      actionLabel: data.knowledgeBases.length === 0 ? '新建知识库包' : '创建资产',
+      onAction: () => openDialog(data.knowledgeBases.length === 0 ? 'knowledgeBase' : 'knowledgeAsset'),
+    },
+    {
+      icon: <EditNoteOutlinedIcon />,
+      title: '创建第一篇内容',
+      status: contentStatus,
+      description: '从关键词、模板或手动录入开始，生成后仍保留当前内容表的编辑和发布入口。',
+      tone: publishableContents.length > 0 ? ('info' as const) : ('default' as const),
+      actionLabel: '开始创作',
+      onAction: () => openDialog('generate'),
+    },
+    {
+      icon: <CalendarMonthOutlinedIcon />,
+      title: '安排发布节奏',
+      status: jobStatus,
+      description: '失败和人工发布优先处理；准备好的内容可以排入计划形成稳定队列。',
+      tone: failedJobs.length > 0 ? ('error' as const) : activeJobs.length > 0 ? ('warning' as const) : ('default' as const),
+      actionLabel: '新建计划',
+      onAction: () => openDialog('schedule'),
+    },
+  ];
+  const diagnostics = [
+    ...(accountsNeedAuth > 0
+      ? [
+          {
+            id: 'account-auth',
+            title: '账号授权不完整',
+            helper: `${accountsNeedAuth} 个媒体账号需要登录或重新授权，会阻断自动发布。`,
+            tone: 'warning' as const,
+            meta: '设置',
+          },
+        ]
+      : []),
+    ...(healthWarningAccounts.length > 0
+      ? [
+          {
+            id: 'account-health',
+            title: '账号健康或同步存在备注',
+            helper: `${healthWarningAccounts.length} 个账号有健康备注、同步失败或平台状态提醒。`,
+            tone: 'warning' as const,
+            meta: '矩阵',
+          },
+        ]
+      : []),
+    ...(readyKnowledgeAssets === 0
+      ? [
+          {
+            id: 'knowledge-empty',
+            title: '缺少可用知识资产',
+            helper: data.knowledgeAssets.length === 0 ? '还没有素材或产品事实，AI 创作只能依赖关键词。' : '资产还未解析成功，生成事实密度会下降。',
+            tone: 'warning' as const,
+            meta: '资料',
+          },
+        ]
+      : []),
+    ...(failedKnowledgeAssets > 0
+      ? [
+          {
+            id: 'knowledge-failed',
+            title: '知识资产解析失败',
+            helper: `${failedKnowledgeAssets} 个资产需要进入知识库页面重试或检查文件内容。`,
+            tone: 'error' as const,
+            meta: '重试',
+          },
+        ]
+      : []),
+    ...(failedJobs.length > 0
+      ? [
+          {
+            id: 'job-failed',
+            title: '发布任务失败',
+            helper: `${failedJobs.length} 个任务需要查看失败消息，必要时重新准备发布。`,
+            tone: 'error' as const,
+            meta: '发布',
+          },
+        ]
+      : []),
+  ];
 
   return (
     <Stack spacing={3}>
+      <Paper elevation={0} sx={{ p: { xs: 2, md: 2.5 }, border: '1px solid', borderColor: 'divider' }}>
+        <Stack direction={{ xs: 'column', md: 'row' }} spacing={2} alignItems={{ xs: 'stretch', md: 'center' }} justifyContent="space-between">
+          <Box sx={{ minWidth: 0 }}>
+            <Typography variant="body2" color="text.secondary">
+              {todayLabel}
+            </Typography>
+            <Typography variant="h1" sx={{ mt: 0.5, overflowWrap: 'anywhere' }}>
+              Home
+            </Typography>
+            <Typography color="text.secondary" sx={{ mt: 0.75, overflowWrap: 'anywhere' }}>
+              从账号、素材、内容和发布队列开始，处理今天最影响运营闭环的事项。
+            </Typography>
+          </Box>
+          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ flexShrink: 0 }}>
+            <Button variant="outlined" startIcon={<AddIcon />} onClick={() => openDialog('content')}>
+              新建内容
+            </Button>
+            <Button variant="contained" startIcon={<PsychologyAltOutlinedIcon />} onClick={() => openDialog('generate')}>
+              New
+            </Button>
+          </Stack>
+        </Stack>
+      </Paper>
+      <SummaryGrid
+        items={[
+          {
+            label: '已连接账号',
+            value: connectedAccounts,
+            helper: `${data.mediaAccounts.length} 个账号中可发布`,
+            tone: connectedAccounts > 0 ? 'success' : 'warning',
+          },
+          { label: '草稿', value: draftContents.length, helper: '等待编辑、审核或排程', tone: draftContents.length > 0 ? 'warning' : 'default' },
+          { label: '队列任务', value: queuedJobs.length, helper: '排队、发布中或重试中', tone: queuedJobs.length > 0 ? 'info' : 'default' },
+          {
+            label: '人工交接',
+            value: manualPendingJobs.length,
+            helper: '需要进入平台手动确认',
+            tone: manualPendingJobs.length > 0 ? 'warning' : 'default',
+          },
+          { label: '失败任务', value: failedJobs.length, helper: '需要诊断和重新处理', tone: failedJobs.length > 0 ? 'error' : 'default' },
+        ]}
+      />
       <Section
-        title="下一步"
+        title="第一步和下一步"
         action={<Button size="small" startIcon={<SyncOutlinedIcon />} onClick={() => openDialog('generate')}>生成内容</Button>}
       >
         <Grid container spacing={1.5}>
-          <Grid size={{ xs: 12, md: 6, xl: 3 }}>
-            <OperationActionCard
-              icon={<LibraryBooksOutlinedIcon />}
-              title="补齐知识上下文"
-              status={knowledgeStatus}
-              description="先保证知识库包里有可用资产，再让创作和活动 Agent 引用真实资料。"
-              tone={failedKnowledgeAssets > 0 ? 'error' : readyKnowledgeAssets > 0 ? 'success' : 'warning'}
-              actionLabel={data.knowledgeBases.length === 0 ? '新建知识库包' : '上传/创建资产'}
-              onAction={() => openDialog(data.knowledgeBases.length === 0 ? 'knowledgeBase' : 'knowledgeAsset')}
-            />
-          </Grid>
-          <Grid size={{ xs: 12, md: 6, xl: 3 }}>
-            <OperationActionCard
-              icon={<AccountCircleOutlinedIcon />}
-              title="准备媒体账号"
-              status={accountStatus}
-              description="发布前确认账号已连接，避免计划触发后停在登录或授权步骤。"
-              tone={accountsNeedAuth > 0 ? 'warning' : connectedAccounts > 0 ? 'success' : 'default'}
-              actionLabel="绑定账号"
-              onAction={() => openDialog('mediaAccount')}
-            />
-          </Grid>
-          <Grid size={{ xs: 12, md: 6, xl: 3 }}>
-            <OperationActionCard
-              icon={<ContentPasteSearchOutlinedIcon />}
-              title="推进内容到发布"
-              status={contentStatus}
-              description="草稿和审核通过内容可以直接进入发布准备，缺内容时先用关键词生成。"
-              tone={publishableContents.length > 0 ? 'info' : 'default'}
-              actionLabel={nextPublishContent ? '准备发布' : '开始创作'}
-              onAction={() => (nextPublishContent ? onPreparePublish(nextPublishContent.id) : openDialog('generate'))}
-            />
-          </Grid>
-          <Grid size={{ xs: 12, md: 6, xl: 3 }}>
-            <OperationActionCard
-              icon={<PublishedWithChangesOutlinedIcon />}
-              title="检查发布队列"
-              status={jobStatus}
-              description="失败和待人工发布任务优先处理；没有队列时先把内容排入计划。"
-              tone={failedJobs.length > 0 ? 'error' : activeJobs.length > 0 ? 'warning' : 'default'}
-              actionLabel="新建计划"
-              onAction={() => openDialog('schedule')}
-            />
-          </Grid>
+          {firstSteps.map((step) => (
+            <Grid key={step.title} size={{ xs: 12, md: 6, xl: 3 }}>
+              <OperationActionCard {...step} />
+            </Grid>
+          ))}
         </Grid>
       </Section>
       <Grid container spacing={2}>
-        <MetricCard label="知识库" value={data.overview.knowledgeBaseCount} helper="生成内容的上下文资产" />
-        <MetricCard label="媒体账号" value={data.overview.mediaAccountCount} helper="当前工作区绑定账号" />
-        <MetricCard label="内容草稿" value={data.overview.draftCount} helper="等待编辑或排程" />
-        <MetricCard label="异常任务" value={data.overview.failedJobs} helper="需要人工处理或重试" tone="error" />
+        <Grid size={{ xs: 12, lg: 6 }}>
+          <Section
+            title="Up next"
+            action={
+              nextPublishContent ? (
+                <Button size="small" startIcon={<PublishedWithChangesOutlinedIcon />} onClick={() => onPreparePublish(nextPublishContent.id)}>
+                  准备发布
+                </Button>
+              ) : undefined
+            }
+          >
+            <Stack spacing={1.5}>
+              <CompactItemList
+                emptyLabel="暂无排队任务或启用计划。创建内容后可以直接准备发布或新建计划。"
+                items={[
+                  ...nextJobs.map((job) => {
+                    const content = contentById.get(job.contentId);
+                    const account = accountById.get(job.mediaAccountId);
+                    const platform = account ? platformById.get(account.platformId) : undefined;
+                    return {
+                      id: `job-${job.id}`,
+                      title: content?.title || '发布任务',
+                      helper: `${account?.name ?? '未指定账号'} / ${platform?.name ?? '未知平台'} / ${publishJobStatusOptions[job.status]?.label ?? job.status}`,
+                      meta: formatDate(job.scheduledAt),
+                      tone: job.status === 'manual_pending' ? ('warning' as const) : job.status === 'failed' ? ('error' as const) : ('info' as const),
+                    };
+                  }),
+                  ...nextSchedules.map((schedule) => {
+                    const content = contentById.get(schedule.contentId);
+                    const account = accountById.get(schedule.mediaAccountId);
+                    return {
+                      id: `schedule-${schedule.id}`,
+                      title: schedule.name || content?.title || '发布计划',
+                      helper: `${content?.title ?? '未匹配内容'} / ${account?.name ?? '未指定账号'} / ${relativeDateLabel(schedule.nextRunAt)}`,
+                      meta: formatDate(schedule.nextRunAt),
+                      tone: 'success' as const,
+                    };
+                  }),
+                ].slice(0, 5)}
+              />
+              {publishableContents.length > 0 && (
+                <Alert severity="info">
+                  {publishableContents.length} 篇内容可以进入发布准备，优先选择草稿或已通过内容完成平台检查。
+                </Alert>
+              )}
+            </Stack>
+          </Section>
+        </Grid>
+        <Grid size={{ xs: 12, lg: 6 }}>
+          <Section title="诊断">
+            <Stack spacing={1.5}>
+              <CompactItemList
+                emptyLabel="关键路径暂无阻塞。保持账号授权、知识资产和发布队列持续更新。"
+                items={diagnostics.slice(0, 5)}
+              />
+              <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+                <Chip size="small" label={`${readyKnowledgeAssets} 个可用素材`} color={readyKnowledgeAssets > 0 ? 'success' : 'default'} variant="outlined" />
+                <Chip size="small" label={`${processingKnowledgeAssets} 个处理中`} color={processingKnowledgeAssets > 0 ? 'info' : 'default'} variant="outlined" />
+                <Chip size="small" label={`${accountsNeedAuth} 个待授权账号`} color={accountsNeedAuth > 0 ? 'warning' : 'default'} variant="outlined" />
+              </Stack>
+            </Stack>
+          </Section>
+        </Grid>
       </Grid>
+      <Section
+        title="推荐创作模板"
+        action={<Button size="small" startIcon={<AutoAwesomeOutlinedIcon />} onClick={() => openDialog('generate')}>从模板创作</Button>}
+      >
+        <Grid container spacing={1.5}>
+          {createTemplateDefinitions.slice(0, 3).map((template) => (
+            <Grid key={template.id} size={{ xs: 12, md: 4 }}>
+              <CreateTemplateCard template={template} onUse={() => openDialog('generate')} />
+            </Grid>
+          ))}
+        </Grid>
+      </Section>
       <Grid container spacing={2}>
         <Grid size={{ xs: 12, lg: 6 }}>
           <Section
@@ -2408,101 +3049,286 @@ function AccountsView({
   );
 }
 
-function GenerateView({ data, openDialog }: { data: WorkspaceData; openDialog: (dialog: DialogKey) => void }) {
+function GenerateView({
+  data,
+  openDialog,
+  onPreparePublish,
+}: {
+  data: WorkspaceData;
+  openDialog: (dialog: DialogKey) => void;
+  onPreparePublish: (contentId: string) => void;
+}) {
+  const [activeTab, setActiveTab] = useState<CreateTab>('ideas');
   const [contentFilter, setContentFilter] = useState<ContentFilter>('all');
   const generatedContents = data.contents.filter((item) => item.source !== 'manual');
-  const filteredGeneratedContents = generatedContents.filter((content) => matchesContentFilter(content, contentFilter));
+  const manualContents = data.contents.filter((item) => item.source === 'manual');
+  const filteredContents = data.contents.filter((content) => matchesContentFilter(content, contentFilter));
   const contentCounts: Record<ContentFilter, number> = {
-    all: generatedContents.length,
-    draft: countBy(generatedContents, (content) => content.status === 'draft'),
-    review: countBy(generatedContents, (content) => content.status === 'review'),
-    approved: countBy(generatedContents, (content) => content.status === 'approved'),
-    scheduled: countBy(generatedContents, (content) => content.status === 'scheduled'),
-    published: countBy(generatedContents, (content) => content.status === 'published'),
-    failed: countBy(generatedContents, (content) => content.status === 'failed'),
-    archived: countBy(generatedContents, (content) => content.status === 'archived'),
-    manual: 0,
+    all: data.contents.length,
+    draft: countBy(data.contents, (content) => content.status === 'draft'),
+    review: countBy(data.contents, (content) => content.status === 'review'),
+    approved: countBy(data.contents, (content) => content.status === 'approved'),
+    scheduled: countBy(data.contents, (content) => content.status === 'scheduled'),
+    published: countBy(data.contents, (content) => content.status === 'published'),
+    failed: countBy(data.contents, (content) => content.status === 'failed'),
+    archived: countBy(data.contents, (content) => content.status === 'archived'),
+    manual: manualContents.length,
     ai: generatedContents.length,
   };
   const readyKnowledgeAssets = countBy(data.knowledgeAssets, (asset) => asset.status === 'ready');
   const connectedAccounts = countBy(data.mediaAccounts, (account) => account.status === 'connected');
+  const readyKnowledgeBases = data.knowledgeBases.filter((base) => countBy(data.knowledgeAssets, (asset) => asset.status === 'ready' && asset.knowledgeBaseIds.includes(base.id)) > 0);
+  const draftContents = data.contents.filter((content) => content.status === 'draft');
+  const reviewContents = data.contents.filter((content) => content.status === 'review');
+  const readyContents = data.contents.filter((content) => content.status === 'approved' || content.status === 'scheduled');
+  const ideaLanes: Record<IdeaLaneKey, Content[]> = {
+    unassigned: manualContents.slice(0, 4),
+    toWrite: data.contents.filter((content) => content.status === 'failed' || content.status === 'archived').slice(0, 4),
+    writing: [...draftContents, ...reviewContents].slice(0, 4),
+    ready: readyContents.slice(0, 4),
+  };
+  const nextPublishContent = data.contents.find((content) => content.status === 'draft' || content.status === 'approved');
+  const tabs: Array<{ value: CreateTab; label: string; icon: ReactElement }> = [
+    { value: 'ideas', label: 'Ideas', icon: <LightbulbOutlinedIcon fontSize="small" /> },
+    { value: 'templates', label: 'Templates', icon: <AutoAwesomeOutlinedIcon fontSize="small" /> },
+    { value: 'drafts', label: 'Drafts', icon: <EditNoteOutlinedIcon fontSize="small" /> },
+    { value: 'agent', label: 'Agent', icon: <PsychologyAltOutlinedIcon fontSize="small" /> },
+  ];
 
   return (
-    <Section
-      title="AI 创作"
-      action={
-        <Button startIcon={<PsychologyAltOutlinedIcon />} variant="contained" onClick={() => openDialog('generate')} data-tour-id="generate-start">
-          开始创作
-        </Button>
-      }
-    >
-      <Stack spacing={2}>
-        <SummaryGrid
-          items={[
-            {
-              label: 'AI 内容',
-              value: generatedContents.length,
-              helper: '由关键词或 Agent 生成',
-              tone: generatedContents.length > 0 ? 'info' : 'default',
-            },
-            {
-              label: '草稿池',
-              value: contentCounts.draft,
-              helper: '等待编辑和发布准备',
-              tone: contentCounts.draft > 0 ? 'warning' : 'default',
-            },
-            {
-              label: '可用知识资产',
-              value: readyKnowledgeAssets,
-              helper: '影响生成事实密度',
-              tone: readyKnowledgeAssets > 0 ? 'success' : 'warning',
-            },
-            {
-              label: '可发布账号',
-              value: connectedAccounts,
-              helper: '影响创作后的投放闭环',
-              tone: connectedAccounts > 0 ? 'success' : 'default',
-            },
-          ]}
-        />
-        <Grid container spacing={1.5}>
-          <Grid size={{ xs: 12, md: 6 }}>
-            <OperationActionCard
-              icon={<PsychologyAltOutlinedIcon />}
-              title="从关键词生成"
-              status={readyKnowledgeAssets > 0 ? '会优先引用可用知识资产' : '缺少可用知识资产时仅能按关键词生成'}
-              description="输入主题、关键词和目标平台，生成后进入内容表继续编辑或准备发布。"
-              tone={readyKnowledgeAssets > 0 ? 'info' : 'warning'}
-              actionLabel="开始创作"
-              onAction={() => openDialog('generate')}
-            />
-          </Grid>
-          <Grid size={{ xs: 12, md: 6 }}>
-            <OperationActionCard
-              icon={<FactCheckOutlinedIcon />}
-              title="检查生成结果"
-              status={`${contentCounts.review + contentCounts.approved} 篇内容已进入审核或通过状态`}
-              description="用状态筛选生成内容，优先处理草稿、失败和待审核项，避免生成后堆积。"
-              actionLabel="查看草稿"
-              onAction={() => setContentFilter('draft')}
-            />
-          </Grid>
-        </Grid>
-        <StatusLegend
-          icon={<TuneOutlinedIcon fontSize="small" />}
-          title="创作流转状态"
-          options={generatedContentStatusLegendOptions}
-        />
-        <FilterChipBar<ContentFilter>
-          value={contentFilter}
-          options={['all', 'draft', 'review', 'approved', 'scheduled', 'published', 'failed']}
-          labels={contentFilterLabels}
-          counts={contentCounts}
-          onChange={setContentFilter}
-        />
-        <ContentTable contents={filteredGeneratedContents} />
-      </Stack>
-    </Section>
+    <Stack spacing={3}>
+      <Paper elevation={0} sx={{ p: { xs: 2, md: 2.5 }, border: '1px solid', borderColor: 'divider' }}>
+        <Stack direction={{ xs: 'column', lg: 'row' }} spacing={2} justifyContent="space-between" alignItems={{ xs: 'stretch', lg: 'center' }}>
+          <Box sx={{ minWidth: 0 }}>
+            <Typography variant="h1">Create</Typography>
+            <Typography color="text.secondary" sx={{ mt: 0.75, overflowWrap: 'anywhere' }}>
+              把灵感、模板、草稿和活动 Agent 分开管理，继续复用当前生成、内容表和发布准备流程。
+            </Typography>
+          </Box>
+          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ flexShrink: 0 }}>
+            <Button variant="outlined" startIcon={<AddIcon />} onClick={() => openDialog('content')}>
+              手动新建
+            </Button>
+            <Button variant="contained" startIcon={<PsychologyAltOutlinedIcon />} onClick={() => openDialog('generate')} data-tour-id="generate-start">
+              AI 创作
+            </Button>
+          </Stack>
+        </Stack>
+      </Paper>
+      <SummaryGrid
+        items={[
+          {
+            label: 'Ideas',
+            value: manualContents.length + readyKnowledgeBases.length,
+            helper: '来自人工内容和可用资料包',
+            tone: manualContents.length + readyKnowledgeBases.length > 0 ? 'info' : 'default',
+            selected: activeTab === 'ideas',
+            onClick: () => setActiveTab('ideas'),
+          },
+          {
+            label: 'Templates',
+            value: createTemplateDefinitions.length,
+            helper: '平台和营销场景模板',
+            tone: 'success',
+            selected: activeTab === 'templates',
+            onClick: () => setActiveTab('templates'),
+          },
+          {
+            label: 'Drafts',
+            value: draftContents.length,
+            helper: '等待编辑或准备发布',
+            tone: draftContents.length > 0 ? 'warning' : 'default',
+            selected: activeTab === 'drafts',
+            onClick: () => setActiveTab('drafts'),
+          },
+          {
+            label: 'Agent',
+            value: data.publishSchedules.length + data.publishJobs.length,
+            helper: '活动规划和发布闭环入口',
+            tone: 'info',
+            selected: activeTab === 'agent',
+            onClick: () => setActiveTab('agent'),
+          },
+        ]}
+      />
+      <Section
+        title="创作中心"
+        action={
+          <Button size="small" startIcon={<RocketLaunchOutlinedIcon />} onClick={() => openDialog('generate')}>
+            生成内容
+          </Button>
+        }
+      >
+        <Stack spacing={2}>
+          <Tabs
+            value={activeTab}
+            onChange={(_, value: CreateTab) => setActiveTab(value)}
+            variant="scrollable"
+            allowScrollButtonsMobile
+            sx={{ minHeight: 40, '& .MuiTab-root': { minHeight: 40, textTransform: 'none', fontWeight: 800 } }}
+          >
+            {tabs.map((tab) => (
+              <Tab key={tab.value} value={tab.value} label={tab.label} icon={tab.icon} iconPosition="start" />
+            ))}
+          </Tabs>
+          {activeTab === 'ideas' && (
+            <Grid container spacing={1.5}>
+              <Grid size={{ xs: 12, md: 6, xl: 3 }}>
+                <IdeaLane title="未归类" helper="可整理成选题" count={ideaLanes.unassigned.length}>
+                  <CompactItemList
+                    emptyLabel="暂无人工录入内容。"
+                    items={ideaLanes.unassigned.map((content) => ({
+                      id: content.id,
+                      title: content.title,
+                      helper: content.summary || content.keywords.join(', ') || '手动内容',
+                      meta: formatDate(content.updatedAt),
+                      tone: 'default',
+                    }))}
+                  />
+                </IdeaLane>
+              </Grid>
+              <Grid size={{ xs: 12, md: 6, xl: 3 }}>
+                <IdeaLane title="待撰写" helper="需要重新生成或补资料" count={ideaLanes.toWrite.length}>
+                  <CompactItemList
+                    emptyLabel="暂无待重写内容。"
+                    items={ideaLanes.toWrite.map((content) => ({
+                      id: content.id,
+                      title: content.title,
+                      helper: content.status === 'failed' ? '生成或发布失败，建议重写' : '归档内容，可复用为灵感',
+                      meta: contentStatusOptions[content.status].label,
+                      tone: content.status === 'failed' ? 'error' : 'default',
+                    }))}
+                  />
+                </IdeaLane>
+              </Grid>
+              <Grid size={{ xs: 12, md: 6, xl: 3 }}>
+                <IdeaLane title="撰写中" helper="草稿和待审核" count={ideaLanes.writing.length}>
+                  <CompactItemList
+                    emptyLabel="暂无撰写中内容。"
+                    items={ideaLanes.writing.map((content) => ({
+                      id: content.id,
+                      title: content.title,
+                      helper: content.summary || '等待编辑、检查或审核',
+                      meta: contentStatusOptions[content.status].label,
+                      tone: content.status === 'review' ? 'warning' : 'info',
+                    }))}
+                  />
+                </IdeaLane>
+              </Grid>
+              <Grid size={{ xs: 12, md: 6, xl: 3 }}>
+                <IdeaLane title="Ready" helper="可发布或已排程" count={ideaLanes.ready.length}>
+                  <CompactItemList
+                    emptyLabel="暂无可发布内容。"
+                    items={ideaLanes.ready.map((content) => ({
+                      id: content.id,
+                      title: content.title,
+                      helper: content.summary || '可进入发布准备',
+                      meta: contentStatusOptions[content.status].label,
+                      tone: 'success',
+                      action:
+                        content.status === 'approved' ? (
+                          <Button size="small" onClick={() => onPreparePublish(content.id)} sx={{ whiteSpace: 'nowrap' }}>
+                            发布
+                          </Button>
+                        ) : undefined,
+                    }))}
+                  />
+                </IdeaLane>
+              </Grid>
+            </Grid>
+          )}
+          {activeTab === 'templates' && (
+            <Grid container spacing={1.5}>
+              {createTemplateDefinitions.map((template) => (
+                <Grid key={template.id} size={{ xs: 12, md: 6, xl: 3 }}>
+                  <CreateTemplateCard template={template} onUse={() => openDialog('generate')} />
+                </Grid>
+              ))}
+            </Grid>
+          )}
+          {activeTab === 'drafts' && (
+            <Stack spacing={2}>
+              <StatusLegend
+                icon={<TuneOutlinedIcon fontSize="small" />}
+                title="草稿流转状态"
+                options={allContentStatusLegendOptions}
+              />
+              <FilterChipBar<ContentFilter>
+                value={contentFilter}
+                options={['all', 'draft', 'review', 'approved', 'scheduled', 'published', 'failed', 'manual', 'ai']}
+                labels={contentFilterLabels}
+                counts={contentCounts}
+                onChange={setContentFilter}
+              />
+              <ContentTable contents={filteredContents} onPreparePublish={onPreparePublish} />
+            </Stack>
+          )}
+          {activeTab === 'agent' && (
+            <Grid container spacing={1.5}>
+              <Grid size={{ xs: 12, md: 6 }}>
+                <OperationActionCard
+                  icon={<PsychologyAltOutlinedIcon />}
+                  title="关键词生成"
+                  status={readyKnowledgeAssets > 0 ? '会优先引用可用知识资产' : '缺少可用知识资产时仅能按关键词生成'}
+                  description="输入主题、关键词和目标平台，生成后进入内容表继续编辑或准备发布。"
+                  tone={readyKnowledgeAssets > 0 ? 'info' : 'warning'}
+                  actionLabel="开始创作"
+                  onAction={() => openDialog('generate')}
+                />
+              </Grid>
+              <Grid size={{ xs: 12, md: 6 }}>
+                <OperationActionCard
+                  icon={<ViewKanbanOutlinedIcon />}
+                  title="活动 Agent"
+                  status={`${data.publishSchedules.length} 个计划，${data.publishJobs.length} 个任务可作为运营上下文`}
+                  description="创建增长活动时，Agent 会读取知识、账号和内容资源，生成选题、内容任务和发布计划。"
+                  actionLabel="查看活动入口"
+                  onAction={() => setActiveTab('ideas')}
+                />
+              </Grid>
+              <Grid size={{ xs: 12, md: 6 }}>
+                <OperationActionCard
+                  icon={<FactCheckOutlinedIcon />}
+                  title="发布前检查"
+                  status={nextPublishContent ? `${data.contents.filter((content) => content.status === 'draft' || content.status === 'approved').length} 篇可准备发布` : '没有可直接发布的内容'}
+                  description="继续使用现有发布准备入口，生成平台文案、检查项和人工交接提示。"
+                  tone={nextPublishContent ? 'success' : 'default'}
+                  actionLabel="准备发布"
+                  onAction={() => nextPublishContent && onPreparePublish(nextPublishContent.id)}
+                  disabled={!nextPublishContent}
+                />
+              </Grid>
+              <Grid size={{ xs: 12, md: 6 }}>
+                <OperationActionCard
+                  icon={<AccountCircleOutlinedIcon />}
+                  title="创作资源状态"
+                  status={`${readyKnowledgeAssets} 个可用知识资产，${connectedAccounts} 个可发布账号`}
+                  description="资源越完整，生成内容越容易直接进入排程。缺账号或资料时先回到 Home 处理诊断。"
+                  tone={readyKnowledgeAssets > 0 && connectedAccounts > 0 ? 'success' : 'warning'}
+                  actionLabel="新建内容"
+                  onAction={() => openDialog('content')}
+                />
+              </Grid>
+            </Grid>
+          )}
+        </Stack>
+      </Section>
+      <Section
+        title="内容资产"
+        action={<Button size="small" startIcon={<AddIcon />} onClick={() => openDialog('content')}>新建内容</Button>}
+      >
+        <Stack spacing={2}>
+          <FilterChipBar<ContentFilter>
+            value={contentFilter}
+            options={['all', 'draft', 'review', 'approved', 'scheduled', 'published', 'failed', 'manual', 'ai']}
+            labels={contentFilterLabels}
+            counts={contentCounts}
+            onChange={setContentFilter}
+          />
+          <ContentTable contents={filteredContents} onPreparePublish={onPreparePublish} />
+        </Stack>
+      </Section>
+    </Stack>
   );
 }
 
@@ -2588,103 +3414,428 @@ function ContentsView({
   );
 }
 
-function SchedulesView({ data, openDialog }: { data: WorkspaceData; openDialog: (dialog: DialogKey) => void }) {
+function SchedulesView({
+  data,
+  openDialog,
+  onPreparePublish,
+}: {
+  data: WorkspaceData;
+  openDialog: (dialog: DialogKey) => void;
+  onPreparePublish: (contentId: string) => void;
+}) {
+  return <PublishCenterView data={data} openDialog={openDialog} onPreparePublish={onPreparePublish} initialMode="calendar" />;
+}
+
+function JobsView({
+  data,
+  openDialog,
+  onPreparePublish,
+}: {
+  data: WorkspaceData;
+  openDialog: (dialog: DialogKey) => void;
+  onPreparePublish: (contentId: string) => void;
+}) {
+  return <PublishCenterView data={data} openDialog={openDialog} onPreparePublish={onPreparePublish} initialMode="list" />;
+}
+
+function PublishCenterView({
+  data,
+  openDialog,
+  onPreparePublish,
+  initialMode,
+}: {
+  data: WorkspaceData;
+  openDialog: (dialog: DialogKey) => void;
+  onPreparePublish: (contentId: string) => void;
+  initialMode: PublishCenterMode;
+}) {
+  const [mode, setMode] = useState<PublishCenterMode>(initialMode);
+  const [statusFilter, setStatusFilter] = useState<PublishStatusFilter>('all');
+  const [platformFilter, setPlatformFilter] = useState('all');
+  const [accountFilter, setAccountFilter] = useState('all');
+  const [contentTypeFilter, setContentTypeFilter] = useState<PublishContentTypeFilter>('all');
+  const [dateFilter, setDateFilter] = useState<PublishDateFilter>('all');
   const [scheduleFilter, setScheduleFilter] = useState<ScheduleFilter>('all');
-  const filteredSchedules = data.publishSchedules.filter((schedule) => matchesScheduleFilter(schedule, scheduleFilter));
+  const [jobFilter, setJobFilter] = useState<JobFilter>('all');
+  const publishItems = useMemo(() => buildPublishCenterItems(data), [data]);
+  const filteredItems = publishItems.filter((item) =>
+    matchesPublishCenterFilters(item, statusFilter, platformFilter, accountFilter, contentTypeFilter, dateFilter),
+  );
   const enabledSchedules = countBy(data.publishSchedules, (schedule) => schedule.enabled);
+  const activeJobs = countBy(data.publishJobs, (job) => matchesJobFilter(job, 'active'));
+  const manualPendingJobs = countBy(data.publishJobs, (job) => job.status === 'manual_pending');
+  const failedJobs = countBy(data.publishJobs, (job) => job.status === 'failed');
+  const sentJobs = countBy(data.publishJobs, (job) => job.status === 'succeeded');
+  const draftItems = countBy(publishItems, (item) => item.statusGroup === 'drafts');
+  const connectedAccounts = countBy(data.mediaAccounts, (account) => account.status === 'connected');
+  const accountWarnings = countBy(data.mediaAccounts, (account) => accountRequiresAuthorization(account) || accountHasHealthWarning(account));
+  const publishCounts: Record<PublishStatusFilter, number> = {
+    all: publishItems.length,
+    queue: countBy(publishItems, (item) => item.statusGroup === 'queue'),
+    drafts: draftItems,
+    manual: countBy(publishItems, (item) => item.statusGroup === 'manual'),
+    failed: countBy(publishItems, (item) => item.statusGroup === 'failed'),
+    sent: countBy(publishItems, (item) => item.statusGroup === 'sent'),
+  };
+  const typeCounts: Record<PublishContentTypeFilter, number> = {
+    all: publishItems.length,
+    manual: countBy(publishItems, (item) => item.contentType === 'manual'),
+    ai: countBy(publishItems, (item) => item.contentType === 'ai'),
+  };
+  const dateCounts: Record<PublishDateFilter, number> = {
+    all: publishItems.length,
+    week: countBy(publishItems, (item) => dateRangeMatches(item, 'week')),
+    future: countBy(publishItems, (item) => dateRangeMatches(item, 'future')),
+    unscheduled: countBy(publishItems, (item) => dateRangeMatches(item, 'unscheduled')),
+  };
+  const filteredSchedules = data.publishSchedules.filter((schedule) => matchesScheduleFilter(schedule, scheduleFilter));
   const scheduleCounts: Record<ScheduleFilter, number> = {
     all: data.publishSchedules.length,
     enabled: enabledSchedules,
     paused: data.publishSchedules.length - enabledSchedules,
   };
-  const connectedAccounts = countBy(data.mediaAccounts, (account) => account.status === 'connected');
-  const schedulableContents = countBy(data.contents, (content) => content.status === 'draft' || content.status === 'approved');
-
-  return (
-    <Section
-      title="发布计划"
-      action={<Button startIcon={<ScheduleOutlinedIcon />} variant="contained" onClick={() => openDialog('schedule')}>新建计划</Button>}
-    >
-      <Stack spacing={2}>
-        <SummaryGrid
-          items={[
-            { label: '计划总数', value: data.publishSchedules.length, helper: '自动发布触发器', tone: data.publishSchedules.length > 0 ? 'info' : 'default' },
-            { label: '启用中', value: enabledSchedules, helper: '会继续生成发布任务', tone: enabledSchedules > 0 ? 'success' : 'default' },
-            { label: '可排程内容', value: schedulableContents, helper: '草稿或已通过内容', tone: schedulableContents > 0 ? 'warning' : 'default' },
-            { label: '可用账号', value: connectedAccounts, helper: '已连接媒体账号', tone: connectedAccounts > 0 ? 'success' : 'warning' },
-          ]}
-        />
-        <Alert severity={connectedAccounts > 0 && schedulableContents > 0 ? 'info' : 'warning'}>
-          发布计划需要同时选择内容和已连接媒体账号。没有账号或内容时，先完成账号绑定和内容准备，再创建计划。
-        </Alert>
-        <StatusLegend
-          icon={<ScheduleOutlinedIcon fontSize="small" />}
-          title="计划分组"
-          options={[
-            { label: '启用中', color: 'success' },
-            { label: '已暂停', color: 'default' },
-          ]}
-        />
-        <FilterChipBar<ScheduleFilter>
-          value={scheduleFilter}
-          options={['all', 'enabled', 'paused']}
-          labels={scheduleFilterLabels}
-          counts={scheduleCounts}
-          onChange={setScheduleFilter}
-        />
-        <SchedulesTable data={{ ...data, publishSchedules: filteredSchedules }} />
-      </Stack>
-    </Section>
-  );
-}
-
-function JobsView({ data }: { data: WorkspaceData }) {
-  const [jobFilter, setJobFilter] = useState<JobFilter>('all');
   const filteredJobs = data.publishJobs.filter((job) => matchesJobFilter(job, jobFilter));
-  const activeJobs = countBy(data.publishJobs, (job) => matchesJobFilter(job, 'active'));
-  const manualPendingJobs = countBy(data.publishJobs, (job) => job.status === 'manual_pending');
-  const failedJobs = countBy(data.publishJobs, (job) => job.status === 'failed');
   const jobCounts: Record<JobFilter, number> = {
     all: data.publishJobs.length,
     active: activeJobs,
     manual_pending: manualPendingJobs,
     failed: failedJobs,
-    succeeded: countBy(data.publishJobs, (job) => job.status === 'succeeded'),
+    succeeded: sentJobs,
   };
+  const visibleAccounts = platformFilter === 'all'
+    ? data.mediaAccounts
+    : data.mediaAccounts.filter((account) => account.platformId === platformFilter);
 
   return (
-    <Section title="发布任务">
+    <Section
+      title="发布中心"
+      action={<Button startIcon={<ScheduleOutlinedIcon />} variant="contained" onClick={() => openDialog('schedule')}>新建计划</Button>}
+    >
       <Stack spacing={2} data-tour-id="jobs-list">
         <SummaryGrid
           items={[
-            { label: '任务总数', value: data.publishJobs.length, helper: '由计划或手动发布产生', tone: data.publishJobs.length > 0 ? 'info' : 'default' },
-            { label: '进行中', value: activeJobs, helper: '排队、发布中或重试中', tone: activeJobs > 0 ? 'warning' : 'default' },
-            { label: '待人工发布', value: manualPendingJobs, helper: '需要进入平台完成确认', tone: manualPendingJobs > 0 ? 'warning' : 'default' },
-            { label: '失败', value: failedJobs, helper: '查看消息后重新准备', tone: failedJobs > 0 ? 'error' : 'default' },
+            { label: '队列', value: publishCounts.queue, helper: `${enabledSchedules} 个计划启用`, tone: publishCounts.queue > 0 ? 'info' : 'default', selected: statusFilter === 'queue', onClick: () => setStatusFilter('queue') },
+            { label: '草稿/可排程', value: publishCounts.drafts, helper: '等待准备或排入计划', tone: publishCounts.drafts > 0 ? 'warning' : 'default', selected: statusFilter === 'drafts', onClick: () => setStatusFilter('drafts') },
+            { label: '人工/失败', value: manualPendingJobs + failedJobs, helper: `${manualPendingJobs} 人工 · ${failedJobs} 失败`, tone: failedJobs > 0 ? 'error' : manualPendingJobs > 0 ? 'warning' : 'default', selected: statusFilter === 'manual' || statusFilter === 'failed', onClick: () => setStatusFilter(failedJobs > 0 ? 'failed' : 'manual') },
+            { label: '已发送', value: publishCounts.sent, helper: '成功发布任务', tone: publishCounts.sent > 0 ? 'success' : 'default', selected: statusFilter === 'sent', onClick: () => setStatusFilter('sent') },
           ]}
         />
-        {(failedJobs > 0 || manualPendingJobs > 0) && (
-          <Alert severity={failedJobs > 0 ? 'error' : 'warning'}>
-            {failedJobs > 0
-              ? '存在失败任务。请查看任务消息、账号状态和外部结果，再重新准备发布或创建新的计划。'
-              : '存在待人工发布任务。请根据任务消息进入对应平台完成人工确认。'}
-          </Alert>
+
+        <PublishDiagnostics data={data} connectedAccounts={connectedAccounts} accountWarnings={accountWarnings} failedJobs={failedJobs} manualPendingJobs={manualPendingJobs} draftItems={draftItems} />
+
+        <Paper variant="outlined" sx={{ p: 1.5 }}>
+          <Stack spacing={1.5}>
+            <Stack direction={{ xs: 'column', md: 'row' }} justifyContent="space-between" alignItems={{ xs: 'stretch', md: 'center' }} spacing={1.5}>
+              <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap>
+                <Button variant={mode === 'list' ? 'contained' : 'outlined'} size="small" onClick={() => setMode('list')}>
+                  列表
+                </Button>
+                <Button variant={mode === 'calendar' ? 'contained' : 'outlined'} size="small" onClick={() => setMode('calendar')}>
+                  周历
+                </Button>
+              </Stack>
+              <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ minWidth: { xs: '100%', md: 0 } }}>
+                <FormControl size="small" sx={{ minWidth: { xs: '100%', sm: 150 } }}>
+                  <InputLabel id="publish-platform-filter-label">平台</InputLabel>
+                  <Select
+                    labelId="publish-platform-filter-label"
+                    label="平台"
+                    value={platformFilter}
+                    onChange={(event) => {
+                      setPlatformFilter(event.target.value);
+                      setAccountFilter('all');
+                    }}
+                  >
+                    <MenuItem value="all">全部平台</MenuItem>
+                    {data.mediaPlatforms.map((platform) => (
+                      <MenuItem key={platform.id} value={platform.id}>{platform.name}</MenuItem>
+                    ))}
+                  </Select>
+                </FormControl>
+                <FormControl size="small" sx={{ minWidth: { xs: '100%', sm: 170 } }}>
+                  <InputLabel id="publish-account-filter-label">账号</InputLabel>
+                  <Select labelId="publish-account-filter-label" label="账号" value={accountFilter} onChange={(event) => setAccountFilter(event.target.value)}>
+                    <MenuItem value="all">全部账号</MenuItem>
+                    {visibleAccounts.map((account) => (
+                      <MenuItem key={account.id} value={account.id}>{account.name}</MenuItem>
+                    ))}
+                  </Select>
+                </FormControl>
+                <FormControl size="small" sx={{ minWidth: { xs: '100%', sm: 140 } }}>
+                  <InputLabel id="publish-date-filter-label">时间</InputLabel>
+                  <Select labelId="publish-date-filter-label" label="时间" value={dateFilter} onChange={(event) => setDateFilter(event.target.value as PublishDateFilter)}>
+                    {(['all', 'week', 'future', 'unscheduled'] as PublishDateFilter[]).map((option) => (
+                      <MenuItem key={option} value={option}>{publishDateFilterLabels[option]} · {dateCounts[option]}</MenuItem>
+                    ))}
+                  </Select>
+                </FormControl>
+              </Stack>
+            </Stack>
+
+            <FilterChipBar<PublishStatusFilter>
+              value={statusFilter}
+              options={['all', 'queue', 'drafts', 'manual', 'failed', 'sent']}
+              labels={publishStatusFilterLabels}
+              counts={publishCounts}
+              onChange={setStatusFilter}
+            />
+            <FilterChipBar<PublishContentTypeFilter>
+              value={contentTypeFilter}
+              options={['all', 'manual', 'ai']}
+              labels={publishContentTypeFilterLabels}
+              counts={typeCounts}
+              onChange={setContentTypeFilter}
+            />
+          </Stack>
+        </Paper>
+
+        {mode === 'list' ? (
+          <PublishList items={filteredItems} onPreparePublish={onPreparePublish} />
+        ) : (
+          <PublishWeekCalendar items={filteredItems} onCreateSchedule={() => openDialog('schedule')} />
         )}
+
         <StatusLegend
-          icon={<ErrorOutlineOutlinedIcon fontSize="small" />}
-          title="发布任务状态"
-          options={publishJobStatusLegendOptions}
+          icon={<TuneOutlinedIcon fontSize="small" />}
+          title="发布状态"
+          options={[
+            { label: '队列', color: 'info' },
+            { label: '草稿/可排程', color: 'default' },
+            { label: '人工交接', color: 'warning' },
+            { label: '失败', color: 'error' },
+            { label: '已发送', color: 'success' },
+          ]}
         />
-        <FilterChipBar<JobFilter>
-          value={jobFilter}
-          options={['all', 'active', 'manual_pending', 'failed', 'succeeded']}
-          labels={jobFilterLabels}
-          counts={jobCounts}
-          onChange={setJobFilter}
-        />
-        <JobsTable data={{ ...data, publishJobs: filteredJobs }} />
+
+        <Paper variant="outlined" sx={{ p: 1.5 }}>
+          <Stack spacing={1.5}>
+            <Typography fontWeight={800}>原计划表</Typography>
+            <FilterChipBar<ScheduleFilter>
+              value={scheduleFilter}
+              options={['all', 'enabled', 'paused']}
+              labels={scheduleFilterLabels}
+              counts={scheduleCounts}
+              onChange={setScheduleFilter}
+            />
+            <SchedulesTable data={{ ...data, publishSchedules: filteredSchedules }} />
+          </Stack>
+        </Paper>
+
+        <Paper variant="outlined" sx={{ p: 1.5 }}>
+          <Stack spacing={1.5}>
+            <Typography fontWeight={800}>原任务表</Typography>
+            <FilterChipBar<JobFilter>
+              value={jobFilter}
+              options={['all', 'active', 'manual_pending', 'failed', 'succeeded']}
+              labels={jobFilterLabels}
+              counts={jobCounts}
+              onChange={setJobFilter}
+            />
+            <JobsTable data={{ ...data, publishJobs: filteredJobs }} />
+          </Stack>
+        </Paper>
       </Stack>
     </Section>
+  );
+}
+
+function PublishDiagnostics({
+  data,
+  connectedAccounts,
+  accountWarnings,
+  failedJobs,
+  manualPendingJobs,
+  draftItems,
+}: {
+  data: WorkspaceData;
+  connectedAccounts: number;
+  accountWarnings: number;
+  failedJobs: number;
+  manualPendingJobs: number;
+  draftItems: number;
+}) {
+  const severity = failedJobs > 0 || accountWarnings > 0 ? 'warning' : 'info';
+  const messages = [
+    connectedAccounts > 0 ? `${connectedAccounts} 个账号可发布` : '没有已连接媒体账号',
+    accountWarnings > 0 ? `${accountWarnings} 个账号需要检查授权或健康状态` : '账号状态未发现阻断',
+    manualPendingJobs > 0 ? `${manualPendingJobs} 个任务等待人工交接` : '暂无人工交接任务',
+    failedJobs > 0 ? `${failedJobs} 个任务失败` : '暂无失败任务',
+    draftItems > 0 ? `${draftItems} 篇内容还未进入队列` : '草稿已清空或已排入计划',
+  ];
+
+  return (
+    <Alert severity={severity}>
+      <Stack spacing={0.75}>
+        <Typography fontWeight={800}>发布诊断</Typography>
+        <Typography sx={{ overflowWrap: 'anywhere' }}>{messages.join('；')}。</Typography>
+        {data.mediaAccounts.length === 0 && <Typography>先绑定媒体账号，再创建发布计划。</Typography>}
+      </Stack>
+    </Alert>
+  );
+}
+
+function PublishList({ items, onPreparePublish }: { items: PublishCenterItem[]; onPreparePublish: (contentId: string) => void }) {
+  if (items.length === 0) {
+    return (
+      <Paper variant="outlined" sx={{ p: 2 }}>
+        <Typography color="text.secondary">当前筛选下没有发布项。</Typography>
+      </Paper>
+    );
+  }
+
+  const grouped = items.reduce<Record<PublishStatusGroup, PublishCenterItem[]>>(
+    (groups, item) => {
+      groups[item.statusGroup].push(item);
+      return groups;
+    },
+    { queue: [], drafts: [], manual: [], failed: [], sent: [] },
+  );
+
+  return (
+    <Stack spacing={1.5}>
+      {(['queue', 'drafts', 'manual', 'failed', 'sent'] as PublishStatusGroup[]).map((group) => {
+        const groupItems = grouped[group];
+        if (groupItems.length === 0) {
+          return null;
+        }
+        return (
+          <Paper key={group} variant="outlined" sx={{ p: 1.5 }}>
+            <Stack spacing={1.25}>
+              <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={1}>
+                <Typography fontWeight={800}>{publishStatusFilterLabels[group]}</Typography>
+                <Chip size="small" label={`${groupItems.length} 项`} />
+              </Stack>
+              <Stack spacing={1}>
+                {groupItems.map((item) => (
+                  <PublishListRow key={item.id} item={item} onPreparePublish={onPreparePublish} />
+                ))}
+              </Stack>
+            </Stack>
+          </Paper>
+        );
+      })}
+    </Stack>
+  );
+}
+
+function PublishListRow({ item, onPreparePublish }: { item: PublishCenterItem; onPreparePublish: (contentId: string) => void }) {
+  return (
+    <Paper
+      variant="outlined"
+      sx={{
+        p: 1.25,
+        borderColor: item.statusTone === 'error' ? 'error.light' : item.statusTone === 'warning' ? 'warning.light' : 'divider',
+        bgcolor: item.kind === 'draft' ? 'action.hover' : 'background.paper',
+      }}
+    >
+      <Stack direction={{ xs: 'column', md: 'row' }} spacing={1.5} justifyContent="space-between" alignItems={{ xs: 'stretch', md: 'center' }}>
+        <Stack spacing={0.75} sx={{ minWidth: 0 }}>
+          <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap>
+            <StatusChip option={{ label: item.statusLabel, color: item.statusTone === 'error' ? 'error' : item.statusTone === 'warning' ? 'warning' : item.statusTone === 'success' ? 'success' : item.statusTone === 'info' ? 'info' : 'default' }} />
+            <Chip size="small" variant="outlined" label={item.kind === 'schedule' ? '计划' : item.kind === 'job' ? '任务' : '草稿'} />
+            <Typography fontWeight={800} sx={{ overflowWrap: 'anywhere' }}>{item.title}</Typography>
+          </Stack>
+          <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
+            {item.platformName} · {item.accountName} · {item.scheduledAt ? formatDate(item.scheduledAt) : '未排程'}
+          </Typography>
+          <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
+            {item.message}；{item.diagnostic}
+          </Typography>
+        </Stack>
+        <Stack direction="row" spacing={1} justifyContent={{ xs: 'flex-start', md: 'flex-end' }} flexWrap="wrap" useFlexGap>
+          {item.externalUrl && (
+            <Button size="small" variant="outlined" href={item.externalUrl} target="_blank" rel="noreferrer">
+              查看结果
+            </Button>
+          )}
+          {item.kind === 'draft' && (
+            <Button size="small" variant="contained" onClick={() => onPreparePublish(item.contentId)}>
+              准备发布
+            </Button>
+          )}
+        </Stack>
+      </Stack>
+    </Paper>
+  );
+}
+
+function PublishWeekCalendar({ items, onCreateSchedule }: { items: PublishCenterItem[]; onCreateSchedule: () => void }) {
+  const weekStart = startOfWeek(new Date());
+  const days = Array.from({ length: 7 }, (_, index) => {
+    const day = new Date(weekStart);
+    day.setDate(weekStart.getDate() + index);
+    return day;
+  });
+  const scheduledItems = items.filter((item) => item.scheduledAt);
+  const unscheduledItems = items.filter((item) => !item.scheduledAt);
+
+  return (
+    <Stack spacing={1.5}>
+      <Grid container spacing={1}>
+        {days.map((day) => {
+          const dayItems = scheduledItems.filter((item) => sameCalendarDate(new Date(item.scheduledAt || ''), day));
+          return (
+            <Grid key={day.toISOString()} size={{ xs: 12, sm: 6, md: 12 / 7 }}>
+              <Paper variant="outlined" sx={{ minHeight: 220, p: 1, bgcolor: 'background.paper' }}>
+                <Stack spacing={1} sx={{ height: '100%' }}>
+                  <Box>
+                    <Typography fontWeight={800}>{day.toLocaleDateString('zh-CN', { weekday: 'short' })}</Typography>
+                    <Typography variant="body2" color="text.secondary">{day.toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })}</Typography>
+                  </Box>
+                  <Stack spacing={0.75} sx={{ minHeight: 120 }}>
+                    {dayItems.map((item) => (
+                      <PublishCalendarItem key={item.id} item={item} />
+                    ))}
+                    {dayItems.length === 0 && (
+                      <Button variant="outlined" size="small" onClick={onCreateSchedule} sx={{ justifyContent: 'flex-start', borderStyle: 'dashed' }}>
+                        添加发布位
+                      </Button>
+                    )}
+                  </Stack>
+                </Stack>
+              </Paper>
+            </Grid>
+          );
+        })}
+      </Grid>
+      {unscheduledItems.length > 0 && (
+        <Paper variant="outlined" sx={{ p: 1.5 }}>
+          <Stack spacing={1}>
+            <Typography fontWeight={800}>未排程</Typography>
+            <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+              {unscheduledItems.map((item) => (
+                <Chip key={item.id} label={`${item.statusLabel} · ${item.title}`} variant="outlined" sx={{ maxWidth: '100%' }} />
+              ))}
+            </Stack>
+          </Stack>
+        </Paper>
+      )}
+    </Stack>
+  );
+}
+
+function PublishCalendarItem({ item }: { item: PublishCenterItem }) {
+  return (
+    <Paper
+      elevation={0}
+      sx={{
+        p: 0.9,
+        border: '1px solid',
+        borderColor: item.statusTone === 'error' ? 'error.light' : item.statusTone === 'warning' ? 'warning.light' : 'divider',
+        bgcolor: item.statusTone === 'success' ? 'success.light' : 'background.default',
+      }}
+    >
+      <Stack spacing={0.4} sx={{ minWidth: 0 }}>
+        <Stack direction="row" spacing={0.5} alignItems="center" justifyContent="space-between">
+          <Typography variant="caption" color="text.secondary">{item.scheduledAt ? new Date(item.scheduledAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) : '未排程'}</Typography>
+          <Chip size="small" label={item.statusLabel} color={item.statusTone === 'error' ? 'error' : item.statusTone === 'warning' ? 'warning' : item.statusTone === 'success' ? 'success' : item.statusTone === 'info' ? 'info' : 'default'} sx={{ maxWidth: 86 }} />
+        </Stack>
+        <Typography variant="body2" fontWeight={800} sx={{ overflowWrap: 'anywhere' }}>{item.title}</Typography>
+        <Typography variant="caption" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
+          {item.platformName} · {item.accountName}
+        </Typography>
+      </Stack>
+    </Paper>
   );
 }
 

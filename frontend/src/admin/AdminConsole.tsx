@@ -713,14 +713,27 @@ function MediaAccountList(props: ListProps) {
         <ReferenceField source="platformId" reference="mediaPlatforms" label="渠道">
           <TextField source="name" />
         </ReferenceField>
-        <FunctionField label="登录方式" render={(record) => loginMethodLabel(record?.loginMethod)} />
-        <FunctionField label="登录凭证" render={(record) => accountLoginCredential(record)} />
+        <FunctionField label="连接方式" render={(record) => connectMethodLabel(record?.connectMethodId, record?.loginMethod)} />
+        <FunctionField label="连接凭证" render={(record) => accountLoginCredential(record)} />
         <TextField source="externalId" label="外部标识" />
         <ChipField source="status" label="状态" />
         <DateField source="lastCheckedAt" label="检查时间" showTime />
       </Datagrid>
     </List>
   );
+}
+
+function connectMethodLabel(connectMethodId: unknown, loginMethod: unknown) {
+  if (connectMethodId === 'qr_browser') {
+    return '扫码登录';
+  }
+  if (connectMethodId === 'phone_sms_browser') {
+    return '手机号验证码';
+  }
+  if (connectMethodId === 'manual_publish') {
+    return '手动发布';
+  }
+  return loginMethodLabel(loginMethod);
 }
 
 function loginMethodLabel(value: unknown) {

@@ -37,11 +37,11 @@ import type {
 } from '../types';
 import {
   accountName,
+  connectMethodLabel,
   contentName,
   credentialFieldLabel,
   formatDate,
   knowledgeBaseNames,
-  loginMethodLabel,
   mediaAccountStatusColor,
   mediaAccountStatusLabel,
   supportsInteractiveLogin,
@@ -385,7 +385,7 @@ export function MediaPlatformTable({ platforms }: { platforms: MediaPlatform[] }
           <TableCell>类型</TableCell>
           <TableCell>能力</TableCell>
           <TableCell>状态</TableCell>
-          <TableCell>凭证字段</TableCell>
+          <TableCell>连接方式</TableCell>
         </TableRow>
       </TableHead>
       <TableBody>
@@ -404,7 +404,9 @@ export function MediaPlatformTable({ platforms }: { platforms: MediaPlatform[] }
             <TableCell>
               <Chip size="small" label={platform.enabled ? '启用' : '停用'} color={platform.enabled ? 'success' : 'default'} />
             </TableCell>
-            <TableCell sx={{ minWidth: 180 }}>{platform.credentialFields.map(credentialFieldLabel).join(', ')}</TableCell>
+            <TableCell sx={{ minWidth: 180 }}>
+              {(platform.capabilities?.connectMethods ?? []).map((method) => method.label).join(', ') || platform.credentialFields.map(credentialFieldLabel).join(', ')}
+            </TableCell>
           </TableRow>
         ))}
       </TableBody>
@@ -427,8 +429,8 @@ export function MediaAccountsTable({
         <TableRow>
           <TableCell>账号</TableCell>
           <TableCell>平台</TableCell>
-          <TableCell>登录方式</TableCell>
-          <TableCell>登录凭证</TableCell>
+          <TableCell>连接方式</TableCell>
+          <TableCell>连接凭证</TableCell>
           <TableCell>外部标识</TableCell>
           <TableCell>状态</TableCell>
           <TableCell>检查时间</TableCell>
@@ -447,7 +449,7 @@ export function MediaAccountsTable({
             <TableRow key={account.id} hover>
               <TableCell sx={{ minWidth: 140 }}>{account.name}</TableCell>
               <TableCell sx={{ minWidth: 120 }}>{platform?.name ?? account.platformId}</TableCell>
-              <TableCell>{loginMethodLabel(account.loginMethod)}</TableCell>
+              <TableCell>{connectMethodLabel(platform, account.connectMethodId, account.loginMethod)}</TableCell>
               <TableCell sx={{ minWidth: 140 }}>{account.loginMethod === 'qr' ? '服务端二维码' : account.credentialMeta?.phoneNumber ?? '-'}</TableCell>
               <TableCell sx={{ minWidth: 128 }}>{account.externalId || '-'}</TableCell>
               <TableCell>

@@ -603,10 +603,23 @@ export type MediaPlatform = {
   credentialFields: string[];
   capabilities?: {
     authorizationMethods?: string[];
+    connectMethods?: MediaPlatformConnectMethod[];
     publishModes?: string[];
     contentFormats?: string[];
     capabilities?: Array<{ name: string; mode: string; enabled: boolean; manualFallback?: boolean; notes?: string }>;
   };
+};
+
+export type MediaPlatformConnectMethod = {
+  id: string;
+  label: string;
+  description?: string;
+  type: string;
+  mode: string;
+  recommended?: boolean;
+  requiredFields: string[];
+  unlocks: string[];
+  notes?: string;
 };
 
 export type MediaAccount = {
@@ -615,6 +628,7 @@ export type MediaAccount = {
   platformId: string;
   name: string;
   externalId: string;
+  connectMethodId: string;
   loginMethod: string;
   credentialMeta?: Record<string, string>;
   status: string;
@@ -1784,6 +1798,7 @@ export type CreateMediaAccountPayload = {
   platformId: string;
   name: string;
   externalId: string;
+  connectMethodId: string;
   loginMethod?: string;
   phoneNumber?: string;
   accountGroup?: string;

@@ -1,25 +1,49 @@
 import { alpha, createTheme } from '@mui/material/styles';
 
-export type ThemePreference = 'sage' | 'ocean' | 'plum';
+export type ThemePreference = 'neutral' | 'sage' | 'ocean' | 'plum';
 
 export const themePreferenceStorageKey = 'geopress.themePreference';
 
-export const themePresets: Record<
-  ThemePreference,
-  {
-    label: string;
-    primary: string;
-    primaryLight: string;
-    primaryDark: string;
-    secondary: string;
-    background: string;
-    paper: string;
-    text: string;
-    textSecondary: string;
-    divider: string;
-    info: string;
-  }
-> = {
+type ThemePreset = {
+  label: string;
+  primary: string;
+  primaryLight: string;
+  primaryDark: string;
+  secondary: string;
+  background: string;
+  paper: string;
+  surfaceMuted: string;
+  text: string;
+  textSecondary: string;
+  textMuted: string;
+  divider: string;
+  dividerStrong: string;
+  success: string;
+  warning: string;
+  error: string;
+  info: string;
+};
+
+export const themePresets: Record<ThemePreference, ThemePreset> = {
+  neutral: {
+    label: '中性蓝',
+    primary: '#2563EB',
+    primaryLight: '#DBEAFE',
+    primaryDark: '#1D4ED8',
+    secondary: '#475569',
+    background: '#F7F8FA',
+    paper: '#FFFFFF',
+    surfaceMuted: '#F3F4F6',
+    text: '#111827',
+    textSecondary: '#6B7280',
+    textMuted: '#9CA3AF',
+    divider: '#E5E7EB',
+    dividerStrong: '#D1D5DB',
+    success: '#16A34A',
+    warning: '#D97706',
+    error: '#DC2626',
+    info: '#0EA5E9',
+  },
   sage: {
     label: '鼠尾草绿',
     primary: '#344E41',
@@ -28,9 +52,15 @@ export const themePresets: Record<
     secondary: '#7D946A',
     background: '#FFF8DE',
     paper: '#FFFDF4',
+    surfaceMuted: '#F7F5EA',
     text: '#344E41',
     textSecondary: '#61705F',
+    textMuted: '#8A9785',
     divider: '#D8DEC9',
+    dividerStrong: '#C2CBB2',
+    success: '#357A4A',
+    warning: '#B07A2A',
+    error: '#B54A45',
     info: '#2F6F73',
   },
   ocean: {
@@ -41,9 +71,15 @@ export const themePresets: Record<
     secondary: '#A76E48',
     background: '#F6FAF8',
     paper: '#FFFFFF',
+    surfaceMuted: '#EFF6F5',
     text: '#1B3A42',
     textSecondary: '#587077',
+    textMuted: '#8AA0A4',
     divider: '#D4E2E2',
+    dividerStrong: '#BDD1D1',
+    success: '#357A4A',
+    warning: '#B07A2A',
+    error: '#B54A45',
     info: '#2F6F73',
   },
   plum: {
@@ -54,9 +90,15 @@ export const themePresets: Record<
     secondary: '#5F7D6F',
     background: '#FBF7F4',
     paper: '#FFFFFF',
+    surfaceMuted: '#F5EEF2',
     text: '#3F3440',
     textSecondary: '#756875',
+    textMuted: '#9A8D99',
     divider: '#E3D8DF',
+    dividerStrong: '#D5C5CF',
+    success: '#357A4A',
+    warning: '#B07A2A',
+    error: '#B54A45',
     info: '#426C75',
   },
 };
@@ -72,18 +114,35 @@ export const productThemeTokens = {
     sageSoft: '#EDF3E6',
     sageBorder: '#D8DEC9',
     tealInfo: '#2F6F73',
+    neutralPage: '#F7F8FA',
+    neutralSurface: '#FFFFFF',
+    neutralSurfaceMuted: '#F3F4F6',
+    neutralBorder: '#E5E7EB',
+    neutralStrongBorder: '#D1D5DB',
+    neutralText: '#111827',
+    neutralTextSecondary: '#6B7280',
+    neutralTextMuted: '#9CA3AF',
+    neutralAction: '#2563EB',
+    neutralActionHover: '#1D4ED8',
   },
   shadows: {
     surface: '0 10px 30px rgba(52, 78, 65, 0.08), 0 1px 2px rgba(52, 78, 65, 0.08)',
     raised: '0 18px 42px rgba(52, 78, 65, 0.12), 0 2px 6px rgba(52, 78, 65, 0.08)',
     action: '0 14px 34px rgba(52, 78, 65, 0.22)',
+    neutralSurface: '0 1px 2px rgba(15, 23, 42, 0.06)',
+    neutralRaised: '0 10px 24px rgba(15, 23, 42, 0.10), 0 1px 2px rgba(15, 23, 42, 0.06)',
+    neutralAction: '0 10px 20px rgba(37, 99, 235, 0.18)',
   },
 };
 
-const { colors, shadows } = productThemeTokens;
+const { shadows } = productThemeTokens;
 
 export function createAppTheme(preference: ThemePreference = 'sage') {
   const preset = themePresets[preference] ?? themePresets.sage;
+  const surfaceShadow = preference === 'neutral' ? shadows.neutralSurface : shadows.surface;
+  const raisedShadow = preference === 'neutral' ? shadows.neutralRaised : shadows.raised;
+  const actionShadow =
+    preference === 'neutral' ? shadows.neutralAction : `0 14px 34px ${alpha(preset.primary, 0.22)}`;
   return createTheme({
   palette: {
     mode: 'light',
@@ -100,13 +159,13 @@ export function createAppTheme(preference: ThemePreference = 'sage') {
       contrastText: preset.text,
     },
     success: {
-      main: '#357A4A',
+      main: preset.success,
     },
     warning: {
-      main: '#B07A2A',
+      main: preset.warning,
     },
     error: {
-      main: '#B54A45',
+      main: preset.error,
     },
     info: {
       main: preset.info,
@@ -120,6 +179,13 @@ export function createAppTheme(preference: ThemePreference = 'sage') {
       secondary: preset.textSecondary,
     },
     divider: preset.divider,
+    action: {
+      hover: alpha(preset.primary, 0.06),
+      selected: alpha(preset.primary, 0.1),
+      focus: alpha(preset.primary, 0.14),
+      disabledBackground: alpha(preset.textMuted, 0.14),
+      disabled: alpha(preset.textMuted, 0.8),
+    },
   },
   shape: {
     borderRadius: 8,
@@ -128,23 +194,44 @@ export function createAppTheme(preference: ThemePreference = 'sage') {
     fontFamily:
       'Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
     h1: {
-      fontSize: '2rem',
+      fontSize: '1.5rem',
       fontWeight: 700,
+      lineHeight: '2rem',
       letterSpacing: 0,
     },
     h2: {
-      fontSize: '1.5rem',
+      fontSize: '1.125rem',
       fontWeight: 700,
+      lineHeight: '1.625rem',
       letterSpacing: 0,
     },
     h3: {
-      fontSize: '1.125rem',
+      fontSize: '1rem',
       fontWeight: 700,
+      lineHeight: '1.375rem',
+      letterSpacing: 0,
+    },
+    body1: {
+      fontSize: '0.875rem',
+      lineHeight: '1.25rem',
+      letterSpacing: 0,
+    },
+    body2: {
+      fontSize: '0.8125rem',
+      lineHeight: '1.125rem',
+      letterSpacing: 0,
+    },
+    caption: {
+      fontSize: '0.75rem',
+      lineHeight: '1rem',
+      fontWeight: 500,
       letterSpacing: 0,
     },
     button: {
       textTransform: 'none',
       fontWeight: 700,
+      fontSize: '0.8125rem',
+      lineHeight: '1.125rem',
       letterSpacing: 0,
     },
   },
@@ -163,8 +250,8 @@ export function createAppTheme(preference: ThemePreference = 'sage') {
     MuiAppBar: {
       styleOverrides: {
         root: {
-          backgroundColor: preset.primary,
-          boxShadow: `0 1px 0 ${alpha(preset.paper, 0.2)}, 0 12px 32px ${alpha(preset.primary, 0.18)}`,
+          backgroundColor: preset.paper,
+          boxShadow: 'none',
         },
       },
     },
@@ -183,7 +270,7 @@ export function createAppTheme(preference: ThemePreference = 'sage') {
           color: preset.paper,
           '&:hover': {
             backgroundColor: preset.primaryDark,
-            boxShadow: shadows.action,
+            boxShadow: actionShadow,
           },
         },
         outlinedPrimary: {
@@ -209,7 +296,7 @@ export function createAppTheme(preference: ThemePreference = 'sage') {
           border: `1px solid ${preset.divider}`,
           backgroundColor: preset.paper,
           backgroundImage: 'none',
-          boxShadow: shadows.surface,
+          boxShadow: surfaceShadow,
         },
       },
     },
@@ -219,7 +306,10 @@ export function createAppTheme(preference: ThemePreference = 'sage') {
           backgroundImage: 'none',
         },
         elevation1: {
-          boxShadow: shadows.surface,
+          boxShadow: surfaceShadow,
+        },
+        elevation2: {
+          boxShadow: raisedShadow,
         },
       },
     },
@@ -238,12 +328,12 @@ export function createAppTheme(preference: ThemePreference = 'sage') {
     MuiOutlinedInput: {
       styleOverrides: {
         root: {
-          backgroundColor: alpha(colors.creamRaised, 0.72),
+          backgroundColor: preset.paper,
           '& .MuiOutlinedInput-notchedOutline': {
-            borderColor: alpha(preset.primary, 0.2),
+            borderColor: preset.dividerStrong,
           },
           '&:hover .MuiOutlinedInput-notchedOutline': {
-            borderColor: alpha(preset.primary, 0.38),
+            borderColor: alpha(preset.primary, 0.46),
           },
           '&.Mui-focused .MuiOutlinedInput-notchedOutline': {
             borderColor: preset.primary,
@@ -269,7 +359,7 @@ export function createAppTheme(preference: ThemePreference = 'sage') {
         head: {
           color: preset.text,
           fontWeight: 700,
-          backgroundColor: alpha(preset.primaryLight, 0.12),
+          backgroundColor: preset.surfaceMuted,
         },
       },
     },

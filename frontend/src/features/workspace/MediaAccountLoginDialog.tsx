@@ -30,6 +30,7 @@ import type { WorkflowState, WorkflowStep } from '../../components/workflowModel
 import type { MediaAccount, MediaAccountAuthState, MediaPlatform } from '../../types';
 import {
   mediaAccountStatusLabel,
+  platformConnectMethod,
   supportsBrowserLogin,
   supportsInteractiveLogin,
 } from '../../utils/formatters';
@@ -248,7 +249,7 @@ export function MediaAccountLoginDialog({
   const canLogin = loginOptions.length > 0;
   const selectedOption = loginOptions.find((option) => option.value === selectedLoginMethod);
   const hasActiveSession = sessionStarted && Boolean(sessionId);
-  const startButtonLabel = hasActiveSession ? '继续登录' : '开始登录';
+  const startButtonLabel = hasActiveSession ? '继续连接' : '开始连接';
   const qrDrawerOpen = selectedLoginMethod === 'qr' && drawerOpen && (submitting || sessionStarted || Boolean(qrScreenshotData));
   const phoneDrawerOpen = selectedLoginMethod === 'phone' && drawerOpen && (submitting || sessionStarted || Boolean(authState));
 
@@ -263,11 +264,11 @@ export function MediaAccountLoginDialog({
   return (
     <>
       <Dialog open={props.open} onClose={submitting ? undefined : props.onClose} fullWidth maxWidth="sm">
-        <DialogTitle>{platformNameValue}登录绑定</DialogTitle>
+        <DialogTitle>{platformNameValue}账号连接</DialogTitle>
         <DialogContent>
           <Stack spacing={2} sx={{ pt: 1 }}>
             <Alert severity="info">
-              点击“开始登录”后，屏幕右侧会打开登录抽屉。请按抽屉里的提示完成扫码、手机号或验证码步骤；短信验证码和图形验证码仅用于本次登录，不会被保存。
+              点击“开始连接”后，屏幕右侧会打开连接抽屉。请按抽屉里的提示完成扫码、手机号或验证码步骤；短信验证码和图形验证码仅用于本次连接，不会被保存。
             </Alert>
             {error && <Alert severity="error">{error}</Alert>}
             {!canLogin && <Alert severity="warning">当前账号暂不支持在线登录绑定，请确认平台授权方式配置。</Alert>}
@@ -280,9 +281,9 @@ export function MediaAccountLoginDialog({
             )}
             <Stack spacing={1}>
               <FormControl fullWidth disabled={!canLogin || loginOptions.length <= 1}>
-                <InputLabel>登录方式</InputLabel>
+                <InputLabel>连接动作</InputLabel>
                 <Select
-                  label="登录方式"
+                  label="连接动作"
                   value={selectedLoginMethod}
                   onChange={(event) => setSelectedLoginMethod(event.target.value as MediaLoginMethod)}
                 >
@@ -299,7 +300,7 @@ export function MediaAccountLoginDialog({
                 </Typography>
               )}
               {hasActiveSession && !drawerOpen && (
-                <Alert severity="info">登录还在进行中。点击“继续登录”会重新打开右侧抽屉，不会重新启动登录。</Alert>
+                <Alert severity="info">连接还在进行中。点击“继续连接”会重新打开右侧抽屉，不会重新启动登录。</Alert>
               )}
             </Stack>
             {canLogin && (
@@ -367,14 +368,15 @@ function mediaAccountLoginOptions(account: MediaAccount | null, platform: MediaP
     return [];
   }
   const options: LoginMethodOption[] = [];
-  if (supportsBrowserLogin(platform?.type) && account.loginMethod === 'qr') {
+  const connectMethod = platformConnectMethod(platform, account.connectMethodId);
+  if ((connectMethod?.type === 'qr_login' || supportsBrowserLogin(platform?.type)) && account.loginMethod === 'qr') {
     options.push({
       value: 'qr',
       label: '扫码登录',
       helper: '适用于平台 App 扫码确认的账号绑定方式。',
     });
   }
-  if (supportsInteractiveLogin(platform) && account.loginMethod === 'phone') {
+  if ((connectMethod?.type === 'phone_sms' || supportsInteractiveLogin(platform)) && account.loginMethod === 'phone') {
     options.push({
       value: 'phone',
       label: '手机号登录',

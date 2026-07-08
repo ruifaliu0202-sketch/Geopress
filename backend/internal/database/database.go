@@ -278,6 +278,7 @@ func (db *DB) SeedWorkspaceData(
 		for key, value := range account.CredentialMeta {
 			credentials[key] = value
 		}
+		credentials["connectMethodId"] = account.ConnectMethodID
 		credentials["loginMethod"] = account.LoginMethod
 		credentialsJSON, marshalErr := json.Marshal(credentials)
 		if marshalErr != nil {

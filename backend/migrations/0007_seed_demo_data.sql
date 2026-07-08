@@ -152,8 +152,8 @@ INSERT INTO media_accounts (
     id, workspace_id, platform_id, name, external_id, status, credentials, expires_at, last_checked_at, created_at, updated_at
 )
 VALUES
-    ('acc_xhs_acme', 'wks_acme', 'plt_xiaohongshu', 'Acme 小红书', 'AcmeGrowth', 'pending_login', '{"loginMethod":"qr"}'::jsonb, NULL, now() - interval '90 minutes', now() - interval '7 days', now()),
-    ('acc_xhs_personal', 'wks_personal', 'plt_xiaohongshu', 'Ava 小红书', 'AvaCreator', 'pending_login', '{"loginMethod":"qr"}'::jsonb, NULL, now() - interval '3 hours', now() - interval '7 days', now())
+    ('acc_xhs_acme', 'wks_acme', 'plt_xiaohongshu', 'Acme 小红书', 'AcmeGrowth', 'pending_login', '{"connectMethodId":"qr_browser","loginMethod":"qr"}'::jsonb, NULL, now() - interval '90 minutes', now() - interval '7 days', now()),
+    ('acc_xhs_personal', 'wks_personal', 'plt_xiaohongshu', 'Ava 小红书', 'AvaCreator', 'pending_login', '{"connectMethodId":"qr_browser","loginMethod":"qr"}'::jsonb, NULL, now() - interval '3 hours', now() - interval '7 days', now())
 ON CONFLICT (id) DO UPDATE SET
     workspace_id = EXCLUDED.workspace_id,
     platform_id = EXCLUDED.platform_id,

@@ -16,14 +16,23 @@ import {
   Tooltip,
   Typography,
 } from '@mui/material';
+import { alpha } from '@mui/material/styles';
 import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
 import ChevronRightIcon from '@mui/icons-material/ChevronRight';
 import MenuIcon from '@mui/icons-material/Menu';
 import type { NavItem, ViewKey } from '../../appTypes';
 
-const expandedNavWidth = 224;
+const expandedNavWidth = 244;
 const collapsedNavWidth = 72;
 const topBarHeight = 64;
+const moduleOrder: Record<string, number> = {
+  home: 10,
+  create: 20,
+  publish: 30,
+  library: 40,
+  matrix: 50,
+  settings: 60,
+};
 
 type NavGroup = {
   key: string;
@@ -32,16 +41,32 @@ type NavGroup = {
 };
 
 function groupNavigationItems(items: NavItem[]): NavGroup[] {
-  return items.reduce<NavGroup[]>((groups, item, index) => {
+  const sortedItems = items
+    .map((item, index) => ({ item, index }))
+    .sort((left, right) => {
+      const leftModule = left.item.module ? moduleOrder[left.item.module] ?? 999 : 999;
+      const rightModule = right.item.module ? moduleOrder[right.item.module] ?? 999 : 999;
+      if (leftModule !== rightModule) {
+        return leftModule - rightModule;
+      }
+      const leftOrder = left.item.order ?? left.index;
+      const rightOrder = right.item.order ?? right.index;
+      return leftOrder - rightOrder;
+    })
+    .map(({ item }) => item);
+
+  return sortedItems.reduce<NavGroup[]>((groups, item, index) => {
+    const label = item.moduleLabel ?? item.group;
+    const key = item.module ?? item.group ?? `ungrouped-${index}`;
     const previousGroup = groups[groups.length - 1];
-    if (previousGroup && previousGroup.label === item.group) {
+    if (previousGroup && previousGroup.label === label) {
       previousGroup.items.push(item);
       return groups;
     }
 
     groups.push({
-      key: item.group ?? `ungrouped-${index}`,
-      label: item.group,
+      key,
+      label,
       items: [item],
     });
     return groups;
@@ -77,11 +102,11 @@ function BrandMark({ collapsed }: { collapsed?: boolean }) {
       </Box>
       {!collapsed && (
         <Box sx={{ minWidth: 0 }}>
-          <Typography variant="h3" sx={{ lineHeight: 1 }}>
+          <Typography variant="h3" sx={{ lineHeight: 1.1 }}>
             Geopress
           </Typography>
           <Typography variant="caption" color="text.secondary" noWrap>
-            内容自动发布平台
+            内容发布工作台
           </Typography>
         </Box>
       )}
@@ -105,9 +130,9 @@ function NavigationList({
   const groups = groupNavigationItems(items);
 
   return (
-    <List disablePadding sx={{ display: 'grid', gap: collapsed ? 0.75 : 1.25, minWidth: 0 }}>
+    <List disablePadding sx={{ display: 'grid', gap: collapsed ? 0.5 : 1, minWidth: 0 }}>
       {groups.map((group, groupIndex) => (
-        <Box key={group.key} component="li" sx={{ display: 'grid', gap: 0.5, minWidth: 0, listStyle: 'none' }}>
+        <Box key={group.key} component="li" sx={{ display: 'grid', gap: 0.35, minWidth: 0, listStyle: 'none' }}>
           {group.label && !collapsed && (
             <Typography
               variant="overline"
@@ -115,8 +140,9 @@ function NavigationList({
               sx={{
                 display: 'block',
                 px: 1.5,
-                lineHeight: 1.5,
+                lineHeight: 1.6,
                 fontWeight: 800,
+                fontSize: 11,
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
                 whiteSpace: 'nowrap',
@@ -135,19 +161,36 @@ function NavigationList({
                 onClick={() => onNavigate(item.key)}
                 data-tour-id={`${mobile ? 'mobile-nav' : 'nav'}-${item.key}`}
                 sx={{
-                  minHeight: 42,
+                  minHeight: 38,
                   justifyContent: collapsed ? 'center' : 'flex-start',
                   px: collapsed ? 1.25 : 1.5,
                   borderRadius: 1,
                   minWidth: 0,
+                  position: 'relative',
+                  overflow: 'hidden',
+                  color: selected ? 'text.primary' : 'text.secondary',
+                  '&::before': {
+                    content: '""',
+                    position: 'absolute',
+                    left: 0,
+                    top: 7,
+                    bottom: 7,
+                    width: 3,
+                    borderRadius: '0 999px 999px 0',
+                    bgcolor: selected ? 'primary.main' : 'transparent',
+                  },
+                  '&:hover': {
+                    bgcolor: 'action.hover',
+                    color: 'text.primary',
+                  },
                   '&.Mui-selected': {
-                    bgcolor: 'primary.main',
-                    color: 'primary.contrastText',
+                    bgcolor: 'action.selected',
+                    color: 'text.primary',
                     '&:hover': {
-                      bgcolor: 'primary.dark',
+                      bgcolor: (theme) => alpha(theme.palette.primary.main, 0.14),
                     },
                     '& .MuiListItemIcon-root': {
-                      color: 'inherit',
+                      color: 'primary.main',
                     },
                   },
                 }}
@@ -155,7 +198,7 @@ function NavigationList({
                 <ListItemIcon
                   sx={{
                     minWidth: collapsed ? 0 : 36,
-                    color: selected ? 'inherit' : 'text.secondary',
+                    color: selected ? 'primary.main' : 'text.secondary',
                     justifyContent: 'center',
                     flex: '0 0 auto',
                   }}
@@ -165,7 +208,7 @@ function NavigationList({
                 {!collapsed && (
                   <ListItemText
                     primary={item.label}
-                    primaryTypographyProps={{ fontWeight: 700, noWrap: true }}
+                    primaryTypographyProps={{ fontWeight: 700, noWrap: true, fontSize: 13 }}
                     sx={{ minWidth: 0 }}
                   />
                 )}
@@ -215,13 +258,14 @@ function DesktopSideNav({
         borderRight: '1px solid',
         borderColor: 'divider',
         bgcolor: 'background.paper',
+        boxShadow: '1px 0 0 rgba(15, 23, 42, 0.02)',
         transition: (theme) =>
           theme.transitions.create(['width', 'flex-basis'], {
             duration: theme.transitions.duration.shorter,
           }),
       }}
     >
-      <Stack spacing={1.5} sx={{ p: 1.5, minHeight: 0, flex: 1 }}>
+      <Stack spacing={1.25} sx={{ p: 1.5, minHeight: 0, flex: 1 }}>
         <Stack
           direction="row"
           alignItems="center"
@@ -245,7 +289,7 @@ function DesktopSideNav({
             </IconButton>
           </Tooltip>
         )}
-        <Divider />
+        <Divider sx={{ borderColor: 'divider' }} />
         <Box sx={{ overflowY: 'auto', pr: collapsed ? 0 : 0.5 }}>
           <NavigationList activeView={activeView} items={items} collapsed={collapsed} onNavigate={onNavigate} />
         </Box>
@@ -318,6 +362,8 @@ export function WorkspaceShell({
   onNavigate: (view: ViewKey) => void;
 }) {
   const [navCollapsed, setNavCollapsed] = useState(false);
+  const activeItem = navItems.find((item) => item.key === activeView);
+  const activeModuleLabel = activeItem?.moduleLabel ?? activeItem?.group ?? 'Workspace';
 
   return (
     <Box sx={{ minHeight: '100vh', bgcolor: 'background.default', display: 'flex' }}>
@@ -338,7 +384,8 @@ export function WorkspaceShell({
             top: 0,
             borderBottom: '1px solid',
             borderColor: 'divider',
-            bgcolor: 'background.paper',
+            bgcolor: (theme) => alpha(theme.palette.background.paper, 0.96),
+            backdropFilter: 'blur(8px)',
             zIndex: (theme) => theme.zIndex.appBar,
           }}
         >
@@ -348,12 +395,18 @@ export function WorkspaceShell({
               gap: 1.5,
               justifyContent: 'space-between',
               alignItems: 'center',
+              px: { xs: 2, md: 3 },
             }}
           >
             <Stack direction="row" alignItems="center" spacing={1.25} sx={{ minWidth: 0, flex: { xs: 1, lg: '0 0 auto' } }}>
               <MobileTopNav activeView={activeView} items={navItems} onNavigate={onNavigate} />
               <Box sx={{ display: { xs: 'none', lg: 'block' } }}>
-                <Typography variant="h3">工作区</Typography>
+                <Typography variant="caption" color="text.secondary" sx={{ display: 'block', fontWeight: 800 }}>
+                  {activeModuleLabel}
+                </Typography>
+                <Typography variant="h3" noWrap>
+                  {activeItem?.label ?? '工作区'}
+                </Typography>
               </Box>
             </Stack>
             <Box
@@ -364,6 +417,9 @@ export function WorkspaceShell({
                 justifyContent: 'flex-end',
                 gap: 1,
                 flexWrap: 'wrap',
+                '& .MuiIconButton-root': {
+                  borderRadius: 1,
+                },
               }}
             >
               {topShortcuts}
@@ -383,11 +439,12 @@ export function WorkspaceShell({
               display: 'grid',
               gridTemplateColumns: {
                 xs: 'minmax(0, 1fr)',
-                lg: rightContext ? 'minmax(0, 1fr) 320px' : 'minmax(0, 1fr)',
+                lg: rightContext ? 'minmax(0, 1fr) minmax(320px, 360px)' : 'minmax(0, 1fr)',
+                xl: rightContext ? 'minmax(0, 1fr) minmax(340px, 380px)' : 'minmax(0, 1fr)',
               },
               gap: 3,
               alignItems: 'start',
-              maxWidth: 1680,
+              maxWidth: 1480,
               mx: 'auto',
             }}
           >
