@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -2243,6 +2244,105 @@ func (db *DB) SavePublishJobWithContent(ctx context.Context, job model.PublishJo
 	return tx.Commit()
 }
 
+func (db *DB) SavePublishJobRun(ctx context.Context, item model.PublishJobRun) error {
+	if db == nil || db.conn == nil {
+		return nil
+	}
+	return savePublishJobRunTx(ctx, db.conn, item)
+}
+
+func (db *DB) AppendPublishJobRunEvent(ctx context.Context, item model.PublishJobRunEvent) error {
+	if db == nil || db.conn == nil {
+		return nil
+	}
+	return savePublishJobRunEventTx(ctx, db.conn, item)
+}
+
+func (db *DB) PublishJobRunByID(ctx context.Context, workspaceID string, runID string) (model.PublishJobRun, bool, error) {
+	if db == nil || db.conn == nil {
+		return model.PublishJobRun{}, false, nil
+	}
+	row := db.conn.QueryRowContext(ctx, `
+		SELECT id, workspace_id, job_id, attempt, status, prepared_post::text, publish_result::text, error_message, created_by, started_at, finished_at, created_at, updated_at
+		FROM publish_job_runs
+		WHERE workspace_id = $1 AND id = $2
+	`, workspaceID, runID)
+	item, err := scanPublishJobRun(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return model.PublishJobRun{}, false, nil
+		}
+		return model.PublishJobRun{}, false, err
+	}
+	return item, true, nil
+}
+
+func (db *DB) ActivePublishJobRun(ctx context.Context, workspaceID string, jobID string) (model.PublishJobRun, bool, error) {
+	if db == nil || db.conn == nil {
+		return model.PublishJobRun{}, false, nil
+	}
+	row := db.conn.QueryRowContext(ctx, `
+		SELECT id, workspace_id, job_id, attempt, status, prepared_post::text, publish_result::text, error_message, created_by, started_at, finished_at, created_at, updated_at
+		FROM publish_job_runs
+		WHERE workspace_id = $1
+		  AND job_id = $2
+		  AND status IN ('queued', 'running')
+		ORDER BY attempt DESC, created_at DESC
+		LIMIT 1
+	`, workspaceID, jobID)
+	item, err := scanPublishJobRun(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return model.PublishJobRun{}, false, nil
+		}
+		return model.PublishJobRun{}, false, err
+	}
+	return item, true, nil
+}
+
+func (db *DB) NextPublishJobRunAttempt(ctx context.Context, workspaceID string, jobID string) (int, error) {
+	if db == nil || db.conn == nil {
+		return 1, nil
+	}
+	var attempt int
+	if err := db.conn.QueryRowContext(ctx, `
+		SELECT COALESCE(MAX(attempt), 0) + 1
+		FROM publish_job_runs
+		WHERE workspace_id = $1 AND job_id = $2
+	`, workspaceID, jobID).Scan(&attempt); err != nil {
+		return 0, err
+	}
+	if attempt <= 0 {
+		attempt = 1
+	}
+	return attempt, nil
+}
+
+func (db *DB) PublishJobRunEvents(ctx context.Context, workspaceID string, runID string) ([]model.PublishJobRunEvent, error) {
+	if db == nil || db.conn == nil {
+		return []model.PublishJobRunEvent{}, nil
+	}
+	rows, err := db.conn.QueryContext(ctx, `
+		SELECT id, workspace_id, job_id, run_id, stage, node_id, status, title, message, details::text, evidence::text, error_code, error_message, sequence, started_at, finished_at, created_at
+		FROM publish_job_run_events
+		WHERE workspace_id = $1 AND run_id = $2
+		ORDER BY sequence ASC, created_at ASC
+	`, workspaceID, runID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []model.PublishJobRunEvent{}
+	for rows.Next() {
+		item, err := scanPublishJobRunEvent(rows)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
 func saveContentTx(ctx context.Context, tx *sql.Tx, item model.Content) error {
 	updatedAt := item.UpdatedAt
 	if updatedAt.IsZero() {
@@ -2412,6 +2512,164 @@ func savePublishJobTx(ctx context.Context, tx *sql.Tx, item model.PublishJob) er
 			updated_at = EXCLUDED.updated_at
 	`, item.ID, item.WorkspaceID, item.ScheduleID, item.ContentID, item.MediaAccountID, item.Status, scheduledAt, item.ExternalURL, item.ID, item.LastMessage, attributionMetadata, scheduledAt, time.Now().UTC())
 	return err
+}
+
+type publishRunSQLExecer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+type publishRunRowScanner interface {
+	Scan(dest ...any) error
+}
+
+func savePublishJobRunTx(ctx context.Context, execer publishRunSQLExecer, item model.PublishJobRun) error {
+	now := time.Now().UTC()
+	createdAt := item.CreatedAt
+	if createdAt.IsZero() {
+		createdAt = now
+	}
+	updatedAt := item.UpdatedAt
+	if updatedAt.IsZero() {
+		updatedAt = now
+	}
+	if item.Attempt <= 0 {
+		item.Attempt = 1
+	}
+	preparedPost, err := jsonText(nonNilAnyMap(item.PreparedPost))
+	if err != nil {
+		return err
+	}
+	publishResult, err := jsonText(nonNilAnyMap(item.PublishResult))
+	if err != nil {
+		return err
+	}
+	_, err = execer.ExecContext(ctx, `
+		INSERT INTO publish_job_runs (
+			id, workspace_id, job_id, attempt, status, prepared_post, publish_result, error_message, created_by, started_at, finished_at, created_at, updated_at
+		)
+		VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8, $9, $10, $11, $12, $13)
+		ON CONFLICT (id) DO UPDATE SET
+			status = EXCLUDED.status,
+			prepared_post = EXCLUDED.prepared_post,
+			publish_result = EXCLUDED.publish_result,
+			error_message = EXCLUDED.error_message,
+			created_by = EXCLUDED.created_by,
+			started_at = EXCLUDED.started_at,
+			finished_at = EXCLUDED.finished_at,
+			updated_at = EXCLUDED.updated_at
+	`, item.ID, item.WorkspaceID, item.JobID, item.Attempt, item.Status, preparedPost, publishResult, item.ErrorMessage, item.CreatedBy, item.StartedAt, item.FinishedAt, createdAt, updatedAt)
+	return err
+}
+
+func savePublishJobRunEventTx(ctx context.Context, execer publishRunSQLExecer, item model.PublishJobRunEvent) error {
+	createdAt := item.CreatedAt
+	if createdAt.IsZero() {
+		createdAt = time.Now().UTC()
+	}
+	details, err := jsonText(nonNilAnyMap(item.Details))
+	if err != nil {
+		return err
+	}
+	evidence, err := jsonText(nonNilAnyMap(item.Evidence))
+	if err != nil {
+		return err
+	}
+	_, err = execer.ExecContext(ctx, `
+		INSERT INTO publish_job_run_events (
+			id, workspace_id, job_id, run_id, stage, node_id, status, title, message, details, evidence, error_code, error_message, sequence, started_at, finished_at, created_at
+		)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb, $12, $13, $14, $15, $16, $17)
+		ON CONFLICT (id) DO UPDATE SET
+			status = EXCLUDED.status,
+			message = EXCLUDED.message,
+			details = EXCLUDED.details,
+			evidence = EXCLUDED.evidence,
+			error_code = EXCLUDED.error_code,
+			error_message = EXCLUDED.error_message,
+			started_at = EXCLUDED.started_at,
+			finished_at = EXCLUDED.finished_at
+	`, item.ID, item.WorkspaceID, item.JobID, item.RunID, item.Stage, item.NodeID, item.Status, item.Title, item.Message, details, evidence, item.ErrorCode, item.ErrorMessage, item.Sequence, item.StartedAt, item.FinishedAt, createdAt)
+	return err
+}
+
+func scanPublishJobRun(row publishRunRowScanner) (model.PublishJobRun, error) {
+	var item model.PublishJobRun
+	var status string
+	var preparedPost string
+	var publishResult string
+	var startedAt sql.NullTime
+	var finishedAt sql.NullTime
+	if err := row.Scan(
+		&item.ID,
+		&item.WorkspaceID,
+		&item.JobID,
+		&item.Attempt,
+		&status,
+		&preparedPost,
+		&publishResult,
+		&item.ErrorMessage,
+		&item.CreatedBy,
+		&startedAt,
+		&finishedAt,
+		&item.CreatedAt,
+		&item.UpdatedAt,
+	); err != nil {
+		return model.PublishJobRun{}, err
+	}
+	item.Status = model.PublishJobRunStatus(status)
+	item.PreparedPost = decodeAnyMap(preparedPost)
+	item.PublishResult = decodeAnyMap(publishResult)
+	if startedAt.Valid {
+		value := startedAt.Time
+		item.StartedAt = &value
+	}
+	if finishedAt.Valid {
+		value := finishedAt.Time
+		item.FinishedAt = &value
+	}
+	return item, nil
+}
+
+func scanPublishJobRunEvent(row publishRunRowScanner) (model.PublishJobRunEvent, error) {
+	var item model.PublishJobRunEvent
+	var status string
+	var details string
+	var evidence string
+	var startedAt sql.NullTime
+	var finishedAt sql.NullTime
+	if err := row.Scan(
+		&item.ID,
+		&item.WorkspaceID,
+		&item.JobID,
+		&item.RunID,
+		&item.Stage,
+		&item.NodeID,
+		&status,
+		&item.Title,
+		&item.Message,
+		&details,
+		&evidence,
+		&item.ErrorCode,
+		&item.ErrorMessage,
+		&item.Sequence,
+		&startedAt,
+		&finishedAt,
+		&item.CreatedAt,
+	); err != nil {
+		return model.PublishJobRunEvent{}, err
+	}
+	item.Status = model.PublishJobRunEventStatus(status)
+	item.Details = decodeAnyMap(details)
+	item.Evidence = decodeAnyMap(evidence)
+	if startedAt.Valid {
+		value := startedAt.Time
+		item.StartedAt = &value
+	}
+	if finishedAt.Valid {
+		value := finishedAt.Time
+		item.FinishedAt = &value
+	}
+	return item, nil
 }
 
 func publishJobAttributionMetadata(item model.PublishJob) map[string]any {

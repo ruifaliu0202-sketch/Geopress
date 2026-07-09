@@ -28,7 +28,7 @@ export type DialogBaseProps = {
   token: string;
   workspaceId: string;
   onClose: () => void;
-  onCreated: () => void;
+  onCreated: (nextView?: string, options?: { keepOpen?: boolean }) => void;
 };
 
 export type ProductSurfaceTone = 'default' | 'cream' | 'sage' | 'white';

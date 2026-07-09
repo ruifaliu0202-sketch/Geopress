@@ -15,6 +15,8 @@ import type {
   CreateBrandAssetPayload,
   CreateBrandGuardrailPayload,
   CreateContentPayload,
+  ContentGenerationRunEvent,
+  ContentGenerationRunResponse,
   CreateKnowledgeBasePayload,
   CreateMediaAccountPayload,
   CreatePublishSchedulePayload,
@@ -41,6 +43,8 @@ import type {
   ConfirmPublishPayload,
   PreparePublishPayload,
   PreparePublishResponse,
+  PublishJobRunResponse,
+  PublishJobRunStreamEvent,
   RequestMediaAccountSyncPayload,
   ProcessApprovalTaskPayload,
   ReportPackage,
@@ -218,6 +222,26 @@ async function requestAllowingStatuses<T>(path: string, allowedStatuses: number[
   }
 
   return { data: (await response.json()) as T, status: response.status };
+}
+
+function consumeSSEBuffer<T>(buffer: string, onEvent: (event: T) => void) {
+  const frames = buffer.split(/\n\n/);
+  const remainder = frames.pop() ?? '';
+  for (const frame of frames) {
+    const dataLines = frame
+      .split(/\n/)
+      .filter((line) => line.startsWith('data:'))
+      .map((line) => line.slice(5).trimStart());
+    if (dataLines.length === 0) {
+      continue;
+    }
+    try {
+      onEvent(JSON.parse(dataLines.join('\n')) as T);
+    } catch {
+      // Ignore malformed stream frames; the next valid event can still update the workflow.
+    }
+  }
+  return remainder;
 }
 
 export async function login(email: string, password: string): Promise<LoginResponse> {
@@ -543,6 +567,30 @@ export async function createMediaAccount(
   });
 }
 
+export async function deleteMediaAccount(token: string, workspaceId: string, accountId: string): Promise<void> {
+  const headers = new Headers();
+  headers.set('Authorization', `Bearer ${token}`);
+  headers.set('X-Workspace-ID', workspaceId);
+
+  const response = await fetch(`${API_BASE_URL}/media-accounts/${accountId}`, {
+    method: 'DELETE',
+    headers,
+  });
+  if (!response.ok) {
+    const message = await response.text();
+    let errorMessage = message;
+    try {
+      const data = JSON.parse(message) as { error?: string };
+      if (data.error) {
+        errorMessage = data.error;
+      }
+    } catch {
+      errorMessage = message;
+    }
+    throw new ApiRequestError(errorMessage || `API request failed: ${response.status}`, response.status);
+  }
+}
+
 export async function fetchCreators(token: string, workspaceId: string): Promise<Creator[]> {
   const response = await request<ListResponse<Creator>>('/creators', token, workspaceId);
   return response.items;
@@ -809,6 +857,70 @@ export async function generateContent(
       retrievedKnowledgeIds: [],
     },
   };
+}
+
+export async function createContentGenerationRun(
+  token: string,
+  workspaceId: string,
+  payload: GenerateContentPayload,
+): Promise<ContentGenerationRunResponse> {
+  return request<ContentGenerationRunResponse>('/contents/generation-runs', token, workspaceId, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchContentGenerationRun(
+  token: string,
+  workspaceId: string,
+  runId: string,
+): Promise<ContentGenerationRunResponse> {
+  return request<ContentGenerationRunResponse>(`/contents/generation-runs/${encodeURIComponent(runId)}`, token, workspaceId);
+}
+
+export async function streamContentGenerationRunEvents(
+  token: string,
+  workspaceId: string,
+  runId: string,
+  handlers: {
+    signal?: AbortSignal;
+    onEvent: (event: ContentGenerationRunEvent) => void;
+  },
+): Promise<void> {
+  const headers = new Headers();
+  headers.set('Authorization', `Bearer ${token}`);
+  headers.set('X-Workspace-ID', workspaceId);
+
+  const response = await fetch(`${API_BASE_URL}/contents/generation-runs/${encodeURIComponent(runId)}/events`, {
+    headers,
+    signal: handlers.signal,
+  });
+  if (!response.ok) {
+    const message = await response.text();
+    throw new ApiRequestError(message || `generation event stream failed: ${response.status}`, response.status);
+  }
+  if (!response.body) {
+    return;
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) {
+        break;
+      }
+      buffer += decoder.decode(value, { stream: true });
+      const nextBuffer = consumeSSEBuffer<ContentGenerationRunEvent>(buffer, handlers.onEvent);
+      buffer = nextBuffer;
+    }
+    buffer += decoder.decode();
+    consumeSSEBuffer<ContentGenerationRunEvent>(`${buffer}\n\n`, handlers.onEvent);
+  } finally {
+    reader.releaseLock();
+  }
 }
 
 export async function createPublishSchedule(
@@ -1272,6 +1384,71 @@ export async function runPublishJob(
     method: 'POST',
     body: JSON.stringify(payload),
   });
+}
+
+export async function createPublishJobRun(
+  token: string,
+  workspaceId: string,
+  jobId: string,
+  payload: RunPublishJobPayload,
+): Promise<PublishJobRunResponse> {
+  return request<PublishJobRunResponse>(`/publish-jobs/${jobId}/runs`, token, workspaceId, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchPublishJobRun(
+  token: string,
+  workspaceId: string,
+  runId: string,
+): Promise<PublishJobRunResponse> {
+  return request<PublishJobRunResponse>(`/publish-runs/${encodeURIComponent(runId)}`, token, workspaceId);
+}
+
+export async function streamPublishJobRunEvents(
+  token: string,
+  workspaceId: string,
+  runId: string,
+  handlers: {
+    signal?: AbortSignal;
+    onEvent: (event: PublishJobRunStreamEvent) => void;
+  },
+): Promise<void> {
+  const headers = new Headers();
+  headers.set('Authorization', `Bearer ${token}`);
+  headers.set('X-Workspace-ID', workspaceId);
+
+  const response = await fetch(`${API_BASE_URL}/publish-runs/${encodeURIComponent(runId)}/events`, {
+    headers,
+    signal: handlers.signal,
+  });
+  if (!response.ok) {
+    const message = await response.text();
+    throw new ApiRequestError(message || `publish event stream failed: ${response.status}`, response.status);
+  }
+  if (!response.body) {
+    return;
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) {
+        break;
+      }
+      buffer += decoder.decode(value, { stream: true });
+      const nextBuffer = consumeSSEBuffer<PublishJobRunStreamEvent>(buffer, handlers.onEvent);
+      buffer = nextBuffer;
+    }
+    buffer += decoder.decode();
+    consumeSSEBuffer<PublishJobRunStreamEvent>(`${buffer}\n\n`, handlers.onEvent);
+  } finally {
+    reader.releaseLock();
+  }
 }
 
 export async function fetchBrandAssets(token: string, workspaceId: string): Promise<BrandAsset[]> {

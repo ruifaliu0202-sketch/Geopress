@@ -12,6 +12,8 @@ import (
 	"geopress/backend/internal/model"
 )
 
+var ErrMediaAccountDeleteBlocked = errors.New("media account has linked publishing records")
+
 func (db *DB) ListMediaAccountMatrix(ctx context.Context, workspaceID string) ([]model.MediaAccountMatrixItem, error) {
 	if db == nil || db.conn == nil {
 		return []model.MediaAccountMatrixItem{}, nil
@@ -567,6 +569,90 @@ func (db *DB) SaveContentMetricsSyncResult(ctx context.Context, item model.Conte
 		}
 	}
 	return tx.Commit()
+}
+
+func (db *DB) MediaAccountDeleteBlockers(ctx context.Context, workspaceID string, accountID string) ([]string, error) {
+	if db == nil || db.conn == nil {
+		return []string{}, nil
+	}
+	var publishSchedules int
+	var publishJobs int
+	var publishResults int
+	if err := db.conn.QueryRowContext(ctx, `
+		SELECT
+			(SELECT COUNT(*) FROM publish_schedules WHERE workspace_id = $1 AND media_account_id = $2),
+			(SELECT COUNT(*) FROM publish_jobs WHERE workspace_id = $1 AND media_account_id = $2),
+			(SELECT COUNT(*) FROM publish_results WHERE workspace_id = $1 AND media_account_id = $2)
+	`, workspaceID, accountID).Scan(&publishSchedules, &publishJobs, &publishResults); err != nil {
+		return nil, err
+	}
+
+	blockers := []string{}
+	if publishSchedules > 0 {
+		blockers = append(blockers, fmt.Sprintf("publish_schedules=%d", publishSchedules))
+	}
+	if publishJobs > 0 {
+		blockers = append(blockers, fmt.Sprintf("publish_jobs=%d", publishJobs))
+	}
+	if publishResults > 0 {
+		blockers = append(blockers, fmt.Sprintf("publish_results=%d", publishResults))
+	}
+	return blockers, nil
+}
+
+func (db *DB) DeleteMediaAccount(ctx context.Context, workspaceID string, accountID string) (bool, error) {
+	if db == nil || db.conn == nil {
+		return true, nil
+	}
+
+	tx, err := db.conn.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	var lockedAccountID string
+	if err = tx.QueryRowContext(ctx, `
+		SELECT id FROM media_accounts WHERE workspace_id = $1 AND id = $2 FOR UPDATE
+	`, workspaceID, accountID).Scan(&lockedAccountID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, tx.Commit()
+		}
+		return false, err
+	}
+
+	var publishSchedules int
+	var publishJobs int
+	var publishResults int
+	if err = tx.QueryRowContext(ctx, `
+		SELECT
+			(SELECT COUNT(*) FROM publish_schedules WHERE workspace_id = $1 AND media_account_id = $2),
+			(SELECT COUNT(*) FROM publish_jobs WHERE workspace_id = $1 AND media_account_id = $2),
+			(SELECT COUNT(*) FROM publish_results WHERE workspace_id = $1 AND media_account_id = $2)
+	`, workspaceID, accountID).Scan(&publishSchedules, &publishJobs, &publishResults); err != nil {
+		return false, err
+	}
+	if publishSchedules > 0 || publishJobs > 0 || publishResults > 0 {
+		return false, ErrMediaAccountDeleteBlocked
+	}
+
+	result, err := tx.ExecContext(ctx, `DELETE FROM media_accounts WHERE workspace_id = $1 AND id = $2`, workspaceID, accountID)
+	if err != nil {
+		return false, err
+	}
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if rowsAffected == 0 {
+		return false, tx.Commit()
+	}
+	if err = tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func saveMediaAccountTx(ctx context.Context, execer interface {

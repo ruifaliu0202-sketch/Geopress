@@ -23,6 +23,7 @@ import LoginOutlinedIcon from '@mui/icons-material/LoginOutlined';
 import PublishOutlinedIcon from '@mui/icons-material/PublishOutlined';
 import RemoveCircleOutlineOutlinedIcon from '@mui/icons-material/RemoveCircleOutlineOutlined';
 import ReplayOutlinedIcon from '@mui/icons-material/ReplayOutlined';
+import VisibilityOutlinedIcon from '@mui/icons-material/VisibilityOutlined';
 import { VIPFeatureButton } from './common';
 import type {
   Content,
@@ -418,13 +419,16 @@ export function MediaAccountsTable({
   accounts,
   platforms,
   onLogin,
+  onDelete,
 }: {
   accounts: MediaAccount[];
   platforms: MediaPlatform[];
   onLogin?: (accountId: string) => void;
+  onDelete?: (account: MediaAccount) => void;
 }) {
+  const hasActions = Boolean(onLogin || onDelete);
   return (
-    <DataTableFrame minWidth={onLogin ? 920 : 840}>
+    <DataTableFrame minWidth={hasActions ? 960 : 840}>
       <TableHead>
         <TableRow>
           <TableCell>账号</TableCell>
@@ -434,11 +438,11 @@ export function MediaAccountsTable({
           <TableCell>外部标识</TableCell>
           <TableCell>状态</TableCell>
           <TableCell>检查时间</TableCell>
-          {onLogin && <TableCell align="right">操作</TableCell>}
+          {hasActions && <TableCell align="right">操作</TableCell>}
         </TableRow>
       </TableHead>
       <TableBody>
-        {accounts.length === 0 && <EmptyTableRow colSpan={onLogin ? 8 : 7} label="暂无绑定媒体账号" />}
+        {accounts.length === 0 && <EmptyTableRow colSpan={hasActions ? 8 : 7} label="暂无绑定媒体账号" />}
         {accounts.map((account) => {
           const platform = platforms.find((item) => item.id === account.platformId);
           const canLogin =
@@ -456,15 +460,22 @@ export function MediaAccountsTable({
                 <Chip size="small" label={mediaAccountStatusLabel(account.status)} color={mediaAccountStatusColor(account.status)} />
               </TableCell>
               <TableCell>{formatDate(account.lastCheckedAt)}</TableCell>
-              {onLogin && (
+              {hasActions && (
                 <TableCell align="right">
-                  {canLogin ? (
-                    <Button size="small" startIcon={<LoginOutlinedIcon />} onClick={() => onLogin(account.id)} sx={{ whiteSpace: 'nowrap' }}>
-                      登录绑定
-                    </Button>
-                  ) : (
-                    '-'
-                  )}
+                  <Stack direction="row" justifyContent="flex-end" spacing={0.75}>
+                    {canLogin && onLogin && (
+                      <Button size="small" startIcon={<LoginOutlinedIcon />} onClick={() => onLogin(account.id)} sx={{ whiteSpace: 'nowrap' }}>
+                        登录绑定
+                      </Button>
+                    )}
+                    {onDelete && (
+                      <Tooltip title="删除账号">
+                        <IconButton size="small" color="error" onClick={() => onDelete(account)} aria-label={`删除${account.name}`}>
+                          <DeleteOutlineIcon fontSize="small" />
+                        </IconButton>
+                      </Tooltip>
+                    )}
+                  </Stack>
                 </TableCell>
               )}
             </TableRow>
@@ -477,13 +488,16 @@ export function MediaAccountsTable({
 
 export function ContentTable({
   contents,
+  onOpenContent,
   onPreparePublish,
 }: {
   contents: Content[];
+  onOpenContent?: (content: Content) => void;
   onPreparePublish?: (contentId: string) => void;
 }) {
+  const hasActions = Boolean(onOpenContent || onPreparePublish);
   return (
-    <DataTableFrame minWidth={onPreparePublish ? 840 : 760}>
+    <DataTableFrame minWidth={hasActions ? 900 : 760}>
       <TableHead>
         <TableRow>
           <TableCell>标题</TableCell>
@@ -491,11 +505,11 @@ export function ContentTable({
           <TableCell>状态</TableCell>
           <TableCell>来源</TableCell>
           <TableCell>更新时间</TableCell>
-          {onPreparePublish && <TableCell align="right">操作</TableCell>}
+          {hasActions && <TableCell align="right">操作</TableCell>}
         </TableRow>
       </TableHead>
       <TableBody>
-        {contents.length === 0 && <EmptyTableRow colSpan={onPreparePublish ? 6 : 5} label="暂无内容" />}
+        {contents.length === 0 && <EmptyTableRow colSpan={hasActions ? 6 : 5} label="暂无内容" />}
         {contents.map((content) => {
           const status = contentStatusMap[content.status];
           return (
@@ -514,17 +528,32 @@ export function ContentTable({
               </TableCell>
               <TableCell>{content.source}</TableCell>
               <TableCell>{formatDate(content.updatedAt)}</TableCell>
-              {onPreparePublish && (
+              {hasActions && (
                 <TableCell align="right">
-                  <Button
-                    size="small"
-                    startIcon={<PublishOutlinedIcon />}
-                    onClick={() => onPreparePublish(content.id)}
-                    data-tour-id="content-publish-action"
-                    sx={{ whiteSpace: 'nowrap' }}
-                  >
-                    小红书发布
-                  </Button>
+                  <Stack direction="row" spacing={0.75} justifyContent="flex-end" flexWrap="wrap" useFlexGap>
+                    {onOpenContent && (
+                      <Button
+                        size="small"
+                        variant="outlined"
+                        startIcon={<VisibilityOutlinedIcon />}
+                        onClick={() => onOpenContent(content)}
+                        sx={{ whiteSpace: 'nowrap' }}
+                      >
+                        查看
+                      </Button>
+                    )}
+                    {onPreparePublish && (
+                      <Button
+                        size="small"
+                        startIcon={<PublishOutlinedIcon />}
+                        onClick={() => onPreparePublish(content.id)}
+                        data-tour-id="content-publish-action"
+                        sx={{ whiteSpace: 'nowrap' }}
+                      >
+                        小红书发布
+                      </Button>
+                    )}
+                  </Stack>
                 </TableCell>
               )}
             </TableRow>

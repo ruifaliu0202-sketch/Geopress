@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -52,6 +53,8 @@ type WorkspaceHandler struct {
 	contentMetrics               []model.ContentMetric
 	schedules                    []model.PublishSchedule
 	jobs                         []model.PublishJob
+	publishJobRuns               []model.PublishJobRun
+	publishJobRunEvents          []model.PublishJobRunEvent
 	generations                  []model.GenerationRequest
 	tokenUsageEvents             []model.AITokenUsageEvent
 	campaigns                    []model.Campaign
@@ -95,6 +98,10 @@ type WorkspaceHandler struct {
 	interactiveLoginStartLocks   map[string]*sync.Mutex
 	campaignGenerationLocks      map[string]*sync.Mutex
 	campaignPublishLinkLocks     map[string]*sync.Mutex
+	contentGenerationRunMu       sync.RWMutex
+	contentGenerationRuns        map[string]*contentGenerationRunState
+	publishRunMu                 sync.RWMutex
+	publishRuns                  map[string]*publishJobRunState
 	knowledgeAssetAIQueue        chan knowledgeAssetAIEnhancementJob
 	knowledgeAssetAIWorkerCancel context.CancelFunc
 }
@@ -185,14 +192,92 @@ type generateContentRequest struct {
 	KnowledgeBaseID       string   `json:"knowledgeBaseId"`
 	KnowledgeBaseIDs      []string `json:"knowledgeBaseIds"`
 	PublishFormatID       string   `json:"publishFormatId"`
+	PlatformID            string   `json:"platformId"`
 	MediaAccountID        string   `json:"mediaAccountId"`
 	SkillPackageVersionID string   `json:"skillPackageVersionId"`
+	KnowledgeScope        struct {
+		Mode             string   `json:"mode"`
+		KnowledgeBaseIDs []string `json:"knowledgeBaseIds"`
+	} `json:"knowledgeScope"`
 }
 
 type generateContentResponse struct {
 	Content model.Content      `json:"content"`
 	Trace   ai.GenerationTrace `json:"trace"`
 }
+
+type contentGenerationRunResponse struct {
+	RunID      string             `json:"runId"`
+	Status     string             `json:"status"`
+	Content    *model.Content     `json:"content,omitempty"`
+	Trace      ai.GenerationTrace `json:"trace"`
+	Error      string             `json:"error,omitempty"`
+	CreatedAt  time.Time          `json:"createdAt"`
+	UpdatedAt  time.Time          `json:"updatedAt"`
+	FinishedAt *time.Time         `json:"finishedAt,omitempty"`
+}
+
+type contentGenerationRunEvent struct {
+	EventID   string                  `json:"eventId"`
+	RunID     string                  `json:"runId"`
+	Type      string                  `json:"type"`
+	Step      *ai.GenerationTraceStep `json:"step,omitempty"`
+	Trace     *ai.GenerationTrace     `json:"trace,omitempty"`
+	Content   *model.Content          `json:"content,omitempty"`
+	Error     string                  `json:"error,omitempty"`
+	CreatedAt time.Time               `json:"createdAt"`
+}
+
+type contentGenerationRunState struct {
+	workspaceID string
+	userID      string
+	request     generateContentRequest
+	response    contentGenerationRunResponse
+	events      []contentGenerationRunEvent
+	subscribers map[chan contentGenerationRunEvent]struct{}
+}
+
+type publishJobRunResponse struct {
+	Run           model.PublishJobRun        `json:"run"`
+	Job           model.PublishJob           `json:"job"`
+	PreparedPost  publishing.PreparedPost    `json:"preparedPost"`
+	PublishResult *publishing.PublishResult  `json:"publishResult,omitempty"`
+	Events        []model.PublishJobRunEvent `json:"events,omitempty"`
+}
+
+type publishJobRunStreamEvent struct {
+	EventID       string                    `json:"eventId"`
+	Type          string                    `json:"type"`
+	Run           *model.PublishJobRun      `json:"run,omitempty"`
+	Job           *model.PublishJob         `json:"job,omitempty"`
+	Event         *model.PublishJobRunEvent `json:"event,omitempty"`
+	PublishResult *publishing.PublishResult `json:"publishResult,omitempty"`
+	Error         string                    `json:"error,omitempty"`
+	CreatedAt     time.Time                 `json:"createdAt"`
+}
+
+type publishJobRunState struct {
+	workspaceID string
+	jobID       string
+	runID       string
+	subscribers map[chan publishJobRunStreamEvent]struct{}
+}
+
+const (
+	contentGenerationRunQueued    = "queued"
+	contentGenerationRunRunning   = "running"
+	contentGenerationRunSucceeded = "succeeded"
+	contentGenerationRunFailed    = "failed"
+	contentGenerationEventStep    = "step"
+	contentGenerationEventDone    = "done"
+	contentGenerationEventFailed  = "failed"
+)
+
+const (
+	publishRunEventNode   = "node"
+	publishRunEventDone   = "done"
+	publishRunEventFailed = "failed"
+)
 
 type contentGenerationInput struct {
 	Keywords              []string
@@ -201,10 +286,13 @@ type contentGenerationInput struct {
 	KnowledgeBaseID       string
 	KnowledgeBaseIDs      []string
 	PublishFormatID       string
+	PlatformID            string
 	MediaAccountID        string
 	SkillPackageVersionID string
+	KnowledgeScopeMode    string
 	AttributionMetadata   map[string]any
 	CampaignContext       *ai.CampaignGenerationContext
+	TraceObserver         func(ai.GenerationTraceStep)
 }
 
 type contentGenerationResult struct {
@@ -219,6 +307,11 @@ type contentGenerationError struct {
 
 func (err contentGenerationError) Error() string {
 	return err.message
+}
+
+type publishRunInputError struct {
+	status  int
+	message string
 }
 
 type createContentRequest struct {
@@ -341,6 +434,8 @@ func NewWorkspaceHandlerWithError(db *database.DB, aiConfig *ai.RuntimeConfig) (
 		interactiveLoginStartLocks:  map[string]*sync.Mutex{},
 		campaignGenerationLocks:     map[string]*sync.Mutex{},
 		campaignPublishLinkLocks:    map[string]*sync.Mutex{},
+		contentGenerationRuns:       map[string]*contentGenerationRunState{},
+		publishRuns:                 map[string]*publishJobRunState{},
 		knowledgeAssetAIQueue:       make(chan knowledgeAssetAIEnhancementJob, knowledgeAssetAIEnhancementQueueSize),
 		subscriptionPlans: []model.SubscriptionPlan{
 			{
@@ -885,6 +980,7 @@ func (h *WorkspaceHandler) Register(router gin.IRouter, auth gin.HandlerFunc) {
 	protected.GET("/media-platforms", h.ListMediaPlatforms)
 	protected.GET("/media-accounts", h.ListMediaAccounts)
 	protected.POST("/media-accounts", h.CreateMediaAccount)
+	protected.DELETE("/media-accounts/:accountId", h.DeleteMediaAccount)
 	protected.GET("/media-account-matrix", h.ListMediaAccountMatrix)
 	protected.GET("/media-account-matrix/:accountId", h.GetMediaAccountMatrixItem)
 	protected.GET("/media-account-matrix/:accountId/metric-snapshots", h.ListMediaAccountMetricSnapshots)
@@ -897,12 +993,18 @@ func (h *WorkspaceHandler) Register(router gin.IRouter, auth gin.HandlerFunc) {
 	protected.POST("/media-accounts/:accountId/auth/actions", h.MediaAccountAuthAction)
 	protected.GET("/contents", h.ListContents)
 	protected.POST("/contents", h.CreateContent)
+	protected.POST("/contents/generation-runs", h.CreateContentGenerationRun)
+	protected.GET("/contents/generation-runs/:runId", h.GetContentGenerationRun)
+	protected.GET("/contents/generation-runs/:runId/events", h.StreamContentGenerationRunEvents)
 	protected.POST("/contents/generate", h.GenerateContent)
 	protected.GET("/publish-schedules", h.ListPublishSchedules)
 	protected.POST("/publish-schedules", h.CreatePublishSchedule)
 	protected.GET("/publish-jobs", h.ListPublishJobs)
 	protected.POST("/publish/prepare", h.PreparePublish)
+	protected.POST("/publish-jobs/:jobId/runs", h.CreatePublishJobRun)
 	protected.POST("/publish-jobs/:jobId/run", h.RunPublishJob)
+	protected.GET("/publish-runs/:runId", h.GetPublishJobRun)
+	protected.GET("/publish-runs/:runId/events", h.StreamPublishJobRunEvents)
 	protected.POST("/publish-jobs/:jobId/confirm", h.ConfirmPublishJob)
 	protected.POST("/agent-sessions", h.CreateAgentSession)
 	protected.GET("/agent-sessions/:sessionId", h.GetAgentSession)
@@ -1729,6 +1831,66 @@ func (h *WorkspaceHandler) CreateMediaAccount(c *gin.Context) {
 	c.JSON(http.StatusCreated, account)
 }
 
+func (h *WorkspaceHandler) DeleteMediaAccount(c *gin.Context) {
+	workspaceID, ok := h.authorizedWorkspaceID(c)
+	if !ok {
+		return
+	}
+
+	accountID := strings.TrimSpace(c.Param("accountId"))
+	if accountID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "accountId is required"})
+		return
+	}
+
+	h.mu.RLock()
+	_, accountOK := h.mediaAccountByID(workspaceID, accountID)
+	h.mu.RUnlock()
+	if !accountOK {
+		c.JSON(http.StatusNotFound, gin.H{"error": "media account not found"})
+		return
+	}
+
+	blockers, err := h.mediaAccountDeleteBlockers(c.Request.Context(), workspaceID, accountID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "media account delete references could not be checked"})
+		return
+	}
+	if len(blockers) > 0 {
+		c.JSON(http.StatusConflict, gin.H{
+			"error":    fmt.Sprintf("media account has linked publishing records: %s", strings.Join(blockers, ", ")),
+			"blockers": blockers,
+		})
+		return
+	}
+
+	deleted, err := h.deleteMediaAccount(c.Request.Context(), workspaceID, accountID)
+	if err != nil {
+		if errors.Is(err, database.ErrMediaAccountDeleteBlocked) {
+			c.JSON(http.StatusConflict, gin.H{"error": "media account has linked publishing records"})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "media account was not deleted"})
+		return
+	}
+	if !deleted {
+		c.JSON(http.StatusNotFound, gin.H{"error": "media account not found"})
+		return
+	}
+
+	h.mu.Lock()
+	filtered := h.accounts[:0]
+	for _, account := range h.accounts {
+		if account.WorkspaceID == workspaceID && account.ID == accountID {
+			continue
+		}
+		filtered = append(filtered, account)
+	}
+	h.accounts = filtered
+	h.mu.Unlock()
+	c.Status(http.StatusNoContent)
+}
+
 func (h *WorkspaceHandler) StartMediaAccountBrowserLogin(c *gin.Context) {
 	h.startMediaAccountBrowserLogin(c)
 }
@@ -2130,10 +2292,12 @@ func (h *WorkspaceHandler) GenerateContent(c *gin.Context) {
 		KeywordPrompt:         req.KeywordPrompt,
 		ContentType:           req.ContentType,
 		KnowledgeBaseID:       req.KnowledgeBaseID,
-		KnowledgeBaseIDs:      req.KnowledgeBaseIDs,
+		KnowledgeBaseIDs:      effectiveGenerateKnowledgeBaseIDs(req),
 		PublishFormatID:       req.PublishFormatID,
+		PlatformID:            req.PlatformID,
 		MediaAccountID:        req.MediaAccountID,
 		SkillPackageVersionID: req.SkillPackageVersionID,
+		KnowledgeScopeMode:    req.KnowledgeScope.Mode,
 	})
 	if generationErr != nil {
 		c.JSON(generationErr.status, gin.H{"error": generationErr.message})
@@ -2141,6 +2305,303 @@ func (h *WorkspaceHandler) GenerateContent(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusCreated, generateContentResponse{Content: result.Content, Trace: result.Trace})
+}
+
+func (h *WorkspaceHandler) CreateContentGenerationRun(c *gin.Context) {
+	workspaceID, ok := h.authorizedWorkspaceID(c)
+	if !ok {
+		return
+	}
+	userID := middleware.CurrentUserID(c)
+
+	var req generateContentRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
+		return
+	}
+	if len(cleanKeywords(req.Keywords)) == 0 && len(extractKeywordsFromMarkdownPrompt(strings.TrimSpace(req.KeywordPrompt))) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "at least one keyword is required"})
+		return
+	}
+
+	runID, err := secureRandomID("cgr")
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "generation run could not be created"})
+		return
+	}
+	now := time.Now().UTC()
+	state := &contentGenerationRunState{
+		workspaceID: workspaceID,
+		userID:      userID,
+		request:     req,
+		response: contentGenerationRunResponse{
+			RunID:     runID,
+			Status:    contentGenerationRunQueued,
+			Trace:     emptyGenerationTrace(),
+			CreatedAt: now,
+			UpdatedAt: now,
+		},
+		events:      []contentGenerationRunEvent{},
+		subscribers: map[chan contentGenerationRunEvent]struct{}{},
+	}
+
+	h.contentGenerationRunMu.Lock()
+	h.contentGenerationRuns[runID] = state
+	h.contentGenerationRunMu.Unlock()
+
+	go h.executeContentGenerationRun(runID)
+
+	c.JSON(http.StatusAccepted, state.response)
+}
+
+func (h *WorkspaceHandler) GetContentGenerationRun(c *gin.Context) {
+	workspaceID, ok := h.authorizedWorkspaceID(c)
+	if !ok {
+		return
+	}
+	runID := strings.TrimSpace(c.Param("runId"))
+
+	response, found := h.contentGenerationRunSnapshot(runID, workspaceID)
+	if !found {
+		c.JSON(http.StatusNotFound, gin.H{"error": "generation run not found"})
+		return
+	}
+	c.JSON(http.StatusOK, response)
+}
+
+func (h *WorkspaceHandler) StreamContentGenerationRunEvents(c *gin.Context) {
+	workspaceID, ok := h.authorizedWorkspaceID(c)
+	if !ok {
+		return
+	}
+	runID := strings.TrimSpace(c.Param("runId"))
+	subscriber := make(chan contentGenerationRunEvent, 16)
+
+	events, response, unsubscribe, found := h.subscribeContentGenerationRun(runID, workspaceID, subscriber)
+	if !found {
+		c.JSON(http.StatusNotFound, gin.H{"error": "generation run not found"})
+		return
+	}
+	defer unsubscribe()
+
+	w := c.Writer
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	flusher, _ := w.(http.Flusher)
+
+	for _, event := range events {
+		writeContentGenerationSSE(w, event)
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
+	if isTerminalContentGenerationRunStatus(response.Status) {
+		if len(events) == 0 || !isTerminalContentGenerationEventType(events[len(events)-1].Type) {
+			writeContentGenerationSSE(w, terminalContentGenerationEvent(response))
+		}
+		if flusher != nil {
+			flusher.Flush()
+		}
+		return
+	}
+
+	heartbeat := time.NewTicker(20 * time.Second)
+	defer heartbeat.Stop()
+	for {
+		select {
+		case <-c.Request.Context().Done():
+			return
+		case <-heartbeat.C:
+			_, _ = fmt.Fprint(w, ": heartbeat\n\n")
+			if flusher != nil {
+				flusher.Flush()
+			}
+		case event := <-subscriber:
+			writeContentGenerationSSE(w, event)
+			if flusher != nil {
+				flusher.Flush()
+			}
+			if event.Type == contentGenerationEventDone || event.Type == contentGenerationEventFailed {
+				return
+			}
+		}
+	}
+}
+
+func (h *WorkspaceHandler) executeContentGenerationRun(runID string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			message := fmt.Sprintf("generation run panicked: %v", recovered)
+			h.failContentGenerationRun(runID, message, nil)
+			log.Printf("content generation run %s panicked: %v", runID, recovered)
+		}
+	}()
+
+	state, ok := h.markContentGenerationRunRunning(runID)
+	if !ok {
+		return
+	}
+	req := state.request
+	result, generationErr := h.generateContentFromInput(ctx, state.workspaceID, state.userID, contentGenerationInput{
+		Keywords:              req.Keywords,
+		KeywordPrompt:         req.KeywordPrompt,
+		ContentType:           req.ContentType,
+		KnowledgeBaseID:       req.KnowledgeBaseID,
+		KnowledgeBaseIDs:      effectiveGenerateKnowledgeBaseIDs(req),
+		PublishFormatID:       req.PublishFormatID,
+		PlatformID:            req.PlatformID,
+		MediaAccountID:        req.MediaAccountID,
+		SkillPackageVersionID: req.SkillPackageVersionID,
+		KnowledgeScopeMode:    req.KnowledgeScope.Mode,
+		TraceObserver: func(step ai.GenerationTraceStep) {
+			h.appendContentGenerationRunEvent(runID, contentGenerationRunEvent{
+				EventID:   newContentGenerationEventID(),
+				RunID:     runID,
+				Type:      contentGenerationEventStep,
+				Step:      &step,
+				CreatedAt: time.Now().UTC(),
+			})
+		},
+	})
+	if generationErr != nil {
+		h.failContentGenerationRun(runID, generationErr.message, nil)
+		return
+	}
+	h.completeContentGenerationRun(runID, result)
+}
+
+func (h *WorkspaceHandler) markContentGenerationRunRunning(runID string) (*contentGenerationRunState, bool) {
+	now := time.Now().UTC()
+	h.contentGenerationRunMu.Lock()
+	defer h.contentGenerationRunMu.Unlock()
+	state, ok := h.contentGenerationRuns[runID]
+	if !ok {
+		return nil, false
+	}
+	state.response.Status = contentGenerationRunRunning
+	state.response.UpdatedAt = now
+	return state, true
+}
+
+func (h *WorkspaceHandler) completeContentGenerationRun(runID string, result contentGenerationResult) {
+	now := time.Now().UTC()
+	h.contentGenerationRunMu.Lock()
+	state, ok := h.contentGenerationRuns[runID]
+	if !ok {
+		h.contentGenerationRunMu.Unlock()
+		return
+	}
+	state.response.Status = contentGenerationRunSucceeded
+	state.response.Content = &result.Content
+	state.response.Trace = result.Trace
+	state.response.UpdatedAt = now
+	state.response.FinishedAt = &now
+	event := contentGenerationRunEvent{
+		EventID:   newContentGenerationEventID(),
+		RunID:     runID,
+		Type:      contentGenerationEventDone,
+		Trace:     &result.Trace,
+		Content:   &result.Content,
+		CreatedAt: now,
+	}
+	state.events = append(state.events, event)
+	subscribers := contentGenerationSubscribers(state.subscribers)
+	h.contentGenerationRunMu.Unlock()
+	notifyContentGenerationSubscribers(subscribers, event)
+}
+
+func (h *WorkspaceHandler) failContentGenerationRun(runID string, message string, trace *ai.GenerationTrace) {
+	now := time.Now().UTC()
+	h.contentGenerationRunMu.Lock()
+	state, ok := h.contentGenerationRuns[runID]
+	if !ok {
+		h.contentGenerationRunMu.Unlock()
+		return
+	}
+	state.response.Status = contentGenerationRunFailed
+	state.response.Error = message
+	if trace != nil {
+		state.response.Trace = *trace
+	}
+	state.response.UpdatedAt = now
+	state.response.FinishedAt = &now
+	event := contentGenerationRunEvent{
+		EventID:   newContentGenerationEventID(),
+		RunID:     runID,
+		Type:      contentGenerationEventFailed,
+		Trace:     trace,
+		Error:     message,
+		CreatedAt: now,
+	}
+	state.events = append(state.events, event)
+	subscribers := contentGenerationSubscribers(state.subscribers)
+	h.contentGenerationRunMu.Unlock()
+	notifyContentGenerationSubscribers(subscribers, event)
+}
+
+func (h *WorkspaceHandler) appendContentGenerationRunEvent(runID string, event contentGenerationRunEvent) {
+	h.contentGenerationRunMu.Lock()
+	state, ok := h.contentGenerationRuns[runID]
+	if !ok || isTerminalContentGenerationRunStatus(state.response.Status) {
+		h.contentGenerationRunMu.Unlock()
+		return
+	}
+	if event.EventID == "" {
+		event.EventID = newContentGenerationEventID()
+	}
+	if event.RunID == "" {
+		event.RunID = runID
+	}
+	if event.Type == "" {
+		event.Type = contentGenerationEventStep
+	}
+	if event.CreatedAt.IsZero() {
+		event.CreatedAt = time.Now().UTC()
+	}
+	if event.Step != nil {
+		state.response.Trace = upsertGenerationTraceStep(state.response.Trace, *event.Step)
+		state.response.Trace.Warnings = collectTraceWarnings(state.response.Trace)
+	}
+	state.response.UpdatedAt = event.CreatedAt
+	state.events = append(state.events, event)
+	subscribers := contentGenerationSubscribers(state.subscribers)
+	h.contentGenerationRunMu.Unlock()
+	notifyContentGenerationSubscribers(subscribers, event)
+}
+
+func (h *WorkspaceHandler) contentGenerationRunSnapshot(runID string, workspaceID string) (contentGenerationRunResponse, bool) {
+	h.contentGenerationRunMu.RLock()
+	defer h.contentGenerationRunMu.RUnlock()
+	state, ok := h.contentGenerationRuns[runID]
+	if !ok || state.workspaceID != workspaceID {
+		return contentGenerationRunResponse{}, false
+	}
+	return state.response, true
+}
+
+func (h *WorkspaceHandler) subscribeContentGenerationRun(runID string, workspaceID string, subscriber chan contentGenerationRunEvent) ([]contentGenerationRunEvent, contentGenerationRunResponse, func(), bool) {
+	h.contentGenerationRunMu.Lock()
+	defer h.contentGenerationRunMu.Unlock()
+	state, ok := h.contentGenerationRuns[runID]
+	if !ok || state.workspaceID != workspaceID {
+		return nil, contentGenerationRunResponse{}, func() {}, false
+	}
+	state.subscribers[subscriber] = struct{}{}
+	events := append([]contentGenerationRunEvent{}, state.events...)
+	response := state.response
+	unsubscribe := func() {
+		h.contentGenerationRunMu.Lock()
+		if current, exists := h.contentGenerationRuns[runID]; exists {
+			delete(current.subscribers, subscriber)
+		}
+		h.contentGenerationRunMu.Unlock()
+	}
+	return events, response, unsubscribe, true
 }
 
 func (h *WorkspaceHandler) generateContentFromInput(ctx context.Context, workspaceID, userID string, input contentGenerationInput) (contentGenerationResult, *contentGenerationError) {
@@ -2154,8 +2615,14 @@ func (h *WorkspaceHandler) generateContentFromInput(ctx context.Context, workspa
 	}
 
 	now := time.Now().UTC()
-	knowledgeBaseIDs := cleanKnowledgeBaseIDs(input.KnowledgeBaseID, input.KnowledgeBaseIDs)
+	knowledgeScopeMode := normalizeKnowledgeScopeMode(input.KnowledgeScopeMode, input.KnowledgeBaseID, input.KnowledgeBaseIDs)
+	knowledgeBaseIDs := generateKnowledgeBaseIDsForScope(knowledgeScopeMode, input.KnowledgeBaseID, input.KnowledgeBaseIDs)
+	knowledgeRetrievalBaseIDs := knowledgeBaseIDs
+	if knowledgeScopeMode == "none" {
+		knowledgeRetrievalBaseIDs = nil
+	}
 	attributedAccountID := strings.TrimSpace(input.MediaAccountID)
+	platformID := strings.TrimSpace(input.PlatformID)
 	contentType, ok := ai.NormalizeContentType(publishFormatOrContentType(input.PublishFormatID, input.ContentType, ai.FormatGenericArticle))
 	if !ok {
 		return contentGenerationResult{}, &contentGenerationError{status: http.StatusBadRequest, message: "unsupported content type"}
@@ -2177,9 +2644,29 @@ func (h *WorkspaceHandler) generateContentFromInput(ctx context.Context, workspa
 		h.mu.RUnlock()
 		return contentGenerationResult{}, &contentGenerationError{status: http.StatusNotFound, message: "knowledge base not found"}
 	}
-	if attributedAccountID != "" && !hasMediaAccount(h.accounts, workspaceID, attributedAccountID) {
-		h.mu.RUnlock()
-		return contentGenerationResult{}, &contentGenerationError{status: http.StatusNotFound, message: "media account not found"}
+	if attributedAccountID != "" {
+		account, accountOK := h.mediaAccountByID(workspaceID, attributedAccountID)
+		if !accountOK {
+			h.mu.RUnlock()
+			return contentGenerationResult{}, &contentGenerationError{status: http.StatusNotFound, message: "media account not found"}
+		}
+		if platformID == "" {
+			platformID = account.PlatformID
+		} else if platformID != account.PlatformID {
+			h.mu.RUnlock()
+			return contentGenerationResult{}, &contentGenerationError{status: http.StatusBadRequest, message: "media account does not belong to selected platform"}
+		}
+	}
+	if platformID != "" {
+		platform, platformOK := h.mediaPlatformByID(platformID)
+		if !platformOK {
+			h.mu.RUnlock()
+			return contentGenerationResult{}, &contentGenerationError{status: http.StatusNotFound, message: "media platform not found"}
+		}
+		if !platform.Enabled {
+			h.mu.RUnlock()
+			return contentGenerationResult{}, &contentGenerationError{status: http.StatusBadRequest, message: "media platform is not enabled"}
+		}
 	}
 	if skillPackageVersionID != "" {
 		// 技能包会改变 AI 行为，所以只接受已发布版本且当前工作区拥有 active 权益；未授权请求直接拒绝，避免静默降级造成付费能力归因不清。
@@ -2209,13 +2696,20 @@ func (h *WorkspaceHandler) generateContentFromInput(ctx context.Context, workspa
 	workspace, _ := h.workspaceByID(workspaceID)
 	h.mu.RUnlock()
 	primaryKnowledgeBaseID := firstString(knowledgeBaseIDs)
-	chunks, retrievalWarnings := h.retrieveKnowledgeChunks(ctx, workspaceID, userID, knowledgeBaseIDs, keywords, keywordPrompt, 8)
+	var chunks []ai.KnowledgeChunk
+	var retrievalWarnings []string
+	if knowledgeScopeMode == "none" {
+		chunks = []ai.KnowledgeChunk{}
+		retrievalWarnings = []string{"本次生成已设置为不使用知识库上下文。"}
+	} else {
+		chunks, retrievalWarnings = h.retrieveKnowledgeChunks(ctx, workspaceID, userID, knowledgeRetrievalBaseIDs, keywords, keywordPrompt, 8)
+	}
 
 	// AI 行为边界：技能包只能在完成权益校验后作为系统侧补充合同注入，不能让租户请求直接覆盖发布格式、Schema 或事实边界。
 	aiReq := ai.GenerateRequest{
 		WorkspaceID:      workspaceID,
 		UserID:           userID,
-		KnowledgeBaseIDs: knowledgeBaseIDs,
+		KnowledgeBaseIDs: knowledgeRetrievalBaseIDs,
 		ContentType:      skill.ContentType,
 		Keywords:         keywords,
 		KeywordPrompt:    keywordPrompt,
@@ -2241,70 +2735,92 @@ func (h *WorkspaceHandler) generateContentFromInput(ctx context.Context, workspa
 		Steps:            []ai.GenerationTraceStep{},
 		RetrievedIDs:     knowledgeChunkIDs(chunks),
 	}
+	emitRuntimeStep := func(id, label, status, summary string, details []string, warnings []string) {
+		if input.TraceObserver == nil {
+			return
+		}
+		input.TraceObserver(generationTraceStep(id, label, status, summary, details, warnings))
+	}
+	emitRunningStep := func(id, label, summary string) {
+		emitRuntimeStep(id, label, "running", summary, nil, nil)
+	}
+	addStep := func(id, label, status, summary string, details []string, warnings []string) {
+		trace.AddStep(id, label, status, summary, details, warnings)
+		if input.TraceObserver != nil && len(trace.Steps) > 0 {
+			input.TraceObserver(trace.Steps[len(trace.Steps)-1])
+		}
+	}
+	addStage := func(id, label string, stage ai.GenerationStageResponse) {
+		addStep(id, label, "succeeded", stage.Summary, stage.Details, stage.Warnings)
+	}
 
 	var analysis ai.GenerationStageResponse
 	var generationUsage ai.TokenUsage
 	if pipeline.InputAnalysis {
+		emitRunningStep(ai.GenerationStageInputAnalysis, "输入分析", "正在识别主题、受众、约束和输入边界。")
 		stage, err := provider.AnalyzeGenerationInput(ctx, aiReq)
 		if err != nil {
-			trace.AddStep(ai.GenerationStageInputAnalysis, "输入分析", "failed", "输入分析失败", nil, []string{err.Error()})
+			addStep(ai.GenerationStageInputAnalysis, "输入分析", "failed", "输入分析失败", nil, []string{err.Error()})
 			h.recordGeneration(ctx, failedGenerationLog(now, workspaceID, userID, primaryKnowledgeBaseID, skillPackageVersionID, provider, skill, keywords, chunks, trace, err))
 			return contentGenerationResult{}, &contentGenerationError{status: http.StatusBadGateway, message: "content generation input analysis failed"}
 		}
 		analysis = stage
 		generationUsage = addTokenUsage(generationUsage, stage.TokenUsage)
-		trace.AddStage(ai.GenerationStageInputAnalysis, "输入分析", stage)
+		addStage(ai.GenerationStageInputAnalysis, "输入分析", stage)
 	} else {
-		trace.AddStep(ai.GenerationStageInputAnalysis, "输入分析", "skipped", "当前订阅链路未启用独立输入分析。", nil, nil)
+		addStep(ai.GenerationStageInputAnalysis, "输入分析", "skipped", "当前订阅链路未启用独立输入分析。", nil, nil)
 	}
 
-	trace.AddStep(ai.GenerationStageRetrieval, "知识检索", "succeeded", fmt.Sprintf("已检索 %d 个知识片段。", len(chunks)), knowledgeTraceDetails(chunks, knowledgeBaseIDs), append(warningsForRetrievedChunks(chunks), retrievalWarnings...))
+	addStep(ai.GenerationStageRetrieval, "知识检索", "succeeded", fmt.Sprintf("已检索 %d 个知识片段。", len(chunks)), knowledgeTraceDetailsForScope(chunks, knowledgeScopeMode, knowledgeBaseIDs), append(warningsForRetrievedChunks(chunks), retrievalWarnings...))
 
 	if pipeline.ContentPlan {
+		emitRunningStep(ai.GenerationStagePlan, "创作计划", "正在组织文章结构、发布格式和知识引用计划。")
 		stage, err := provider.PlanGeneration(ctx, aiReq, analysis)
 		if err != nil {
-			trace.AddStep(ai.GenerationStagePlan, "创作计划", "failed", "创作计划失败", nil, []string{err.Error()})
+			addStep(ai.GenerationStagePlan, "创作计划", "failed", "创作计划失败", nil, []string{err.Error()})
 			h.recordGeneration(ctx, failedGenerationLog(now, workspaceID, userID, primaryKnowledgeBaseID, skillPackageVersionID, provider, skill, keywords, chunks, trace, err))
 			return contentGenerationResult{}, &contentGenerationError{status: http.StatusBadGateway, message: "content generation planning failed"}
 		}
 		generationUsage = addTokenUsage(generationUsage, stage.TokenUsage)
-		trace.AddStage(ai.GenerationStagePlan, "创作计划", stage)
+		addStage(ai.GenerationStagePlan, "创作计划", stage)
 	} else {
-		trace.AddStep(ai.GenerationStagePlan, "创作计划", "skipped", "当前订阅链路未启用独立创作计划。", nil, nil)
+		addStep(ai.GenerationStagePlan, "创作计划", "skipped", "当前订阅链路未启用独立创作计划。", nil, nil)
 	}
 
+	emitRunningStep(ai.GenerationStageDraft, "草稿生成", "正在生成可审校的结构化草稿。")
 	response, err := provider.Generate(ctx, aiReq)
 	if err != nil {
-		trace.AddStep(ai.GenerationStageDraft, "草稿生成", "failed", "草稿生成失败", nil, []string{err.Error()})
+		addStep(ai.GenerationStageDraft, "草稿生成", "failed", "草稿生成失败", nil, []string{err.Error()})
 		h.recordGeneration(ctx, failedGenerationLog(now, workspaceID, userID, primaryKnowledgeBaseID, skillPackageVersionID, provider, skill, keywords, chunks, trace, err))
 		return contentGenerationResult{}, &contentGenerationError{status: http.StatusBadGateway, message: "content generation failed"}
 	}
 	generationUsage = addTokenUsage(generationUsage, response.TokenUsage)
-	trace.AddStep(ai.GenerationStageDraft, "草稿生成", "succeeded", "已生成结构化草稿。", []string{
+	addStep(ai.GenerationStageDraft, "草稿生成", "succeeded", "已生成结构化草稿。", []string{
 		"标题：" + strings.TrimSpace(response.Draft.Title),
 		fmt.Sprintf("章节数：%d", len(response.Draft.Sections)),
 		fmt.Sprintf("使用知识条目：%d 个", len(response.Draft.UsedKnowledgeIDs)),
 	}, response.Draft.Warnings)
 
 	if err := response.Draft.Validate(); err != nil {
-		trace.AddStep(ai.GenerationStageDraft, "草稿结构校验", "failed", "生成结果未通过结构校验。", nil, []string{err.Error()})
+		addStep(ai.GenerationStageDraft, "草稿结构校验", "failed", "生成结果未通过结构校验。", nil, []string{err.Error()})
 		h.recordGeneration(ctx, failedGenerationLog(now, workspaceID, userID, primaryKnowledgeBaseID, skillPackageVersionID, provider, skill, keywords, chunks, trace, err))
 		return contentGenerationResult{}, &contentGenerationError{status: http.StatusBadGateway, message: "generated content is invalid"}
 	}
 
 	var quality ai.GenerationStageResponse
 	if pipeline.QualityCheck {
+		emitRunningStep(ai.GenerationStageQualityCheck, "质量检查", "正在检查事实边界、发布格式和人工复核提示。")
 		stage, err := provider.CheckGeneratedDraft(ctx, aiReq, response.Draft)
 		if err != nil {
-			trace.AddStep(ai.GenerationStageQualityCheck, "质量检查", "failed", "质量检查失败", nil, []string{err.Error()})
+			addStep(ai.GenerationStageQualityCheck, "质量检查", "failed", "质量检查失败", nil, []string{err.Error()})
 			h.recordGeneration(ctx, failedGenerationLog(now, workspaceID, userID, primaryKnowledgeBaseID, skillPackageVersionID, provider, skill, keywords, chunks, trace, err))
 			return contentGenerationResult{}, &contentGenerationError{status: http.StatusBadGateway, message: "content quality check failed"}
 		}
 		quality = stage
 		generationUsage = addTokenUsage(generationUsage, stage.TokenUsage)
-		trace.AddStage(ai.GenerationStageQualityCheck, "质量检查", stage)
+		addStage(ai.GenerationStageQualityCheck, "质量检查", stage)
 	} else {
-		trace.AddStep(ai.GenerationStageQualityCheck, "质量检查", "skipped", "当前订阅链路未启用独立质量检查。", nil, nil)
+		addStep(ai.GenerationStageQualityCheck, "质量检查", "skipped", "当前订阅链路未启用独立质量检查。", nil, nil)
 	}
 
 	rewriteRounds := pipeline.RewriteRounds
@@ -2312,27 +2828,30 @@ func (h *WorkspaceHandler) generateContentFromInput(ctx context.Context, workspa
 		rewriteRounds = 0
 	}
 	for round := 0; round < rewriteRounds; round++ {
+		emitRunningStep(ai.GenerationStageRewrite, "草稿重写", fmt.Sprintf("正在执行第 %d 轮草稿重写。", round+1))
 		rewritten, err := provider.RewriteGeneratedDraft(ctx, aiReq, response.Draft, quality)
 		if err != nil {
-			trace.AddStep(ai.GenerationStageRewrite, "草稿重写", "failed", fmt.Sprintf("第 %d 轮重写失败。", round+1), nil, []string{err.Error()})
+			addStep(ai.GenerationStageRewrite, "草稿重写", "failed", fmt.Sprintf("第 %d 轮重写失败。", round+1), nil, []string{err.Error()})
 			h.recordGeneration(ctx, failedGenerationLog(now, workspaceID, userID, primaryKnowledgeBaseID, skillPackageVersionID, provider, skill, keywords, chunks, trace, err))
 			return contentGenerationResult{}, &contentGenerationError{status: http.StatusBadGateway, message: "content rewrite failed"}
 		}
 		response = mergeGenerateResponses(response, rewritten)
 		generationUsage = addTokenUsage(generationUsage, rewritten.TokenUsage)
-		trace.AddStep(ai.GenerationStageRewrite, "草稿重写", "succeeded", fmt.Sprintf("已完成第 %d 轮草稿重写。", round+1), []string{
+		addStep(ai.GenerationStageRewrite, "草稿重写", "succeeded", fmt.Sprintf("已完成第 %d 轮草稿重写。", round+1), []string{
 			"基于质量检查结果修正草稿。",
 			"仍保持 draft 状态，等待人工审核。",
 		}, response.Draft.Warnings)
 	}
 	if rewriteRounds == 0 {
-		trace.AddStep(ai.GenerationStageRewrite, "草稿重写", "skipped", "当前订阅链路未启用自动重写。", nil, nil)
+		addStep(ai.GenerationStageRewrite, "草稿重写", "skipped", "当前订阅链路未启用自动重写。", nil, nil)
 	}
 
 	attributionMetadata := mergeAnyMaps(map[string]any{
-		"publishFormatId": publishFormat.ID,
-		"writingSkillId":  skill.ID,
-		"contentType":     skill.ContentType,
+		"publishFormatId":    publishFormat.ID,
+		"writingSkillId":     skill.ID,
+		"contentType":        skill.ContentType,
+		"platformId":         platformID,
+		"knowledgeScopeMode": knowledgeScopeMode,
 	}, nonNilMap(input.AttributionMetadata))
 	content := model.Content{
 		ID:                       fmt.Sprintf("cnt_%d", now.UnixNano()),
@@ -2350,8 +2869,9 @@ func (h *WorkspaceHandler) generateContentFromInput(ctx context.Context, workspa
 		UpdatedAt:                now,
 	}
 
+	emitRunningStep(ai.GenerationStagePersist, "保存草稿", "正在写入内容库，生成结果不会自动发布。")
 	if err := h.saveContent(ctx, content); err != nil {
-		trace.AddStep(ai.GenerationStagePersist, "保存草稿", "failed", "AI 输出保存数据库失败。", nil, []string{err.Error()})
+		addStep(ai.GenerationStagePersist, "保存草稿", "failed", "AI 输出保存数据库失败。", nil, []string{err.Error()})
 		h.recordGeneration(ctx, failedGenerationLog(now, workspaceID, userID, primaryKnowledgeBaseID, skillPackageVersionID, provider, skill, keywords, chunks, trace, err))
 		return contentGenerationResult{}, &contentGenerationError{status: http.StatusInternalServerError, message: "generated content was not persisted"}
 	}
@@ -2361,7 +2881,7 @@ func (h *WorkspaceHandler) generateContentFromInput(ctx context.Context, workspa
 	h.mu.Unlock()
 
 	generationID := fmt.Sprintf("gen_%d", now.UnixNano())
-	trace.AddStep(ai.GenerationStagePersist, "保存草稿", "succeeded", "AI 输出已保存为草稿，未自动发布。", []string{"内容 ID：" + content.ID}, nil)
+	addStep(ai.GenerationStagePersist, "保存草稿", "succeeded", "AI 输出已保存为草稿，未自动发布。", []string{"内容 ID：" + content.ID}, nil)
 	trace.Warnings = collectTraceWarnings(trace)
 
 	h.recordGeneration(ctx, model.GenerationRequest{
@@ -2646,61 +3166,10 @@ func (h *WorkspaceHandler) RunPublishJob(c *gin.Context) {
 		return
 	}
 
-	h.mu.RLock()
-	job, jobOK := h.publishJobByID(workspaceID, jobID)
-	content, contentOK := h.contentByID(workspaceID, job.ContentID)
-	account, accountOK := h.mediaAccountByID(workspaceID, job.MediaAccountID)
-	platform, platformOK := h.mediaPlatformByID(account.PlatformID)
-	workspace, workspaceOK := h.workspaceByID(workspaceID)
-	h.mu.RUnlock()
-
-	if !jobOK {
-		c.JSON(http.StatusNotFound, gin.H{"error": "publish job not found"})
+	prepared, _, workspace, account, platform, validateErr := h.preparePublishRunInput(c.Request.Context(), workspaceID, jobID, req)
+	if validateErr != nil {
+		c.JSON(validateErr.status, gin.H{"error": validateErr.message})
 		return
-	}
-	if !contentOK || !accountOK || !platformOK || !workspaceOK {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "publish job references missing content or account"})
-		return
-	}
-
-	if !supportsAutomatedPublish(platform.Type) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "media platform only supports manual publish confirmation"})
-		return
-	}
-
-	publisher, supported := publishPrepareForPlatform(platform.Type)
-	if !supported {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "media platform does not support publish preparation"})
-		return
-	}
-
-	prepared := req.PreparedPost
-	if strings.TrimSpace(prepared.Title) == "" || strings.TrimSpace(prepared.Body) == "" {
-		var err error
-		prepared, err = publisher.Prepare(c.Request.Context(), publishing.PrepareRequest{
-			Workspace:       workspace,
-			Content:         content,
-			Account:         account,
-			Platform:        platform,
-			PublishFormatID: defaultPublishFormatForPlatform(platform.Type),
-			RequestedAt:     time.Now().UTC(),
-		})
-		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-			return
-		}
-	}
-	if prepared.PlatformType == "" {
-		prepared.PlatformType = platform.Type
-	}
-	if prepared.PlatformName == "" {
-		prepared.PlatformName = platform.Name
-	}
-	if prepared.PublishFormatID == "" {
-		prepared.PublishFormatID = defaultPublishFormatForPlatform(platform.Type)
-	}
-	if prepared.PublishMode == "" {
-		prepared.PublishMode = defaultPublishModeForPlatform(platform.Type)
 	}
 
 	result, err := h.runPublish(c.Request.Context(), workspace, account, platform, jobID, prepared, req.AssetPaths)
@@ -2714,6 +3183,151 @@ func (h *WorkspaceHandler) RunPublishJob(c *gin.Context) {
 		"preparedPost":  prepared,
 		"publishResult": result,
 	})
+}
+
+func (h *WorkspaceHandler) CreatePublishJobRun(c *gin.Context) {
+	workspaceID, ok := h.authorizedWorkspaceID(c)
+	if !ok {
+		return
+	}
+	jobID := strings.TrimSpace(c.Param("jobId"))
+	if jobID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "job id is required"})
+		return
+	}
+
+	var req runPublishJobRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
+		return
+	}
+
+	prepared, job, _, _, _, validateErr := h.preparePublishRunInput(c.Request.Context(), workspaceID, jobID, req)
+	if validateErr != nil {
+		c.JSON(validateErr.status, gin.H{"error": validateErr.message})
+		return
+	}
+	if job.Status == model.PublishJobSucceeded {
+		c.JSON(http.StatusConflict, gin.H{"error": "publish job already succeeded"})
+		return
+	}
+
+	if active, found, err := h.activePublishJobRun(c.Request.Context(), workspaceID, jobID); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "active publish run could not be checked"})
+		return
+	} else if found {
+		c.JSON(http.StatusAccepted, h.publishJobRunResponse(c.Request.Context(), workspaceID, active, preparedPostFromAnyMap(active.PreparedPost)))
+		return
+	}
+
+	runID, err := secureRandomID("pjr")
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "publish run could not be created"})
+		return
+	}
+	attempt, err := h.nextPublishJobRunAttempt(c.Request.Context(), workspaceID, jobID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "publish run attempt could not be allocated"})
+		return
+	}
+	now := time.Now().UTC()
+	run := model.PublishJobRun{
+		ID:            runID,
+		WorkspaceID:   workspaceID,
+		JobID:         jobID,
+		Attempt:       attempt,
+		Status:        model.PublishJobRunQueued,
+		PreparedPost:  preparedPostAnyMap(prepared),
+		PublishResult: map[string]any{},
+		CreatedBy:     middleware.CurrentUserID(c),
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	if err := h.savePublishJobRun(c.Request.Context(), run); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "publish run was not persisted"})
+		return
+	}
+	h.registerPublishRun(run)
+	go h.executePublishJobRun(run.ID)
+
+	c.JSON(http.StatusAccepted, h.publishJobRunResponse(c.Request.Context(), workspaceID, run, prepared))
+}
+
+func (h *WorkspaceHandler) GetPublishJobRun(c *gin.Context) {
+	workspaceID, ok := h.authorizedWorkspaceID(c)
+	if !ok {
+		return
+	}
+	runID := strings.TrimSpace(c.Param("runId"))
+	run, found, err := h.publishJobRunByID(c.Request.Context(), workspaceID, runID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "publish run could not be loaded"})
+		return
+	}
+	if !found {
+		c.JSON(http.StatusNotFound, gin.H{"error": "publish run not found"})
+		return
+	}
+	c.JSON(http.StatusOK, h.publishJobRunResponse(c.Request.Context(), workspaceID, run, preparedPostFromAnyMap(run.PreparedPost)))
+}
+
+func (h *WorkspaceHandler) StreamPublishJobRunEvents(c *gin.Context) {
+	workspaceID, ok := h.authorizedWorkspaceID(c)
+	if !ok {
+		return
+	}
+	runID := strings.TrimSpace(c.Param("runId"))
+	subscriber := make(chan publishJobRunStreamEvent, 16)
+	events, response, unsubscribe, found := h.subscribePublishJobRun(c.Request.Context(), workspaceID, runID, subscriber)
+	if !found {
+		c.JSON(http.StatusNotFound, gin.H{"error": "publish run not found"})
+		return
+	}
+	defer unsubscribe()
+
+	w := c.Writer
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	flusher, _ := w.(http.Flusher)
+
+	for _, event := range events {
+		writePublishRunSSE(w, event)
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
+	if isTerminalPublishRunStatus(response.Run.Status) {
+		writePublishRunSSE(w, terminalPublishRunEvent(response))
+		if flusher != nil {
+			flusher.Flush()
+		}
+		return
+	}
+
+	heartbeat := time.NewTicker(20 * time.Second)
+	defer heartbeat.Stop()
+	for {
+		select {
+		case <-c.Request.Context().Done():
+			return
+		case <-heartbeat.C:
+			_, _ = fmt.Fprint(w, ": heartbeat\n\n")
+			if flusher != nil {
+				flusher.Flush()
+			}
+		case event := <-subscriber:
+			writePublishRunSSE(w, event)
+			if flusher != nil {
+				flusher.Flush()
+			}
+			if event.Type == publishRunEventDone || event.Type == publishRunEventFailed {
+				return
+			}
+		}
+	}
 }
 
 func (h *WorkspaceHandler) ConfirmPublishJob(c *gin.Context) {
@@ -2787,6 +3401,169 @@ func (h *WorkspaceHandler) ConfirmPublishJob(c *gin.Context) {
 	c.JSON(http.StatusOK, updatedJob)
 }
 
+func (h *WorkspaceHandler) preparePublishRunInput(
+	ctx context.Context,
+	workspaceID string,
+	jobID string,
+	req runPublishJobRequest,
+) (publishing.PreparedPost, model.PublishJob, model.Workspace, model.MediaAccount, model.MediaPlatform, *publishRunInputError) {
+	h.mu.RLock()
+	job, jobOK := h.publishJobByID(workspaceID, jobID)
+	content, contentOK := h.contentByID(workspaceID, job.ContentID)
+	account, accountOK := h.mediaAccountByID(workspaceID, job.MediaAccountID)
+	platform, platformOK := h.mediaPlatformByID(account.PlatformID)
+	workspace, workspaceOK := h.workspaceByID(workspaceID)
+	h.mu.RUnlock()
+
+	if !jobOK {
+		return publishing.PreparedPost{}, model.PublishJob{}, model.Workspace{}, model.MediaAccount{}, model.MediaPlatform{}, &publishRunInputError{status: http.StatusNotFound, message: "publish job not found"}
+	}
+	if !contentOK || !accountOK || !platformOK || !workspaceOK {
+		return publishing.PreparedPost{}, model.PublishJob{}, model.Workspace{}, model.MediaAccount{}, model.MediaPlatform{}, &publishRunInputError{status: http.StatusBadRequest, message: "publish job references missing content or account"}
+	}
+	if !supportsAutomatedPublish(platform.Type) {
+		return publishing.PreparedPost{}, model.PublishJob{}, model.Workspace{}, model.MediaAccount{}, model.MediaPlatform{}, &publishRunInputError{status: http.StatusBadRequest, message: "media platform only supports manual publish confirmation"}
+	}
+
+	publisher, supported := publishPrepareForPlatform(platform.Type)
+	if !supported {
+		return publishing.PreparedPost{}, model.PublishJob{}, model.Workspace{}, model.MediaAccount{}, model.MediaPlatform{}, &publishRunInputError{status: http.StatusBadRequest, message: "media platform does not support publish preparation"}
+	}
+
+	prepared := req.PreparedPost
+	if strings.TrimSpace(prepared.Title) == "" || strings.TrimSpace(prepared.Body) == "" {
+		var err error
+		prepared, err = publisher.Prepare(ctx, publishing.PrepareRequest{
+			Workspace:       workspace,
+			Content:         content,
+			Account:         account,
+			Platform:        platform,
+			PublishFormatID: defaultPublishFormatForPlatform(platform.Type),
+			RequestedAt:     time.Now().UTC(),
+		})
+		if err != nil {
+			return publishing.PreparedPost{}, model.PublishJob{}, model.Workspace{}, model.MediaAccount{}, model.MediaPlatform{}, &publishRunInputError{status: http.StatusBadRequest, message: err.Error()}
+		}
+	}
+	if prepared.PlatformType == "" {
+		prepared.PlatformType = platform.Type
+	}
+	if prepared.PlatformName == "" {
+		prepared.PlatformName = platform.Name
+	}
+	if prepared.PublishFormatID == "" {
+		prepared.PublishFormatID = defaultPublishFormatForPlatform(platform.Type)
+	}
+	if prepared.PublishMode == "" {
+		prepared.PublishMode = defaultPublishModeForPlatform(platform.Type)
+	}
+	return prepared, job, workspace, account, platform, nil
+}
+
+func (h *WorkspaceHandler) executePublishJobRun(runID string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			message := fmt.Sprintf("publish run panicked: %v", recovered)
+			h.failPublishJobRun(context.Background(), runID, message)
+			log.Printf("publish run %s panicked: %v", runID, recovered)
+		}
+	}()
+
+	run, found, err := h.publishJobRunByID(ctx, "", runID)
+	if err != nil || !found {
+		if err != nil {
+			log.Printf("publish run %s load failed: %v", runID, err)
+		}
+		return
+	}
+	req := runPublishJobRequest{PreparedPost: preparedPostFromAnyMap(run.PreparedPost)}
+	prepared, _, workspace, account, platform, validateErr := h.preparePublishRunInput(ctx, run.WorkspaceID, run.JobID, req)
+	if validateErr != nil {
+		h.failPublishJobRun(ctx, runID, validateErr.message)
+		return
+	}
+
+	now := time.Now().UTC()
+	run.Status = model.PublishJobRunRunning
+	run.StartedAt = &now
+	run.UpdatedAt = now
+	if err := h.savePublishJobRun(ctx, run); err != nil {
+		h.failPublishJobRun(context.Background(), runID, fmt.Sprintf("persist running publish run: %v", err))
+		return
+	}
+	h.notifyPublishRunSubscribers(runID, publishJobRunStreamEvent{
+		EventID:   newPublishRunStreamEventID(),
+		Type:      publishRunEventNode,
+		Run:       &run,
+		CreatedAt: now,
+	})
+
+	observer := func(event publishing.PublishEvent) {
+		h.appendPublishRunEvent(ctx, runID, event)
+	}
+	result, publishErr := h.runPublishWithObserver(ctx, workspace, account, platform, run.JobID, prepared, nil, observer)
+	if publishErr != nil {
+		h.failPublishJobRun(context.Background(), runID, publishErr.Error())
+		return
+	}
+
+	finishedAt := time.Now().UTC()
+	status := model.PublishJobRunManualRequired
+	if publishResultSucceeded(result) {
+		status = model.PublishJobRunSucceeded
+	}
+	run.Status = status
+	run.PublishResult = publishResultAnyMap(result)
+	run.FinishedAt = &finishedAt
+	run.UpdatedAt = finishedAt
+	if err := h.savePublishJobRun(ctx, run); err != nil {
+		h.failPublishJobRun(context.Background(), runID, fmt.Sprintf("persist completed publish run: %v", err))
+		return
+	}
+	persistCtx := context.Background()
+	h.appendPublishRunEvent(persistCtx, runID, publishing.PublishEvent{
+		Stage:   "persist_result",
+		NodeID:  "persist_result",
+		Status:  publishing.PublishEventSucceeded,
+		Title:   "保存发布结果",
+		Message: "发布任务状态和平台结果已保存。",
+		Details: map[string]any{
+			"jobStatus": string(h.jobSnapshot(run.WorkspaceID, run.JobID).Status),
+			"runStatus": string(status),
+		},
+	})
+	if strings.TrimSpace(result.ExternalID) == "" {
+		h.appendPublishRunEvent(persistCtx, runID, publishing.PublishEvent{
+			Stage:   "schedule_reconcile",
+			NodeID:  "schedule_reconcile",
+			Status:  publishing.PublishEventSucceeded,
+			Title:   "等待结果回流",
+			Message: "平台未返回稳定内容 ID，后续需要通过内容回流或人工确认补齐。",
+		})
+	} else {
+		h.appendPublishRunEvent(persistCtx, runID, publishing.PublishEvent{
+			Stage:   "schedule_reconcile",
+			NodeID:  "schedule_reconcile",
+			Status:  publishing.PublishEventSkipped,
+			Title:   "等待结果回流",
+			Message: "已捕捉外部内容 ID，本次无需立即人工回流。",
+		})
+	}
+
+	job := h.jobSnapshot(run.WorkspaceID, run.JobID)
+	eventType := publishRunEventDone
+	h.notifyPublishRunSubscribers(runID, publishJobRunStreamEvent{
+		EventID:       newPublishRunStreamEventID(),
+		Type:          eventType,
+		Run:           &run,
+		Job:           &job,
+		PublishResult: &result,
+		CreatedAt:     finishedAt,
+	})
+}
+
 func (h *WorkspaceHandler) runPublish(
 	ctx context.Context,
 	workspace model.Workspace,
@@ -2796,7 +3573,63 @@ func (h *WorkspaceHandler) runPublish(
 	prepared publishing.PreparedPost,
 	assetPaths []string,
 ) (publishing.PublishResult, error) {
+	return h.runPublishWithObserver(ctx, workspace, account, platform, jobID, prepared, assetPaths, nil)
+}
+
+func (h *WorkspaceHandler) runPublishWithObserver(
+	ctx context.Context,
+	workspace model.Workspace,
+	account model.MediaAccount,
+	platform model.MediaPlatform,
+	jobID string,
+	prepared publishing.PreparedPost,
+	assetPaths []string,
+	observer publishing.PublishEventSink,
+) (publishing.PublishResult, error) {
 	workspaceID := workspace.ID
+	emitPublishObserverEvent(observer, publishing.PublishEvent{
+		Stage:   "validate_account",
+		NodeID:  "validate_account",
+		Status:  publishing.PublishEventRunning,
+		Title:   "校验发布账号",
+		Message: "正在校验发布任务、媒体账号和平台能力。",
+		Details: map[string]any{
+			"accountId": account.ID,
+			"platform":  platform.Type,
+		},
+	})
+	if strings.TrimSpace(account.ID) == "" || strings.TrimSpace(platform.Type) == "" {
+		emitPublishObserverEvent(observer, publishing.PublishEvent{
+			Stage:        "validate_account",
+			NodeID:       "validate_account",
+			Status:       publishing.PublishEventFailed,
+			Title:        "校验发布账号",
+			Message:      "发布任务缺少媒体账号或平台信息。",
+			ErrorCode:    "invalid_publish_account",
+			ErrorMessage: "publish account or platform is empty",
+		})
+		return publishing.PublishResult{}, errors.New("publish account or platform is empty")
+	}
+	emitPublishObserverEvent(observer, publishing.PublishEvent{
+		Stage:   "validate_account",
+		NodeID:  "validate_account",
+		Status:  publishing.PublishEventSucceeded,
+		Title:   "校验发布账号",
+		Message: "发布账号和平台能力校验通过。",
+	})
+	emitPublishObserverEvent(observer, publishing.PublishEvent{
+		Stage:   "prepare_post",
+		NodeID:  "prepare_post",
+		Status:  publishing.PublishEventSucceeded,
+		Title:   "准备发布稿",
+		Message: "已读取本次确认的发布标题和正文。",
+		Details: map[string]any{
+			"titleLength": len([]rune(prepared.Title)),
+			"bodyLength":  len([]rune(prepared.Body)),
+			"format":      prepared.PublishFormatID,
+		},
+	})
+
 	h.mu.Lock()
 	runningJob := h.updateJobStatusLocked(workspaceID, jobID, model.PublishJobRunning, "", "正在通过已登录浏览器发布小红书长文。")
 	h.mu.Unlock()
@@ -2812,6 +3645,17 @@ func (h *WorkspaceHandler) runPublish(
 	}
 
 	profileDir, stateFile := browserProfileMetadata(account, workspaceID, platform.Type)
+	emitPublishObserverEvent(observer, publishing.PublishEvent{
+		Stage:   "start_publish_adapter",
+		NodeID:  "start_publish_adapter",
+		Status:  publishing.PublishEventRunning,
+		Title:   "启动发布适配器",
+		Message: "正在启动平台浏览器发布适配器。",
+		Details: map[string]any{
+			"profileDir": profileDir,
+			"platform":   platform.Type,
+		},
+	})
 	result, err := publisher.Publish(ctx, publishing.PublishRequest{
 		Workspace:    workspace,
 		Account:      account,
@@ -2820,8 +3664,18 @@ func (h *WorkspaceHandler) runPublish(
 		AssetPaths:   cleanKeywords(assetPaths),
 		ProfileDir:   profileDir,
 		StateFile:    stateFile,
+		EventSink:    observer,
 	})
 	if err != nil {
+		emitPublishObserverEvent(observer, publishing.PublishEvent{
+			Stage:        "start_publish_adapter",
+			NodeID:       "start_publish_adapter",
+			Status:       publishing.PublishEventFailed,
+			Title:        "启动发布适配器",
+			Message:      err.Error(),
+			ErrorCode:    "publish_adapter_failed",
+			ErrorMessage: err.Error(),
+		})
 		h.mu.Lock()
 		failedJob := h.updateJobStatusLocked(workspaceID, jobID, model.PublishJobFailed, "", err.Error())
 		if failedJob.ID != "" {
@@ -2841,6 +3695,13 @@ func (h *WorkspaceHandler) runPublish(
 		}
 		return publishing.PublishResult{}, err
 	}
+	emitPublishObserverEvent(observer, publishing.PublishEvent{
+		Stage:   "start_publish_adapter",
+		NodeID:  "start_publish_adapter",
+		Status:  publishing.PublishEventSucceeded,
+		Title:   "启动发布适配器",
+		Message: "平台浏览器发布适配器执行完成。",
+	})
 
 	status := model.PublishJobManual
 	message := defaultString(result.Message, "已打开浏览器并完成小红书发布准备。")
@@ -4354,6 +5215,34 @@ func (h *WorkspaceHandler) saveMediaAccount(ctx context.Context, item model.Medi
 	return h.db.SaveMediaAccount(dbCtx, item)
 }
 
+func (h *WorkspaceHandler) mediaAccountDeleteBlockers(ctx context.Context, workspaceID string, accountID string) ([]string, error) {
+	if h.db != nil && h.db.SQL() != nil {
+		dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		return h.db.MediaAccountDeleteBlockers(dbCtx, workspaceID, accountID)
+	}
+
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	blockers := []string{}
+	if count := countPublishSchedulesForMediaAccount(h.schedules, workspaceID, accountID); count > 0 {
+		blockers = append(blockers, fmt.Sprintf("publish_schedules=%d", count))
+	}
+	if count := countPublishJobsForMediaAccount(h.jobs, workspaceID, accountID); count > 0 {
+		blockers = append(blockers, fmt.Sprintf("publish_jobs=%d", count))
+	}
+	return blockers, nil
+}
+
+func (h *WorkspaceHandler) deleteMediaAccount(ctx context.Context, workspaceID string, accountID string) (bool, error) {
+	if h.db == nil || h.db.SQL() == nil {
+		return true, nil
+	}
+	dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return h.db.DeleteMediaAccount(dbCtx, workspaceID, accountID)
+}
+
 func (h *WorkspaceHandler) saveMediaAccountLoginSession(ctx context.Context, item model.MediaAccountLoginSession) error {
 	if h.db == nil || h.db.SQL() == nil {
 		return nil
@@ -4477,27 +5366,151 @@ func loginStateRecentlyChecked(raw string, now time.Time) bool {
 }
 
 func (h *WorkspaceHandler) savePublishScheduleWithJob(ctx context.Context, schedule model.PublishSchedule, job model.PublishJob) error {
+	if h.db == nil || h.db.SQL() == nil {
+		return nil
+	}
 	dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	return h.db.SavePublishScheduleWithJob(dbCtx, schedule, job)
 }
 
 func (h *WorkspaceHandler) savePublishScheduleJobAndCampaignCalendarItem(ctx context.Context, schedule model.PublishSchedule, job model.PublishJob, item model.CampaignCalendarItem) error {
+	if h.db == nil || h.db.SQL() == nil {
+		return nil
+	}
 	dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	return h.db.SavePublishScheduleJobAndCampaignCalendarItem(dbCtx, schedule, job, item)
 }
 
 func (h *WorkspaceHandler) savePublishJob(ctx context.Context, item model.PublishJob) error {
+	if h.db == nil || h.db.SQL() == nil {
+		return nil
+	}
 	dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	return h.db.SavePublishJob(dbCtx, item)
 }
 
 func (h *WorkspaceHandler) savePublishJobWithContent(ctx context.Context, job model.PublishJob, content model.Content) error {
+	if h.db == nil || h.db.SQL() == nil {
+		return nil
+	}
 	dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	return h.db.SavePublishJobWithContent(dbCtx, job, content)
+}
+
+func (h *WorkspaceHandler) savePublishJobRun(ctx context.Context, run model.PublishJobRun) error {
+	if h.db != nil && h.db.SQL() != nil {
+		dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		return h.db.SavePublishJobRun(dbCtx, run)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for index := range h.publishJobRuns {
+		if h.publishJobRuns[index].ID == run.ID {
+			h.publishJobRuns[index] = run
+			return nil
+		}
+	}
+	h.publishJobRuns = append(h.publishJobRuns, run)
+	return nil
+}
+
+func (h *WorkspaceHandler) appendPublishJobRunEvent(ctx context.Context, event model.PublishJobRunEvent) error {
+	if h.db != nil && h.db.SQL() != nil {
+		dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		return h.db.AppendPublishJobRunEvent(dbCtx, event)
+	}
+	h.mu.Lock()
+	h.publishJobRunEvents = append(h.publishJobRunEvents, event)
+	h.mu.Unlock()
+	return nil
+}
+
+func (h *WorkspaceHandler) publishJobRunByID(ctx context.Context, workspaceID string, runID string) (model.PublishJobRun, bool, error) {
+	if h.db != nil && h.db.SQL() != nil {
+		dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		if workspaceID == "" {
+			h.publishRunMu.RLock()
+			if state, ok := h.publishRuns[runID]; ok {
+				workspaceID = state.workspaceID
+			}
+			h.publishRunMu.RUnlock()
+		}
+		if workspaceID == "" {
+			return model.PublishJobRun{}, false, nil
+		}
+		return h.db.PublishJobRunByID(dbCtx, workspaceID, runID)
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for _, run := range h.publishJobRuns {
+		if run.ID == runID && (workspaceID == "" || run.WorkspaceID == workspaceID) {
+			return run, true, nil
+		}
+	}
+	return model.PublishJobRun{}, false, nil
+}
+
+func (h *WorkspaceHandler) activePublishJobRun(ctx context.Context, workspaceID string, jobID string) (model.PublishJobRun, bool, error) {
+	if h.db != nil && h.db.SQL() != nil {
+		dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		return h.db.ActivePublishJobRun(dbCtx, workspaceID, jobID)
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for _, run := range h.publishJobRuns {
+		if run.WorkspaceID == workspaceID && run.JobID == jobID && (run.Status == model.PublishJobRunQueued || run.Status == model.PublishJobRunRunning) {
+			return run, true, nil
+		}
+	}
+	return model.PublishJobRun{}, false, nil
+}
+
+func (h *WorkspaceHandler) nextPublishJobRunAttempt(ctx context.Context, workspaceID string, jobID string) (int, error) {
+	if h.db != nil && h.db.SQL() != nil {
+		dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		return h.db.NextPublishJobRunAttempt(dbCtx, workspaceID, jobID)
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	maxAttempt := 0
+	for _, run := range h.publishJobRuns {
+		if run.WorkspaceID == workspaceID && run.JobID == jobID && run.Attempt > maxAttempt {
+			maxAttempt = run.Attempt
+		}
+	}
+	return maxAttempt + 1, nil
+}
+
+func (h *WorkspaceHandler) loadPublishJobRunEvents(ctx context.Context, workspaceID string, runID string) ([]model.PublishJobRunEvent, error) {
+	if h.db != nil && h.db.SQL() != nil {
+		dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		return h.db.PublishJobRunEvents(dbCtx, workspaceID, runID)
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	items := []model.PublishJobRunEvent{}
+	for _, event := range h.publishJobRunEvents {
+		if event.WorkspaceID == workspaceID && event.RunID == runID {
+			items = append(items, event)
+		}
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		if items[i].Sequence == items[j].Sequence {
+			return items[i].CreatedAt.Before(items[j].CreatedAt)
+		}
+		return items[i].Sequence < items[j].Sequence
+	})
+	return items, nil
 }
 
 func (h *WorkspaceHandler) saveCampaign(ctx context.Context, item model.Campaign) error {
@@ -4941,6 +5954,26 @@ func hasMediaAccount(accounts []model.MediaAccount, workspaceID, accountID strin
 		}
 	}
 	return false
+}
+
+func countPublishSchedulesForMediaAccount(items []model.PublishSchedule, workspaceID, accountID string) int {
+	count := 0
+	for _, item := range items {
+		if item.WorkspaceID == workspaceID && item.MediaAccountID == accountID {
+			count++
+		}
+	}
+	return count
+}
+
+func countPublishJobsForMediaAccount(items []model.PublishJob, workspaceID, accountID string) int {
+	count := 0
+	for _, item := range items {
+		if item.WorkspaceID == workspaceID && item.MediaAccountID == accountID {
+			count++
+		}
+	}
+	return count
 }
 
 func hasPlatformKnowledgeBase(items []model.PlatformKnowledgeBase, knowledgeBaseID string) bool {
@@ -5388,11 +6421,18 @@ func billableTokenCostCents(tokens int, pricePer1K int) int {
 }
 
 func knowledgeTraceDetails(chunks []ai.KnowledgeChunk, knowledgeBaseIDs []string) []string {
+	return knowledgeTraceDetailsForScope(chunks, "auto", knowledgeBaseIDs)
+}
+
+func knowledgeTraceDetailsForScope(chunks []ai.KnowledgeChunk, scopeMode string, knowledgeBaseIDs []string) []string {
 	details := []string{}
-	if len(knowledgeBaseIDs) == 0 {
-		details = append(details, "检索范围：全部知识库包。")
-	} else {
-		details = append(details, fmt.Sprintf("检索范围：%d 个知识库包。", len(knowledgeBaseIDs)))
+	switch scopeMode {
+	case "none":
+		details = append(details, "检索范围：本次不使用知识库。")
+	case "selected":
+		details = append(details, fmt.Sprintf("检索范围：%d 个已选择知识库包。", len(knowledgeBaseIDs)))
+	default:
+		details = append(details, "检索范围：自动选择工作区相关知识。")
 	}
 	if len(chunks) == 0 {
 		details = append(details, "未检索到可用知识片段。")
@@ -5405,6 +6445,34 @@ func knowledgeTraceDetails(chunks []ai.KnowledgeChunk, knowledgeBaseIDs []string
 		}
 	}
 	return details
+}
+
+func effectiveGenerateKnowledgeBaseIDs(req generateContentRequest) []string {
+	if req.KnowledgeScope.Mode != "" || len(req.KnowledgeScope.KnowledgeBaseIDs) > 0 {
+		return req.KnowledgeScope.KnowledgeBaseIDs
+	}
+	return req.KnowledgeBaseIDs
+}
+
+func normalizeKnowledgeScopeMode(mode string, knowledgeBaseID string, knowledgeBaseIDs []string) string {
+	switch strings.TrimSpace(mode) {
+	case "auto", "selected", "none":
+		return strings.TrimSpace(mode)
+	case "":
+		if len(cleanKnowledgeBaseIDs(knowledgeBaseID, knowledgeBaseIDs)) > 0 {
+			return "selected"
+		}
+		return "auto"
+	default:
+		return "auto"
+	}
+}
+
+func generateKnowledgeBaseIDsForScope(scopeMode string, knowledgeBaseID string, knowledgeBaseIDs []string) []string {
+	if scopeMode == "selected" {
+		return cleanKnowledgeBaseIDs(knowledgeBaseID, knowledgeBaseIDs)
+	}
+	return []string{}
 }
 
 func warningsForRetrievedChunks(chunks []ai.KnowledgeChunk) []string {
@@ -5420,6 +6488,452 @@ func collectTraceWarnings(trace ai.GenerationTrace) []string {
 		warnings = append(warnings, step.Warnings...)
 	}
 	return uniqueStrings(cleanKeywords(warnings))
+}
+
+func emptyGenerationTrace() ai.GenerationTrace {
+	return ai.GenerationTrace{
+		Steps:        []ai.GenerationTraceStep{},
+		Warnings:     []string{},
+		RetrievedIDs: []string{},
+		Pipeline:     ai.GenerationPipelinePlan{},
+	}
+}
+
+func generationTraceStep(id, label, status, summary string, details []string, warnings []string) ai.GenerationTraceStep {
+	trace := ai.GenerationTrace{Steps: []ai.GenerationTraceStep{}}
+	trace.AddStep(id, label, status, summary, details, warnings)
+	if len(trace.Steps) == 0 {
+		return ai.GenerationTraceStep{ID: id, Label: label, Status: status, Summary: summary, Details: []string{}, Warnings: []string{}}
+	}
+	return trace.Steps[0]
+}
+
+func upsertGenerationTraceStep(trace ai.GenerationTrace, step ai.GenerationTraceStep) ai.GenerationTrace {
+	if trace.Steps == nil {
+		trace.Steps = []ai.GenerationTraceStep{}
+	}
+	if trace.Warnings == nil {
+		trace.Warnings = []string{}
+	}
+	if trace.RetrievedIDs == nil {
+		trace.RetrievedIDs = []string{}
+	}
+	for index, current := range trace.Steps {
+		if current.ID == step.ID {
+			trace.Steps[index] = step
+			return trace
+		}
+	}
+	trace.Steps = append(trace.Steps, step)
+	return trace
+}
+
+func contentGenerationSubscribers(subscribers map[chan contentGenerationRunEvent]struct{}) []chan contentGenerationRunEvent {
+	items := make([]chan contentGenerationRunEvent, 0, len(subscribers))
+	for subscriber := range subscribers {
+		items = append(items, subscriber)
+	}
+	return items
+}
+
+func notifyContentGenerationSubscribers(subscribers []chan contentGenerationRunEvent, event contentGenerationRunEvent) {
+	for _, subscriber := range subscribers {
+		select {
+		case subscriber <- event:
+		default:
+		}
+	}
+}
+
+func isTerminalContentGenerationRunStatus(status string) bool {
+	return status == contentGenerationRunSucceeded || status == contentGenerationRunFailed
+}
+
+func isTerminalContentGenerationEventType(eventType string) bool {
+	return eventType == contentGenerationEventDone || eventType == contentGenerationEventFailed
+}
+
+func terminalContentGenerationEvent(response contentGenerationRunResponse) contentGenerationRunEvent {
+	eventType := contentGenerationEventDone
+	if response.Status == contentGenerationRunFailed {
+		eventType = contentGenerationEventFailed
+	}
+	event := contentGenerationRunEvent{
+		EventID:   newContentGenerationEventID(),
+		RunID:     response.RunID,
+		Type:      eventType,
+		Trace:     &response.Trace,
+		Content:   response.Content,
+		Error:     response.Error,
+		CreatedAt: response.UpdatedAt,
+	}
+	if event.CreatedAt.IsZero() {
+		event.CreatedAt = time.Now().UTC()
+	}
+	return event
+}
+
+func newContentGenerationEventID() string {
+	return fmt.Sprintf("cge_%d", time.Now().UTC().UnixNano())
+}
+
+func writeContentGenerationSSE(w http.ResponseWriter, event contentGenerationRunEvent) {
+	payload, err := json.Marshal(event)
+	if err != nil {
+		return
+	}
+	eventName := event.Type
+	if eventName == "" {
+		eventName = "message"
+	}
+	_, _ = fmt.Fprintf(w, "event: %s\n", eventName)
+	_, _ = fmt.Fprintf(w, "id: %s\n", event.EventID)
+	_, _ = fmt.Fprintf(w, "data: %s\n\n", payload)
+}
+
+func (h *WorkspaceHandler) registerPublishRun(run model.PublishJobRun) {
+	h.publishRunMu.Lock()
+	if h.publishRuns == nil {
+		h.publishRuns = map[string]*publishJobRunState{}
+	}
+	h.publishRuns[run.ID] = &publishJobRunState{
+		workspaceID: run.WorkspaceID,
+		jobID:       run.JobID,
+		runID:       run.ID,
+		subscribers: map[chan publishJobRunStreamEvent]struct{}{},
+	}
+	h.publishRunMu.Unlock()
+}
+
+func (h *WorkspaceHandler) subscribePublishJobRun(ctx context.Context, workspaceID string, runID string, subscriber chan publishJobRunStreamEvent) ([]publishJobRunStreamEvent, publishJobRunResponse, func(), bool) {
+	run, found, err := h.publishJobRunByID(ctx, workspaceID, runID)
+	if err != nil || !found {
+		return nil, publishJobRunResponse{}, func() {}, false
+	}
+	h.registerPublishRun(run)
+	events, _ := h.loadPublishJobRunEvents(ctx, workspaceID, runID)
+	response := h.publishJobRunResponse(ctx, workspaceID, run, preparedPostFromAnyMap(run.PreparedPost))
+	streamEvents := make([]publishJobRunStreamEvent, 0, len(events))
+	for _, event := range events {
+		current := event
+		streamEvents = append(streamEvents, publishJobRunStreamEvent{
+			EventID:   current.ID,
+			Type:      publishRunEventNode,
+			Event:     &current,
+			CreatedAt: current.CreatedAt,
+		})
+	}
+
+	h.publishRunMu.Lock()
+	state, ok := h.publishRuns[runID]
+	if !ok || state.workspaceID != workspaceID {
+		h.publishRunMu.Unlock()
+		return nil, publishJobRunResponse{}, func() {}, false
+	}
+	state.subscribers[subscriber] = struct{}{}
+	h.publishRunMu.Unlock()
+
+	unsubscribe := func() {
+		h.publishRunMu.Lock()
+		if current, exists := h.publishRuns[runID]; exists {
+			delete(current.subscribers, subscriber)
+		}
+		h.publishRunMu.Unlock()
+	}
+	return streamEvents, response, unsubscribe, true
+}
+
+func (h *WorkspaceHandler) notifyPublishRunSubscribers(runID string, event publishJobRunStreamEvent) {
+	h.publishRunMu.RLock()
+	state, ok := h.publishRuns[runID]
+	if !ok {
+		h.publishRunMu.RUnlock()
+		return
+	}
+	subscribers := make([]chan publishJobRunStreamEvent, 0, len(state.subscribers))
+	for subscriber := range state.subscribers {
+		subscribers = append(subscribers, subscriber)
+	}
+	h.publishRunMu.RUnlock()
+	for _, subscriber := range subscribers {
+		select {
+		case subscriber <- event:
+		default:
+		}
+	}
+}
+
+func (h *WorkspaceHandler) appendPublishRunEvent(ctx context.Context, runID string, event publishing.PublishEvent) {
+	run, found, err := h.publishJobRunByID(ctx, "", runID)
+	if err != nil || !found {
+		return
+	}
+	sequence := h.nextPublishRunEventSequence(ctx, run.WorkspaceID, runID)
+	now := time.Now().UTC()
+	status := model.PublishJobRunEventStatus(event.Status)
+	if status == "" {
+		status = model.PublishJobRunEventRunning
+	}
+	nodeID := strings.TrimSpace(event.NodeID)
+	if nodeID == "" {
+		nodeID = strings.TrimSpace(event.Stage)
+	}
+	if nodeID == "" {
+		nodeID = "publish_event"
+	}
+	stage := strings.TrimSpace(event.Stage)
+	if stage == "" {
+		stage = nodeID
+	}
+	startedAt := event.StartedAt
+	finishedAt := event.FinishedAt
+	if status == model.PublishJobRunEventRunning && startedAt == nil {
+		startedAt = &now
+	}
+	if status != model.PublishJobRunEventRunning && finishedAt == nil {
+		finishedAt = &now
+	}
+	item := model.PublishJobRunEvent{
+		ID:           newPublishRunEventID(),
+		WorkspaceID:  run.WorkspaceID,
+		JobID:        run.JobID,
+		RunID:        run.ID,
+		Stage:        stage,
+		NodeID:       nodeID,
+		Status:       status,
+		Title:        defaultString(strings.TrimSpace(event.Title), publishRunStageTitle(stage)),
+		Message:      strings.TrimSpace(event.Message),
+		Details:      nonNilAnyMap(event.Details),
+		Evidence:     sanitizePublishEventEvidence(event.Evidence),
+		ErrorCode:    strings.TrimSpace(event.ErrorCode),
+		ErrorMessage: strings.TrimSpace(event.ErrorMessage),
+		Sequence:     sequence,
+		StartedAt:    startedAt,
+		FinishedAt:   finishedAt,
+		CreatedAt:    now,
+	}
+	if err := h.appendPublishJobRunEvent(ctx, item); err != nil {
+		log.Printf("publish run event was not persisted: %v", err)
+		return
+	}
+	h.notifyPublishRunSubscribers(runID, publishJobRunStreamEvent{
+		EventID:   item.ID,
+		Type:      publishRunEventNode,
+		Event:     &item,
+		CreatedAt: item.CreatedAt,
+	})
+}
+
+func (h *WorkspaceHandler) nextPublishRunEventSequence(ctx context.Context, workspaceID string, runID string) int {
+	events, err := h.loadPublishJobRunEvents(ctx, workspaceID, runID)
+	if err != nil {
+		return int(time.Now().UTC().UnixNano())
+	}
+	return len(events) + 1
+}
+
+func (h *WorkspaceHandler) failPublishJobRun(ctx context.Context, runID string, message string) {
+	run, found, err := h.publishJobRunByID(ctx, "", runID)
+	if err != nil || !found {
+		return
+	}
+	now := time.Now().UTC()
+	run.Status = model.PublishJobRunFailed
+	run.ErrorMessage = message
+	run.FinishedAt = &now
+	run.UpdatedAt = now
+	_ = h.savePublishJobRun(ctx, run)
+	h.appendPublishRunEvent(ctx, runID, publishing.PublishEvent{
+		Stage:        "publish_failed",
+		NodeID:       "publish_failed",
+		Status:       publishing.PublishEventFailed,
+		Title:        "发布执行失败",
+		Message:      message,
+		ErrorCode:    "publish_run_failed",
+		ErrorMessage: message,
+	})
+	job := h.jobSnapshot(run.WorkspaceID, run.JobID)
+	h.notifyPublishRunSubscribers(runID, publishJobRunStreamEvent{
+		EventID:   newPublishRunStreamEventID(),
+		Type:      publishRunEventFailed,
+		Run:       &run,
+		Job:       &job,
+		Error:     message,
+		CreatedAt: now,
+	})
+}
+
+func (h *WorkspaceHandler) publishJobRunResponse(ctx context.Context, workspaceID string, run model.PublishJobRun, prepared publishing.PreparedPost) publishJobRunResponse {
+	job := h.jobSnapshot(workspaceID, run.JobID)
+	events, _ := h.loadPublishJobRunEvents(ctx, workspaceID, run.ID)
+	response := publishJobRunResponse{
+		Run:          run,
+		Job:          job,
+		PreparedPost: prepared,
+		Events:       events,
+	}
+	if len(run.PublishResult) > 0 {
+		result := publishResultFromAnyMap(run.PublishResult)
+		response.PublishResult = &result
+	}
+	return response
+}
+
+func terminalPublishRunEvent(response publishJobRunResponse) publishJobRunStreamEvent {
+	eventType := publishRunEventDone
+	if response.Run.Status == model.PublishJobRunFailed || response.Run.Status == model.PublishJobRunTimeout || response.Run.Status == model.PublishJobRunCanceled {
+		eventType = publishRunEventFailed
+	}
+	event := publishJobRunStreamEvent{
+		EventID:       newPublishRunStreamEventID(),
+		Type:          eventType,
+		Run:           &response.Run,
+		Job:           &response.Job,
+		PublishResult: response.PublishResult,
+		Error:         response.Run.ErrorMessage,
+		CreatedAt:     response.Run.UpdatedAt,
+	}
+	if event.CreatedAt.IsZero() {
+		event.CreatedAt = time.Now().UTC()
+	}
+	return event
+}
+
+func isTerminalPublishRunStatus(status model.PublishJobRunStatus) bool {
+	switch status {
+	case model.PublishJobRunSucceeded, model.PublishJobRunManualRequired, model.PublishJobRunFailed, model.PublishJobRunTimeout, model.PublishJobRunCanceled:
+		return true
+	default:
+		return false
+	}
+}
+
+func writePublishRunSSE(w http.ResponseWriter, event publishJobRunStreamEvent) {
+	payload, err := json.Marshal(event)
+	if err != nil {
+		return
+	}
+	eventName := event.Type
+	if eventName == "" {
+		eventName = "message"
+	}
+	_, _ = fmt.Fprintf(w, "event: %s\n", eventName)
+	_, _ = fmt.Fprintf(w, "id: %s\n", event.EventID)
+	_, _ = fmt.Fprintf(w, "data: %s\n\n", payload)
+}
+
+func emitPublishObserverEvent(observer publishing.PublishEventSink, event publishing.PublishEvent) {
+	if observer != nil {
+		observer(event)
+	}
+}
+
+func newPublishRunEventID() string {
+	return fmt.Sprintf("pjre_%d", time.Now().UTC().UnixNano())
+}
+
+func newPublishRunStreamEventID() string {
+	return fmt.Sprintf("pjrs_%d", time.Now().UTC().UnixNano())
+}
+
+func publishRunStageTitle(stage string) string {
+	switch stage {
+	case "prepare_post":
+		return "准备发布稿"
+	case "validate_account":
+		return "校验发布账号"
+	case "load_browser_profile":
+		return "加载浏览器登录态"
+	case "check_login_state":
+		return "检查账号登录态"
+	case "open_editor":
+		return "打开发布编辑器"
+	case "fill_content":
+		return "填写发布内容"
+	case "platform_precheck":
+		return "平台发布前校验"
+	case "submit_publish":
+		return "提交发布"
+	case "capture_result":
+		return "捕捉发布结果"
+	case "persist_result":
+		return "保存发布结果"
+	case "schedule_reconcile":
+		return "等待结果回流"
+	case "start_publish_adapter":
+		return "启动发布适配器"
+	default:
+		return stage
+	}
+}
+
+func preparedPostAnyMap(post publishing.PreparedPost) map[string]any {
+	data, err := json.Marshal(post)
+	if err != nil {
+		return map[string]any{}
+	}
+	var result map[string]any
+	if err := json.Unmarshal(data, &result); err != nil {
+		return map[string]any{}
+	}
+	return nonNilAnyMap(result)
+}
+
+func preparedPostFromAnyMap(value map[string]any) publishing.PreparedPost {
+	data, err := json.Marshal(nonNilAnyMap(value))
+	if err != nil {
+		return publishing.PreparedPost{}
+	}
+	var result publishing.PreparedPost
+	_ = json.Unmarshal(data, &result)
+	return result
+}
+
+func publishResultAnyMap(result publishing.PublishResult) map[string]any {
+	data, err := json.Marshal(result)
+	if err != nil {
+		return map[string]any{}
+	}
+	var value map[string]any
+	if err := json.Unmarshal(data, &value); err != nil {
+		return map[string]any{}
+	}
+	return nonNilAnyMap(value)
+}
+
+func publishResultFromAnyMap(value map[string]any) publishing.PublishResult {
+	data, err := json.Marshal(nonNilAnyMap(value))
+	if err != nil {
+		return publishing.PublishResult{}
+	}
+	var result publishing.PublishResult
+	_ = json.Unmarshal(data, &result)
+	return result
+}
+
+func sanitizePublishEventEvidence(value map[string]any) map[string]any {
+	source := nonNilAnyMap(value)
+	if len(source) == 0 {
+		return map[string]any{}
+	}
+	sanitized := make(map[string]any, len(source))
+	for key, raw := range source {
+		if sensitivePublishEvidenceKey(key) {
+			continue
+		}
+		sanitized[key] = raw
+	}
+	return sanitized
+}
+
+func sensitivePublishEvidenceKey(key string) bool {
+	normalized := strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(key, "_", ""), "-", ""))
+	return strings.Contains(normalized, "cookie") ||
+		strings.Contains(normalized, "token") ||
+		strings.Contains(normalized, "authorization") ||
+		strings.Contains(normalized, "csrf") ||
+		strings.Contains(normalized, "signature") ||
+		strings.Contains(normalized, "secret")
 }
 
 func failedGenerationLog(
@@ -5496,7 +7010,20 @@ func automatedPublisherForPlatform(platformType string) (publishing.Publisher, b
 	switch platformType {
 	case xiaohongshu.PlatformType:
 		return xiaohongshu.NewBrowserLongArticlePublisher(), true
+	case platformTypeNetease:
+		return browserplatform.NewPublisher(browserPublisherConfig(platformTypeNetease)), true
+	case platformTypeToutiao:
+		return browserplatform.NewPublisher(browserPublisherConfig(platformTypeToutiao)), true
+	case platformTypeSohu:
+		return browserplatform.NewPublisher(browserPublisherConfig(platformTypeSohu)), true
 	default:
 		return nil, false
 	}
+}
+
+func nonNilAnyMap(value map[string]any) map[string]any {
+	if value == nil {
+		return map[string]any{}
+	}
+	return value
 }

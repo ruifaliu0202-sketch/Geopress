@@ -28,12 +28,19 @@ const playwright = await importPlaywright();
 await mkdir(profileDir, { recursive: true });
 await mkdir(screenshotDir, { recursive: true });
 
+emitEvent('load_browser_profile', 'running', '正在加载小红书浏览器登录态', {
+  profileDir,
+  headless,
+});
 const context = await playwright.chromium.launchPersistentContext(profileDir, {
   executablePath: chromePath,
   headless,
   viewport: { width: 1440, height: 1000 },
   locale: 'zh-CN',
   args: chromiumArgs,
+});
+emitEvent('load_browser_profile', 'succeeded', '已加载小红书浏览器登录态', {
+  profileDir,
 });
 
 let page;
@@ -46,7 +53,7 @@ try {
   const publishIdentity = inferPublishIdentity(networkEvents, publishOutcome, page.url());
   const networkCapturePath = await saveNetworkCapture(networkEvents, publishIdentity);
   const screenshotPath = await saveScreenshot(page, publishOutcome.status === 'published' ? 'xhs-publish-verified' : 'xhs-publish-pending-verification');
-  console.log(JSON.stringify({
+  emitResult({
     status: publishOutcome.status,
     message: publishOutcome.message,
     externalId: publishIdentity.externalId,
@@ -61,43 +68,54 @@ try {
       networkCapturePath,
       networkCandidates: publishIdentity.candidates,
     },
-  }));
+  });
 } catch (error) {
   const screenshotPath = page ? await saveScreenshot(page, 'xhs-publish-error').catch(() => '') : '';
+  emitEvent('capture_result', 'failed', error.message, {}, { screenshotPath }, 'xiaohongshu_publish_failed', error.message);
   throw new Error(`${error.message}${screenshotPath ? ` (screenshot: ${screenshotPath})` : ''}`);
 } finally {
   await context.close();
 }
 
 async function publishLongArticle(page) {
+  emitEvent('open_editor', 'running', '正在打开小红书长文发布入口', { publishUrl });
   await page.goto(publishUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
   await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => undefined);
+  emitEvent('open_editor', 'succeeded', '已打开小红书创作后台', {}, { pageUrl: page.url() });
 
   await ensureLoggedIn(page);
   await openLongArticleEditor(page);
   await fillLongArticleEditor(page);
+  emitEvent('platform_precheck', 'running', '正在执行小红书一键排版和发布设置校验');
   await clickExactText(page, '一键排版');
   await waitForAnyText(page, ['选择模板', '下一步'], 30000);
   await clickExactText(page, '下一步');
   await waitForFinalSettings(page);
   await fillFinalSettings(page);
+  emitEvent('platform_precheck', 'succeeded', '小红书发布设置已完成');
   return clickPublish(page);
 }
 
 async function ensureLoggedIn(page) {
+  emitEvent('check_login_state', 'running', '正在检查小红书账号登录态');
   const currentURL = page.url();
   if (/login/i.test(currentURL)) {
+    emitEvent('check_login_state', 'manual_required', '小红书登录态已失效，需要重新授权', {}, { pageUrl: currentURL }, 'login_expired');
     throw new Error('Xiaohongshu browser profile is not logged in');
   }
   const hasLoginText = await page.getByText('登录', { exact: true }).count().catch(() => 0);
   const hasCreatorShell = await page.getByText('创作服务平台', { exact: true }).count().catch(() => 0);
   if (hasLoginText > 0 && hasCreatorShell === 0) {
+    emitEvent('check_login_state', 'manual_required', '小红书页面要求重新登录', {}, { pageUrl: page.url() }, 'login_required');
     throw new Error('Xiaohongshu browser profile is not logged in');
   }
+  emitEvent('check_login_state', 'succeeded', '小红书账号登录态可用', {}, { pageUrl: page.url() });
 }
 
 async function openLongArticleEditor(page) {
+  emitEvent('open_editor', 'running', '正在进入小红书长文编辑器');
   if (await visibleCount(page.locator('textarea[placeholder="输入标题"]')) > 0) {
+    emitEvent('open_editor', 'succeeded', '已进入小红书长文编辑器', {}, { pageUrl: page.url() });
     return;
   }
   if (await visibleCount(page.getByText('新的创作', { exact: true })) > 0) {
@@ -105,16 +123,23 @@ async function openLongArticleEditor(page) {
     await page.waitForTimeout(2500);
   }
   if (await visibleCount(page.locator('textarea[placeholder="输入标题"]')) === 0) {
+    emitEvent('open_editor', 'failed', '小红书长文编辑器未打开', {}, { pageUrl: page.url() }, 'editor_not_found');
     throw new Error('Xiaohongshu long article editor did not open');
   }
+  emitEvent('open_editor', 'succeeded', '已进入小红书长文编辑器', {}, { pageUrl: page.url() });
 }
 
 async function fillLongArticleEditor(page) {
+  emitEvent('fill_content', 'running', '正在填写小红书长文标题和正文', {
+    titleLength: Array.from(title).length,
+    bodyLength: Array.from(body).length,
+  });
   await page.locator('textarea[placeholder="输入标题"]').first().fill(title);
   const editor = page.locator('[contenteditable="true"]').first();
   await editor.waitFor({ state: 'visible', timeout: 15000 });
   await editor.fill(body);
   await page.waitForTimeout(800);
+  emitEvent('fill_content', 'succeeded', '小红书长文标题和正文已填写');
 }
 
 async function waitForFinalSettings(page) {
@@ -134,6 +159,7 @@ async function fillFinalSettings(page) {
 }
 
 async function clickPublish(page) {
+  emitEvent('submit_publish', 'running', '正在提交小红书长文发布');
   const beforeURL = page.url();
   await page.keyboard.press('Escape').catch(() => undefined);
   await page.evaluate(() => {
@@ -158,7 +184,11 @@ async function clickPublish(page) {
     clickTarget = await clickBottomPublishAction(page);
   }
   await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => undefined);
-  return waitForPublishOutcome(page, beforeURL, clickTarget);
+  const outcome = await waitForPublishOutcome(page, beforeURL, clickTarget);
+  emitEvent('submit_publish', outcome.status === 'submitted_pending_verification' ? 'manual_required' : 'succeeded', outcome.message, {
+    outcomeStatus: outcome.status,
+  }, { pageUrl: page.url() });
+  return outcome;
 }
 
 async function findPublishAction(page) {
@@ -270,6 +300,7 @@ async function locatorTarget(locator, method) {
 }
 
 async function waitForPublishOutcome(page, beforeURL, clickTarget) {
+  emitEvent('capture_result', 'running', '正在捕捉小红书发布结果');
   const deadline = Date.now() + 30000;
   let lastStatus = await pageStatus(page);
   while (Date.now() < deadline) {
@@ -287,6 +318,7 @@ async function waitForPublishOutcome(page, beforeURL, clickTarget) {
       '提交审核成功',
     ]);
     if (successText) {
+      emitEvent('capture_result', 'succeeded', '小红书已返回提交成功提示', { matchedText: successText }, { pageUrl: lastStatus.pageUrl });
       return {
         status: 'published',
         message: `小红书已确认提交：${successText}`,
@@ -310,11 +342,13 @@ async function waitForPublishOutcome(page, beforeURL, clickTarget) {
       '请稍后重试',
     ]);
     if (blockingText) {
+      emitEvent('capture_result', 'manual_required', `小红书发布被页面阻断：${blockingText}`, { matchedText: blockingText }, { pageUrl: lastStatus.pageUrl }, 'platform_blocked');
       throw new Error(`Xiaohongshu publish was blocked: ${blockingText}`);
     }
 
     const leftEditor = lastStatus.pageUrl !== beforeURL && !bodyText.includes('内容设置') && !bodyText.includes('更多设置');
     if (leftEditor) {
+      emitEvent('capture_result', 'succeeded', '已离开小红书发布设置页，平台已接收提交', {}, { pageUrl: lastStatus.pageUrl });
       return {
         status: 'published',
         message: '已点击小红书发布按钮并离开编辑页，平台已接收提交。',
@@ -331,6 +365,9 @@ async function waitForPublishOutcome(page, beforeURL, clickTarget) {
   const stillOnFinalSettings = (lastStatus.bodyText || '').includes('内容设置')
     && (lastStatus.bodyText || '').includes('更多设置')
     && (lastStatus.bodyText || '').includes('暂存离开');
+  emitEvent('capture_result', 'manual_required', '小红书未返回明确成功提示，需要人工核对', {
+    stillOnFinalSettings,
+  }, { pageUrl: lastStatus.pageUrl }, 'pending_verification');
   return {
     status: 'submitted_pending_verification',
     message: stillOnFinalSettings
@@ -341,6 +378,41 @@ async function waitForPublishOutcome(page, beforeURL, clickTarget) {
     clickTarget,
     stillOnFinalSettings,
   };
+}
+
+function emitEvent(stage, status, message, details = {}, evidence = {}, errorCode = '', errorMessage = '') {
+  const titleText = stageTitle(stage);
+  console.log(JSON.stringify({
+    type: 'event',
+    stage,
+    nodeId: stage,
+    status,
+    title: titleText,
+    message: message || titleText,
+    details,
+    evidence,
+    errorCode,
+    errorMessage,
+  }));
+}
+
+function emitResult(result) {
+  console.log(JSON.stringify({
+    type: 'result',
+    result,
+  }));
+}
+
+function stageTitle(stage) {
+  return ({
+    load_browser_profile: '加载浏览器登录态',
+    check_login_state: '检查账号登录态',
+    open_editor: '打开发布编辑器',
+    fill_content: '填写发布内容',
+    platform_precheck: '平台发布前校验',
+    submit_publish: '提交发布',
+    capture_result: '捕捉发布结果',
+  })[stage] || stage;
 }
 
 function firstIncluded(value, candidates) {

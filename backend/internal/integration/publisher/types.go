@@ -49,6 +49,34 @@ type PublishRequest struct {
 	AssetPaths   []string
 	ProfileDir   string
 	StateFile    string
+	EventSink    PublishEventSink
+}
+
+type PublishEventStatus string
+
+const (
+	PublishEventPending        PublishEventStatus = "pending"
+	PublishEventRunning        PublishEventStatus = "running"
+	PublishEventSucceeded      PublishEventStatus = "succeeded"
+	PublishEventFailed         PublishEventStatus = "failed"
+	PublishEventSkipped        PublishEventStatus = "skipped"
+	PublishEventManualRequired PublishEventStatus = "manual_required"
+	PublishEventTimeout        PublishEventStatus = "timeout"
+	PublishEventCanceled       PublishEventStatus = "canceled"
+)
+
+type PublishEvent struct {
+	Stage        string
+	NodeID       string
+	Status       PublishEventStatus
+	Title        string
+	Message      string
+	Details      map[string]any
+	Evidence     map[string]any
+	ErrorCode    string
+	ErrorMessage string
+	StartedAt    *time.Time
+	FinishedAt   *time.Time
 }
 
 type PublishResult struct {
@@ -58,6 +86,8 @@ type PublishResult struct {
 	ExternalURL string         `json:"externalUrl"`
 	RawResponse map[string]any `json:"rawResponse"`
 }
+
+type PublishEventSink func(PublishEvent)
 
 type Publisher interface {
 	PlatformType() string

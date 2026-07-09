@@ -1575,6 +1575,67 @@ type PublishJob struct {
 	AttributionMetadata map[string]any   `json:"attributionMetadata"`
 }
 
+type PublishJobRunStatus string
+
+const (
+	PublishJobRunQueued         PublishJobRunStatus = "queued"
+	PublishJobRunRunning        PublishJobRunStatus = "running"
+	PublishJobRunSucceeded      PublishJobRunStatus = "succeeded"
+	PublishJobRunManualRequired PublishJobRunStatus = "manual_required"
+	PublishJobRunFailed         PublishJobRunStatus = "failed"
+	PublishJobRunTimeout        PublishJobRunStatus = "timeout"
+	PublishJobRunCanceled       PublishJobRunStatus = "canceled"
+)
+
+type PublishJobRunEventStatus string
+
+const (
+	PublishJobRunEventPending        PublishJobRunEventStatus = "pending"
+	PublishJobRunEventRunning        PublishJobRunEventStatus = "running"
+	PublishJobRunEventSucceeded      PublishJobRunEventStatus = "succeeded"
+	PublishJobRunEventFailed         PublishJobRunEventStatus = "failed"
+	PublishJobRunEventSkipped        PublishJobRunEventStatus = "skipped"
+	PublishJobRunEventManualRequired PublishJobRunEventStatus = "manual_required"
+	PublishJobRunEventTimeout        PublishJobRunEventStatus = "timeout"
+	PublishJobRunEventCanceled       PublishJobRunEventStatus = "canceled"
+)
+
+type PublishJobRun struct {
+	ID            string              `json:"id"`
+	WorkspaceID   string              `json:"workspaceId"`
+	JobID         string              `json:"jobId"`
+	Attempt       int                 `json:"attempt"`
+	Status        PublishJobRunStatus `json:"status"`
+	PreparedPost  map[string]any      `json:"preparedPost"`
+	PublishResult map[string]any      `json:"publishResult"`
+	ErrorMessage  string              `json:"errorMessage"`
+	CreatedBy     string              `json:"createdBy"`
+	StartedAt     *time.Time          `json:"startedAt,omitempty"`
+	FinishedAt    *time.Time          `json:"finishedAt,omitempty"`
+	CreatedAt     time.Time           `json:"createdAt"`
+	UpdatedAt     time.Time           `json:"updatedAt"`
+}
+
+type PublishJobRunEvent struct {
+	ID           string                   `json:"id"`
+	WorkspaceID  string                   `json:"workspaceId"`
+	JobID        string                   `json:"jobId"`
+	RunID        string                   `json:"runId"`
+	Stage        string                   `json:"stage"`
+	NodeID       string                   `json:"nodeId"`
+	Status       PublishJobRunEventStatus `json:"status"`
+	Title        string                   `json:"title"`
+	Message      string                   `json:"message"`
+	Details      map[string]any           `json:"details"`
+	Evidence     map[string]any           `json:"evidence"`
+	ErrorCode    string                   `json:"errorCode"`
+	ErrorMessage string                   `json:"errorMessage"`
+	Sequence     int                      `json:"sequence"`
+	StartedAt    *time.Time               `json:"startedAt,omitempty"`
+	FinishedAt   *time.Time               `json:"finishedAt,omitempty"`
+	CreatedAt    time.Time                `json:"createdAt"`
+}
+
 type BrandAssetStatus string
 
 const (

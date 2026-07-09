@@ -155,7 +155,10 @@ func (h *WorkspaceHandler) MediaAccountAuthStatus(c *gin.Context) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "media account login state not found"})
 			return
 		}
-		h.finalizeInteractiveLoginIfConnected(c, account.WorkspaceID, account.ID, session, state)
+		updated := h.finalizeInteractiveLoginIfConnected(c, account.WorkspaceID, account.ID, session, state)
+		if updated.ID != "" {
+			account = updated
+		}
 		c.JSON(http.StatusOK, gin.H{"account": account, "state": state})
 	})
 }

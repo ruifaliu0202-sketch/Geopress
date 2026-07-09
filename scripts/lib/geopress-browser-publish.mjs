@@ -14,8 +14,8 @@ export async function runBrowserPublish(config) {
   const publishUrl = args['publish-url'] || config.publishUrl;
   const screenshotDir = path.resolve(args['screenshot-dir'] || path.join(scriptDir, '..', '..', 'runtime'));
   const headless = !['0', 'false', 'no'].includes(String(process.env.GEOPRESS_BROWSER_HEADLESS || 'true').toLowerCase());
-  const userAgent = args['user-agent'] || config.userAgent || undefined;
-  const chromiumArgs = ['--disable-blink-features=AutomationControlled'];
+const userAgent = args['user-agent'] || config.userAgent || undefined;
+const chromiumArgs = ['--disable-blink-features=AutomationControlled'];
   if (['1', 'true', 'yes'].includes(String(process.env.GEOPRESS_CHROMIUM_NO_SANDBOX || '').toLowerCase())) {
     chromiumArgs.push('--no-sandbox', '--disable-setuid-sandbox');
   }
@@ -24,18 +24,25 @@ export async function runBrowserPublish(config) {
     throw new Error(`Unsupported publish mode: ${publishMode}`);
   }
 
-  const playwright = await importPlaywright();
-  await mkdir(profileDir, { recursive: true });
-  await mkdir(screenshotDir, { recursive: true });
+const playwright = await importPlaywright();
+await mkdir(profileDir, { recursive: true });
+await mkdir(screenshotDir, { recursive: true });
 
-  const context = await playwright.chromium.launchPersistentContext(profileDir, {
-    executablePath: chromePath,
-    headless,
-    viewport: { width: 1440, height: 1000 },
-    locale: 'zh-CN',
-    userAgent,
-    args: chromiumArgs,
-  });
+emitEvent('load_browser_profile', 'running', `正在加载${config.platformName}浏览器登录态`, {
+  profileDir,
+  headless,
+});
+const context = await playwright.chromium.launchPersistentContext(profileDir, {
+  executablePath: chromePath,
+  headless,
+  viewport: { width: 1440, height: 1000 },
+  locale: 'zh-CN',
+  userAgent,
+  args: chromiumArgs,
+});
+emitEvent('load_browser_profile', 'succeeded', `已加载${config.platformName}浏览器登录态`, {
+  profileDir,
+});
 
   let page;
   try {
@@ -48,7 +55,7 @@ export async function runBrowserPublish(config) {
     const publishIdentity = inferPublishIdentity(networkEvents, publishOutcome, page.url(), runtime);
     const networkCapturePath = await saveNetworkCapture(networkEvents, publishIdentity, runtime);
     const screenshotPath = await saveScreenshot(page, runtime, publishOutcome.status === 'published' ? `${config.platform}-publish-verified` : `${config.platform}-publish-pending`);
-    console.log(JSON.stringify({
+    emitResult({
       status: publishOutcome.status,
       message: publishOutcome.message,
       pageUrl: page.url(),
@@ -63,9 +70,10 @@ export async function runBrowserPublish(config) {
         networkCapturePath,
         networkCandidates: publishIdentity.candidates,
       },
-    }));
+    });
   } catch (error) {
     const screenshotPath = page ? await saveScreenshot(page, { screenshotDir }, `${config.platform}-publish-error`).catch(() => '') : '';
+    emitEvent('capture_result', 'failed', error.message, {}, { screenshotPath }, 'browser_publish_failed', error.message);
     throw new Error(`${error.message}${screenshotPath ? ` (screenshot: ${screenshotPath})` : ''}`);
   } finally {
     await context.close();
@@ -73,8 +81,10 @@ export async function runBrowserPublish(config) {
 }
 
 async function publishArticle(page, config) {
+  emitEvent('open_editor', 'running', `正在打开${config.platformName}发布入口`, { publishUrl: config.publishUrl });
   await page.goto(config.publishUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
   await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => undefined);
+  emitEvent('open_editor', 'succeeded', `已打开${config.platformName}创作后台`, {}, { pageUrl: page.url() });
 
   await ensureLoggedIn(page, config);
   await openArticleEditor(page, config);
@@ -83,20 +93,26 @@ async function publishArticle(page, config) {
 }
 
 async function ensureLoggedIn(page, config) {
+  emitEvent('check_login_state', 'running', `正在检查${config.platformName}账号登录态`);
   const status = await pageStatus(page);
   const bodyText = status.bodyText || '';
   if (/login|signin|passport|sso/i.test(status.pageUrl)) {
+    emitEvent('check_login_state', 'manual_required', `${config.platformName}登录态已失效，需要重新授权`, {}, { pageUrl: status.pageUrl });
     throw new Error(`${config.platformName} browser profile is not logged in`);
   }
   const loginPattern = config.loginTextPattern || /登录|扫码|二维码|验证码|手机验证码|账号密码/;
   const shellPattern = config.creatorShellPattern || /发布|发文|创作|内容管理|作品管理|数据|账号/;
   if (loginPattern.test(bodyText) && !shellPattern.test(bodyText)) {
+    emitEvent('check_login_state', 'manual_required', `${config.platformName}页面要求重新登录`, {}, { pageUrl: status.pageUrl });
     throw new Error(`${config.platformName} browser profile is not logged in`);
   }
+  emitEvent('check_login_state', 'succeeded', `${config.platformName}账号登录态可用`, {}, { pageUrl: status.pageUrl });
 }
 
 async function openArticleEditor(page, config) {
+  emitEvent('open_editor', 'running', `正在进入${config.platformName}文章编辑器`);
   if (await hasEditor(page, config)) {
+    emitEvent('open_editor', 'succeeded', `已进入${config.platformName}文章编辑器`, {}, { pageUrl: page.url() });
     return;
   }
   for (const text of config.editorEntryTexts || []) {
@@ -106,10 +122,12 @@ async function openArticleEditor(page, config) {
       await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => undefined);
       await page.waitForTimeout(1500);
       if (await hasEditor(page, config)) {
+        emitEvent('open_editor', 'succeeded', `已进入${config.platformName}文章编辑器`, { entryText: text }, { pageUrl: page.url() });
         return;
       }
     }
   }
+  emitEvent('open_editor', 'failed', `${config.platformName}文章编辑器未打开`, {}, { pageUrl: page.url() }, 'editor_not_found');
   throw new Error(`${config.platformName} article editor did not open`);
 }
 
@@ -119,18 +137,25 @@ async function hasEditor(page, config) {
 }
 
 async function fillArticleEditor(page, config) {
+  emitEvent('fill_content', 'running', `正在填写${config.platformName}标题和正文`, {
+    titleLength: Array.from(config.title || '').length,
+    bodyLength: Array.from(config.body || '').length,
+  });
   const titleTarget = await firstVisible(page, config.titleSelectors || []);
   if (!titleTarget) {
+    emitEvent('fill_content', 'failed', `${config.platformName}标题输入框未找到`, {}, { pageUrl: page.url() }, 'title_input_not_found');
     throw new Error(`${config.platformName} title input was not found`);
   }
   await fillLocator(titleTarget, config.title);
 
   const bodyTarget = await firstVisible(page, config.bodySelectors || []);
   if (!bodyTarget) {
+    emitEvent('fill_content', 'failed', `${config.platformName}正文编辑器未找到`, {}, { pageUrl: page.url() }, 'body_editor_not_found');
     throw new Error(`${config.platformName} body editor was not found`);
   }
   await fillLocator(bodyTarget, config.body);
   await page.waitForTimeout(800);
+  emitEvent('fill_content', 'succeeded', `${config.platformName}标题和正文已填写`);
 }
 
 async function firstVisible(page, selectors) {
@@ -160,6 +185,7 @@ async function fillLocator(locator, value) {
 }
 
 async function clickPublish(page, config) {
+  emitEvent('platform_precheck', 'running', `正在执行${config.platformName}发布前页面校验`);
   const beforeURL = page.url();
   await page.keyboard.press('Escape').catch(() => undefined);
   await page.evaluate(() => {
@@ -172,11 +198,18 @@ async function clickPublish(page, config) {
 
   const action = await findPublishAction(page, config);
   if (!action) {
+    emitEvent('platform_precheck', 'failed', `${config.platformName}发布按钮未找到`, {}, { pageUrl: page.url() }, 'publish_button_not_found');
     throw new Error(`${config.platformName} publish button was not found`);
   }
+  emitEvent('platform_precheck', 'succeeded', `${config.platformName}发布前校验通过`, { clickTarget: action.target });
+  emitEvent('submit_publish', 'running', `正在提交到${config.platformName}`, { clickTarget: action.target });
   await action.locator.click();
   await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => undefined);
-  return waitForPublishOutcome(page, config, beforeURL, action.target);
+  const outcome = await waitForPublishOutcome(page, config, beforeURL, action.target);
+  emitEvent('submit_publish', outcome.status === 'submitted_pending_verification' ? 'manual_required' : 'succeeded', outcome.message, {
+    outcomeStatus: outcome.status,
+  }, { pageUrl: page.url() });
+  return outcome;
 }
 
 async function findPublishAction(page, config) {
@@ -197,6 +230,7 @@ async function findPublishAction(page, config) {
 }
 
 async function waitForPublishOutcome(page, config, beforeURL, clickTarget) {
+  emitEvent('capture_result', 'running', `正在捕捉${config.platformName}发布结果`);
   const deadline = Date.now() + 30000;
   let lastStatus = await pageStatus(page);
   while (Date.now() < deadline) {
@@ -204,6 +238,7 @@ async function waitForPublishOutcome(page, config, beforeURL, clickTarget) {
     const bodyText = lastStatus.bodyText || '';
     const successText = firstIncluded(bodyText, config.successTexts || []);
     if (successText) {
+      emitEvent('capture_result', 'succeeded', `${config.platformName}已返回提交成功提示`, { matchedText: successText }, { pageUrl: lastStatus.pageUrl });
       return {
         status: 'published',
         message: `${config.platformName}已确认提交：${successText}`,
@@ -217,11 +252,13 @@ async function waitForPublishOutcome(page, config, beforeURL, clickTarget) {
 
     const blockingText = firstIncluded(bodyText, config.blockingTexts || []);
     if (blockingText) {
+      emitEvent('capture_result', 'manual_required', `${config.platformName}发布被页面阻断：${blockingText}`, { matchedText: blockingText }, { pageUrl: lastStatus.pageUrl }, 'platform_blocked');
       throw new Error(`${config.platformName} publish was blocked: ${blockingText}`);
     }
 
     const leftEditor = lastStatus.pageUrl !== beforeURL && !isEditorText(bodyText, config);
     if (leftEditor) {
+      emitEvent('capture_result', 'succeeded', `${config.platformName}已离开编辑器，平台已接收提交`, {}, { pageUrl: lastStatus.pageUrl });
       return {
         status: 'published',
         message: `已点击${config.platformName}发布按钮并离开编辑页，平台已接收提交。`,
@@ -236,6 +273,7 @@ async function waitForPublishOutcome(page, config, beforeURL, clickTarget) {
     await page.waitForTimeout(1000);
   }
 
+  emitEvent('capture_result', 'manual_required', `${config.platformName}未返回明确成功提示，需要人工核对`, {}, { pageUrl: lastStatus.pageUrl }, 'pending_verification');
   return {
     status: 'submitted_pending_verification',
     message: `已尝试点击${config.platformName}发布按钮，但未检测到明确成功提示，请人工核对。`,
@@ -243,6 +281,41 @@ async function waitForPublishOutcome(page, config, beforeURL, clickTarget) {
     afterURL: lastStatus.pageUrl,
     clickTarget,
   };
+}
+
+function emitEvent(stage, status, message, details = {}, evidence = {}, errorCode = '', errorMessage = '') {
+  const title = stageTitle(stage);
+  console.log(JSON.stringify({
+    type: 'event',
+    stage,
+    nodeId: stage,
+    status,
+    title,
+    message: message || title,
+    details,
+    evidence,
+    errorCode,
+    errorMessage,
+  }));
+}
+
+function emitResult(result) {
+  console.log(JSON.stringify({
+    type: 'result',
+    result,
+  }));
+}
+
+function stageTitle(stage) {
+  return ({
+    load_browser_profile: '加载浏览器登录态',
+    check_login_state: '检查账号登录态',
+    open_editor: '打开发布编辑器',
+    fill_content: '填写发布内容',
+    platform_precheck: '平台发布前校验',
+    submit_publish: '提交发布',
+    capture_result: '捕捉发布结果',
+  })[stage] || stage;
 }
 
 function isEditorText(bodyText, config) {

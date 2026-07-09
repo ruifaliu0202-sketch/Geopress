@@ -54,6 +54,7 @@ import DriveFileMoveOutlinedIcon from '@mui/icons-material/DriveFileMoveOutlined
 import type { DialogKey, ViewKey } from '../../appTypes';
 import {
   completeOnboarding,
+  deleteMediaAccount,
   enhanceKnowledgeAsset,
   fetchKnowledgeAssetChunks,
   fetchKnowledgeAssetTasks,
@@ -82,6 +83,7 @@ import {
   MediaMatrixView,
   SkillPackagesView,
 } from './productPages';
+import { ContentDetailDrawer } from './ContentDetailDrawer';
 import type {
   Content,
   KnowledgeAsset,
@@ -1421,10 +1423,19 @@ export function ActiveView({
     return <KnowledgeView token={token} workspaceId={workspaceId} data={workspace} openDialog={openDialog} onChanged={onChanged} />;
   }
   if (view === 'accounts') {
-    return <AccountsView data={workspace} openDialog={openDialog} onLoginMediaAccount={onLoginMediaAccount} />;
+    return (
+      <AccountsView
+        token={token}
+        workspaceId={workspaceId}
+        data={workspace}
+        openDialog={openDialog}
+        onChanged={onChanged}
+        onLoginMediaAccount={onLoginMediaAccount}
+      />
+    );
   }
   if (view === 'mediaMatrix') {
-    return <MediaMatrixView token={token} workspaceId={workspaceId} data={workspace} onChanged={onChanged} />;
+    return <MediaMatrixView token={token} workspaceId={workspaceId} data={workspace} onChanged={onChanged} onLoginMediaAccount={onLoginMediaAccount} />;
   }
   if (view === 'campaigns') {
     return <CampaignsView token={token} workspaceId={workspaceId} data={workspace} onChanged={onChanged} />;
@@ -1442,7 +1453,7 @@ export function ActiveView({
     return <GenerateView data={workspace} openDialog={openDialog} onPreparePublish={onPreparePublish} />;
   }
   if (view === 'contents') {
-    return <ContentsView contents={workspace.contents} openDialog={openDialog} onPreparePublish={onPreparePublish} />;
+    return <ContentsView data={workspace} openDialog={openDialog} onPreparePublish={onPreparePublish} />;
   }
   if (view === 'schedules') {
     return <SchedulesView data={workspace} openDialog={openDialog} onPreparePublish={onPreparePublish} />;
@@ -2922,14 +2933,23 @@ function KnowledgeAssetDetailDialog({
 }
 
 function AccountsView({
+  token,
+  workspaceId,
   data,
   openDialog,
+  onChanged,
   onLoginMediaAccount,
 }: {
+  token: string;
+  workspaceId: string;
   data: WorkspaceData;
   openDialog: (dialog: DialogKey) => void;
+  onChanged: () => void;
   onLoginMediaAccount: (accountId: string) => void;
 }) {
+  const [deleteTarget, setDeleteTarget] = useState<WorkspaceData['mediaAccounts'][number] | null>(null);
+  const [deleteError, setDeleteError] = useState('');
+  const [deletingAccount, setDeletingAccount] = useState(false);
   const connectedAccounts = countBy(data.mediaAccounts, (account) => account.status === 'connected');
   const accountsNeedAuth = data.mediaAccounts.filter(accountRequiresAuthorization);
   const warningAccounts = data.mediaAccounts.filter(accountHasHealthWarning);
@@ -2939,113 +2959,169 @@ function AccountsView({
   );
   const loginTarget = accountsNeedAuth[0] ?? warningAccounts.find((account) => account.status !== 'connected');
 
+  const requestDeleteAccount = (account: WorkspaceData['mediaAccounts'][number]) => {
+    setDeleteError('');
+    setDeleteTarget(account);
+  };
+
+  const closeDeleteDialog = () => {
+    if (deletingAccount) {
+      return;
+    }
+    setDeleteTarget(null);
+    setDeleteError('');
+  };
+
+  const confirmDeleteAccount = async () => {
+    if (!deleteTarget) {
+      return;
+    }
+    setDeletingAccount(true);
+    setDeleteError('');
+    try {
+      await deleteMediaAccount(token, workspaceId, deleteTarget.id);
+      setDeleteTarget(null);
+      onChanged();
+    } catch (error) {
+      setDeleteError(error instanceof Error ? error.message : '媒体账号删除失败');
+    } finally {
+      setDeletingAccount(false);
+    }
+  };
+
   return (
-    <Stack spacing={2.5}>
-      <Section
-        title="账号运营状态"
-        action={
-          <Button startIcon={<AddIcon />} variant="contained" onClick={() => openDialog('mediaAccount')} data-tour-id="media-bind-account">
-            绑定账号
-          </Button>
-        }
-      >
-        <Stack spacing={2}>
-          <SummaryGrid
-            items={[
-              {
-                label: '已连接账号',
-                value: connectedAccounts,
-                helper: `${data.mediaAccounts.length} 个账号资产`,
-                tone: connectedAccounts > 0 ? 'success' : 'default',
-              },
-              {
-                label: '待授权',
-                value: accountsNeedAuth.length,
-                helper: accountsNeedAuth.length > 0 ? '需要登录绑定或重新授权' : '授权状态正常',
-                tone: accountsNeedAuth.length > 0 ? 'warning' : 'success',
-              },
-              {
-                label: '健康告警',
-                value: warningAccounts.length,
-                helper: warningAccounts.length > 0 ? '查看健康备注和同步消息' : '暂无健康告警',
-                tone: warningAccounts.length > 0 ? 'error' : 'success',
-              },
-              {
-                label: '矩阵资料',
-                value: matrixReadyAccounts,
-                helper: '有身份或指标回流记录的账号',
-                tone: matrixReadyAccounts > 0 ? 'info' : 'default',
-              },
-            ]}
-          />
-          <Grid container spacing={1.5}>
-            <Grid size={{ xs: 12, md: 4 }}>
-              <OperationActionCard
-                icon={<LoginOutlinedIcon />}
-                title="绑定新账号"
-                status={data.mediaPlatforms.length > 0 ? `${data.mediaPlatforms.length} 个平台可配置` : '暂无可用平台'}
-                description="新增个人或工作区账号，后续发布计划会从这里选择媒体账号。"
-                actionLabel="绑定账号"
-                onAction={() => openDialog('mediaAccount')}
-                disabled={data.mediaPlatforms.length === 0}
-              />
+    <>
+      <Stack spacing={2.5}>
+        <Section
+          title="账号运营状态"
+          action={
+            <Button startIcon={<AddIcon />} variant="contained" onClick={() => openDialog('mediaAccount')} data-tour-id="media-bind-account">
+              绑定账号
+            </Button>
+          }
+        >
+          <Stack spacing={2}>
+            <SummaryGrid
+              items={[
+                {
+                  label: '已连接账号',
+                  value: connectedAccounts,
+                  helper: `${data.mediaAccounts.length} 个账号资产`,
+                  tone: connectedAccounts > 0 ? 'success' : 'default',
+                },
+                {
+                  label: '待授权',
+                  value: accountsNeedAuth.length,
+                  helper: accountsNeedAuth.length > 0 ? '需要登录绑定或重新授权' : '授权状态正常',
+                  tone: accountsNeedAuth.length > 0 ? 'warning' : 'success',
+                },
+                {
+                  label: '健康告警',
+                  value: warningAccounts.length,
+                  helper: warningAccounts.length > 0 ? '查看健康备注和同步消息' : '暂无健康告警',
+                  tone: warningAccounts.length > 0 ? 'error' : 'success',
+                },
+                {
+                  label: '矩阵资料',
+                  value: matrixReadyAccounts,
+                  helper: '有身份或指标回流记录的账号',
+                  tone: matrixReadyAccounts > 0 ? 'info' : 'default',
+                },
+              ]}
+            />
+            <Grid container spacing={1.5}>
+              <Grid size={{ xs: 12, md: 4 }}>
+                <OperationActionCard
+                  icon={<LoginOutlinedIcon />}
+                  title="绑定新账号"
+                  status={data.mediaPlatforms.length > 0 ? `${data.mediaPlatforms.length} 个平台可配置` : '暂无可用平台'}
+                  description="新增个人或工作区账号，后续发布计划会从这里选择媒体账号。"
+                  actionLabel="绑定账号"
+                  onAction={() => openDialog('mediaAccount')}
+                  disabled={data.mediaPlatforms.length === 0}
+                />
+              </Grid>
+              <Grid size={{ xs: 12, md: 4 }}>
+                <OperationActionCard
+                  icon={<AssignmentTurnedInOutlinedIcon />}
+                  title="重新授权"
+                  status={loginTarget ? `${loginTarget.name} 需要处理` : '当前无需重新授权'}
+                  description="二维码或手机号登录状态异常时，重新进入平台授权流程。"
+                  tone={loginTarget ? 'warning' : 'success'}
+                  actionLabel="进入授权"
+                  onAction={() => loginTarget && onLoginMediaAccount(loginTarget.id)}
+                  disabled={!loginTarget}
+                />
+              </Grid>
+              <Grid size={{ xs: 12, md: 4 }}>
+                <OperationActionCard
+                  icon={<CloudSyncOutlinedIcon />}
+                  title="同步矩阵资料"
+                  status={matrixReadyAccounts > 0 ? `${matrixReadyAccounts} 个账号已有回流` : '等待账号元数据回流'}
+                  description="账号表展示最新同步状态；媒体矩阵页负责查看粉丝快照、内容指标和回流结果。"
+                  tone={matrixReadyAccounts > 0 ? 'info' : 'default'}
+                  actionLabel="查看账号表"
+                  onAction={() => document.getElementById('media-accounts-table')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+                />
+              </Grid>
             </Grid>
-            <Grid size={{ xs: 12, md: 4 }}>
-              <OperationActionCard
-                icon={<AssignmentTurnedInOutlinedIcon />}
-                title="重新授权"
-                status={loginTarget ? `${loginTarget.name} 需要处理` : '当前无需重新授权'}
-                description="二维码或手机号登录状态异常时，重新进入平台授权流程。"
-                tone={loginTarget ? 'warning' : 'success'}
-                actionLabel="进入授权"
-                onAction={() => loginTarget && onLoginMediaAccount(loginTarget.id)}
-                disabled={!loginTarget}
-              />
-            </Grid>
-            <Grid size={{ xs: 12, md: 4 }}>
-              <OperationActionCard
-                icon={<CloudSyncOutlinedIcon />}
-                title="同步矩阵资料"
-                status={matrixReadyAccounts > 0 ? `${matrixReadyAccounts} 个账号已有回流` : '等待账号元数据回流'}
-                description="账号表展示最新同步状态；媒体矩阵页负责查看粉丝快照、内容指标和回流结果。"
-                tone={matrixReadyAccounts > 0 ? 'info' : 'default'}
-                actionLabel="查看账号表"
-                onAction={() => document.getElementById('media-accounts-table')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
-              />
-            </Grid>
-          </Grid>
-        </Stack>
-      </Section>
-      <Section
-        title="媒体平台能力"
-        action={
-          <Chip size="small" label={`${data.mediaPlatforms.filter((platform) => platform.enabled).length} 个启用平台`} color="info" />
-        }
-      >
-        <MediaPlatformTable platforms={data.mediaPlatforms} />
-      </Section>
-      <Section title="已绑定媒体账号">
-        <Stack spacing={1.5} id="media-accounts-table">
-          {warningAccounts.length > 0 && (
-            <Alert severity="warning">
-              有账号存在健康备注或同步异常。请优先查看表格中的登录状态、检查时间和账号备注，再按需重新授权。
-            </Alert>
-          )}
-          <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap>
-            {data.mediaAccounts.slice(0, 6).map((account) => (
-              <Chip
-                key={account.id}
-                label={`${account.name} / ${mediaAccountStatusLabel(account.status)}`}
-                color={mediaAccountStatusColor(account.status)}
-                variant={account.status === 'connected' ? 'filled' : 'outlined'}
-              />
-            ))}
-            {data.mediaAccounts.length === 0 && <Chip label="暂无账号" variant="outlined" />}
           </Stack>
-          <MediaAccountsTable accounts={data.mediaAccounts} platforms={data.mediaPlatforms} onLogin={onLoginMediaAccount} />
-        </Stack>
-      </Section>
-    </Stack>
+        </Section>
+        <Section
+          title="媒体平台能力"
+          action={
+            <Chip size="small" label={`${data.mediaPlatforms.filter((platform) => platform.enabled).length} 个启用平台`} color="info" />
+          }
+        >
+          <MediaPlatformTable platforms={data.mediaPlatforms} />
+        </Section>
+        <Section title="已绑定媒体账号">
+          <Stack spacing={1.5} id="media-accounts-table">
+            {warningAccounts.length > 0 && (
+              <Alert severity="warning">
+                有账号存在健康备注或同步异常。请优先查看表格中的登录状态、检查时间和账号备注，再按需重新授权。
+              </Alert>
+            )}
+            <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap>
+              {data.mediaAccounts.slice(0, 6).map((account) => (
+                <Chip
+                  key={account.id}
+                  label={`${account.name} / ${mediaAccountStatusLabel(account.status)}`}
+                  color={mediaAccountStatusColor(account.status)}
+                  variant={account.status === 'connected' ? 'filled' : 'outlined'}
+                />
+              ))}
+              {data.mediaAccounts.length === 0 && <Chip label="暂无账号" variant="outlined" />}
+            </Stack>
+            <MediaAccountsTable accounts={data.mediaAccounts} platforms={data.mediaPlatforms} onLogin={onLoginMediaAccount} onDelete={requestDeleteAccount} />
+          </Stack>
+        </Section>
+      </Stack>
+      <Dialog open={Boolean(deleteTarget)} onClose={closeDeleteDialog} fullWidth maxWidth="xs">
+        <DialogTitle>删除媒体账号</DialogTitle>
+        <DialogContent>
+          <Stack spacing={1.5} sx={{ pt: 0.5 }}>
+            <Typography variant="body2" color="text.secondary">
+              删除后会移除账号绑定资料、登录会话和矩阵回流记录。已有发布计划或发布任务引用的账号不能删除。
+            </Typography>
+            {deleteTarget && (
+              <Alert severity="warning">
+                将删除账号：{deleteTarget.name}
+              </Alert>
+            )}
+            {deleteError && <Alert severity="error">{deleteError}</Alert>}
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={closeDeleteDialog} disabled={deletingAccount}>
+            取消
+          </Button>
+          <Button color="error" variant="contained" onClick={confirmDeleteAccount} disabled={deletingAccount} startIcon={<DeleteOutlineIcon />}>
+            {deletingAccount ? '删除中' : '确认删除'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+    </>
   );
 }
 
@@ -3060,6 +3136,7 @@ function GenerateView({
 }) {
   const [activeTab, setActiveTab] = useState<CreateTab>('ideas');
   const [contentFilter, setContentFilter] = useState<ContentFilter>('all');
+  const [selectedContent, setSelectedContent] = useState<Content | null>(null);
   const generatedContents = data.contents.filter((item) => item.source !== 'manual');
   const manualContents = data.contents.filter((item) => item.source === 'manual');
   const filteredContents = data.contents.filter((content) => matchesContentFilter(content, contentFilter));
@@ -3260,7 +3337,7 @@ function GenerateView({
                 counts={contentCounts}
                 onChange={setContentFilter}
               />
-              <ContentTable contents={filteredContents} onPreparePublish={onPreparePublish} />
+              <ContentTable contents={filteredContents} onOpenContent={setSelectedContent} onPreparePublish={onPreparePublish} />
             </Stack>
           )}
           {activeTab === 'agent' && (
@@ -3325,23 +3402,32 @@ function GenerateView({
             counts={contentCounts}
             onChange={setContentFilter}
           />
-          <ContentTable contents={filteredContents} onPreparePublish={onPreparePublish} />
+          <ContentTable contents={filteredContents} onOpenContent={setSelectedContent} onPreparePublish={onPreparePublish} />
         </Stack>
       </Section>
+      <ContentDetailDrawer
+        open={Boolean(selectedContent)}
+        content={selectedContent}
+        data={data}
+        onClose={() => setSelectedContent(null)}
+        onPreparePublish={onPreparePublish}
+      />
     </Stack>
   );
 }
 
 function ContentsView({
-  contents,
+  data,
   openDialog,
   onPreparePublish,
 }: {
-  contents: Content[];
+  data: WorkspaceData;
   openDialog: (dialog: DialogKey) => void;
   onPreparePublish: (contentId: string) => void;
 }) {
   const [contentFilter, setContentFilter] = useState<ContentFilter>('all');
+  const [selectedContent, setSelectedContent] = useState<Content | null>(null);
+  const contents = data.contents;
   const filteredContents = contents.filter((content) => matchesContentFilter(content, contentFilter));
   const publishReadyContents = contents.filter((content) => content.status === 'draft' || content.status === 'approved');
   const contentCounts: Record<ContentFilter, number> = {
@@ -3408,8 +3494,15 @@ function ContentsView({
           counts={contentCounts}
           onChange={setContentFilter}
         />
-        <ContentTable contents={filteredContents} onPreparePublish={onPreparePublish} />
+        <ContentTable contents={filteredContents} onOpenContent={setSelectedContent} onPreparePublish={onPreparePublish} />
       </Stack>
+      <ContentDetailDrawer
+        open={Boolean(selectedContent)}
+        content={selectedContent}
+        data={data}
+        onClose={() => setSelectedContent(null)}
+        onPreparePublish={onPreparePublish}
+      />
     </Section>
   );
 }

@@ -681,9 +681,10 @@ function App({
   };
   const failThinking = (message: string) => failThinkingStep(setThinking, message);
   const showGenerationTrace = (trace: GenerationTrace) => {
+    const running = trace.steps.some((step) => step.status === 'running' || step.status === 'pending');
     setThinking({
       open: true,
-      blocking: false,
+      blocking: running,
       title: 'AI 生文思考过程',
       subtitle: `${trace.subscriptionTier || 'free'} 链路 / ${trace.steps.length} 个阶段`,
       steps: [],
@@ -889,9 +890,11 @@ function App({
             setDialog(null);
             setSelectedMediaAccountId('');
           }}
-          onCreated={(nextView) => {
-            setDialog(null);
-            setSelectedMediaAccountId('');
+          onCreated={(nextView, options) => {
+            if (!options?.keepOpen) {
+              setDialog(null);
+              setSelectedMediaAccountId('');
+            }
             if (nextView) {
               setActiveView(nextView);
             }

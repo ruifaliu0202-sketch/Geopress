@@ -6,6 +6,7 @@ import {
   ButtonBase,
   Checkbox,
   Chip,
+  CircularProgress,
   Dialog,
   DialogActions,
   DialogContent,
@@ -16,6 +17,7 @@ import {
   IconButton,
   InputLabel,
   Link,
+  LinearProgress,
   List,
   ListItem,
   ListItemText,
@@ -29,7 +31,10 @@ import {
 } from '@mui/material';
 import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
 import ChevronRightIcon from '@mui/icons-material/ChevronRight';
+import CheckCircleIcon from '@mui/icons-material/CheckCircle';
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
+import ErrorIcon from '@mui/icons-material/Error';
+import FiberManualRecordIcon from '@mui/icons-material/FiberManualRecord';
 import UploadFileOutlinedIcon from '@mui/icons-material/UploadFileOutlined';
 import neteaseIcon from '../../assets/channel-icons/netease.ico';
 import sohuIcon from '../../assets/channel-icons/sohu.ico';
@@ -40,24 +45,31 @@ import {
   confirmPublishJob,
   completeMediaAccountBrowserLogin,
   createContent,
+  createContentGenerationRun,
   createKnowledgeAssetFromText,
   createKnowledgeBase,
   createMediaAccount,
+  createPublishJobRun,
   createPublishSchedule,
   fetchMediaAccountAuthStatus,
   fetchInstalledSkillPackages,
-  generateContent,
+  fetchContentGenerationRun,
   preparePublish,
-  runPublishJob,
   sendMediaAccountAuthAction,
   startMediaAccountAuth,
   startMediaAccountBrowserLogin,
+  streamContentGenerationRunEvents,
+  streamPublishJobRunEvents,
   uploadKnowledgeAsset,
 } from '../../api';
 import { DialogBaseProps, FormDialog, InfoRow, SelectField, VIPFeatureButton } from '../../components/common';
+import { WorkflowDrawer } from '../../components/WorkflowDrawer';
+import type { WorkflowState, WorkflowStep, WorkflowStepStatus } from '../../components/workflowModel';
 import type {
   Content,
+  ContentGenerationRunEvent,
   GenerationTrace,
+  GenerationTraceStep,
   InstalledSkillPackage,
   KnowledgeBase,
   MediaAccount,
@@ -65,6 +77,8 @@ import type {
   MediaPlatform,
   PreparedPost,
   PreparePublishResponse,
+  PublishJobRunEvent,
+  PublishJobRunStreamEvent,
   PublishScheduleFrequency,
   StartMediaAccountBrowserLoginResponse,
   StartMediaAccountAuthResponse,
@@ -74,25 +88,163 @@ import type {
 } from '../../types';
 import {
   defaultScheduleInputValue,
+  connectMethodLabel,
   isMarkdownPrompt,
   knowledgeBaseNames,
+  mediaAccountStatusLabel,
   platformName,
   splitGenerationKeywords,
   splitKeywords,
 } from '../../utils/formatters';
-import { MediaAccountLoginDialog } from './MediaAccountLoginDialog';
 
-const contentTypeOptions = [
-  { value: 'xiaohongshu_long_article', label: '小红书长文' },
-  { value: 'article', label: '通用长文章' },
-  { value: 'brief', label: '短文' },
-  { value: 'case_study', label: '案例稿' },
-  { value: 'product_intro', label: '产品介绍' },
+type KnowledgeScopeMode = 'auto' | 'selected' | 'none';
+
+type PlatformContentFormatOption = {
+  id: string;
+  label: string;
+  description: string;
+  publishFormatId: string;
+  capabilityFormat: string;
+  requiresImage?: boolean;
+};
+
+const publishWorkflowStageLabels: Record<string, string> = {
+  prepare_post: '准备发布稿',
+  validate_account: '校验发布账号',
+  start_publish_adapter: '启动发布适配器',
+  load_browser_profile: '加载浏览器登录态',
+  check_login_state: '检查账号登录态',
+  open_editor: '打开发布编辑器',
+  fill_content: '填写发布内容',
+  platform_precheck: '平台发布前校验',
+  submit_publish: '提交发布',
+  capture_result: '捕捉发布结果',
+  persist_result: '保存发布结果',
+  schedule_reconcile: '等待结果回流',
+  publish_failed: '发布执行失败',
+};
+
+const publishWorkflowStageOrder = [
+  'prepare_post',
+  'validate_account',
+  'start_publish_adapter',
+  'load_browser_profile',
+  'check_login_state',
+  'open_editor',
+  'fill_content',
+  'platform_precheck',
+  'submit_publish',
+  'capture_result',
+  'persist_result',
+  'schedule_reconcile',
 ];
 
 function knowledgeAssetFilename(title: string) {
   const normalized = title.trim().replace(/[\\/:*?"<>|]/g, '-');
   return `${normalized || 'knowledge-asset'}.md`;
+}
+
+function createPublishWorkflowState(platformNameValue: string): WorkflowState {
+  return {
+    open: true,
+    blocking: false,
+    title: '自动发布进度',
+    subtitle: `${platformNameValue || '媒体平台'}浏览器发布任务已启动`,
+    steps: publishWorkflowStageOrder.map((stage, index) => ({
+      id: stage,
+      label: publishWorkflowStageLabels[stage] ?? stage,
+      status: index === 0 ? 'running' : 'pending',
+      summary: index === 0 ? '正在提交发布执行请求。' : '等待前置节点完成。',
+      details: [],
+      warnings: [],
+    })),
+    warnings: [],
+  };
+}
+
+function publishWorkflowStatus(status: string): WorkflowStepStatus {
+  if (status === 'manual_required') {
+    return 'failed';
+  }
+  if (status === 'timeout' || status === 'canceled') {
+    return 'failed';
+  }
+  if (status === 'pending' || status === 'running' || status === 'succeeded' || status === 'failed' || status === 'skipped') {
+    return status;
+  }
+  return 'running';
+}
+
+function publishEventDetailLines(event: PublishJobRunEvent) {
+  const lines: string[] = [];
+  for (const [key, value] of Object.entries(event.details ?? {})) {
+    if (value === undefined || value === null || value === '') {
+      continue;
+    }
+    lines.push(`${key}: ${typeof value === 'object' ? JSON.stringify(value) : String(value)}`);
+  }
+  if (event.evidence?.pageUrl) {
+    lines.push(`页面: ${String(event.evidence.pageUrl)}`);
+  }
+  if (event.evidence?.screenshotPath) {
+    lines.push(`截图: ${String(event.evidence.screenshotPath)}`);
+  }
+  return lines.slice(0, 6);
+}
+
+function applyPublishWorkflowEvent(steps: WorkflowStep[], event: PublishJobRunEvent): WorkflowStep[] {
+  const id = event.nodeId || event.stage;
+  const existingIndex = steps.findIndex((step) => step.id === id);
+  const nextStatus = publishWorkflowStatus(event.status);
+  const warning =
+    event.status === 'manual_required'
+      ? event.message || event.errorMessage || '平台需要人工接管。'
+      : event.errorMessage || '';
+  if (existingIndex < 0) {
+    return [
+      ...steps,
+      {
+        id,
+        label: event.title || publishWorkflowStageLabels[id] || id,
+        status: nextStatus,
+        summary: event.message || event.title || '发布节点状态已更新。',
+        details: publishEventDetailLines(event),
+        warnings: warning ? [warning] : [],
+      },
+    ];
+  }
+  return steps.map((step, index) => {
+    if (index < existingIndex && step.status === 'pending') {
+      return { ...step, status: 'succeeded' };
+    }
+    if (index !== existingIndex) {
+      return step;
+    }
+    return {
+      ...step,
+      label: event.title || step.label,
+      status: nextStatus,
+      summary: event.message || step.summary,
+      details: publishEventDetailLines(event),
+      warnings: warning ? [warning] : [],
+    };
+  });
+}
+
+function applyPublishRunTerminal(steps: WorkflowStep[], streamEvent: PublishJobRunStreamEvent): WorkflowStep[] {
+  if (streamEvent.type === 'failed') {
+    const activeIndex = Math.max(0, steps.findIndex((step) => step.status === 'running' || step.status === 'pending'));
+    return steps.map((step, index) => ({
+      ...step,
+      status: index < activeIndex ? 'succeeded' : index === activeIndex ? 'failed' : step.status,
+      warnings: index === activeIndex && streamEvent.error ? [streamEvent.error] : step.warnings,
+    }));
+  }
+  const manualRequired = streamEvent.run?.status === 'manual_required';
+  return steps.map((step) => ({
+    ...step,
+    status: step.status === 'pending' || step.status === 'running' ? (manualRequired ? 'skipped' : 'succeeded') : step.status,
+  }));
 }
 
 function ComposerSection({ title, helper, children }: { title: string; helper?: string; children: ReactNode }) {
@@ -198,8 +350,122 @@ function ComposerMetaRow({ label, value }: { label: string; value: string }) {
   );
 }
 
-function generationContentTypeLabel(value: string) {
-  return contentTypeOptions.find((option) => option.value === value)?.label ?? value;
+function normalizeGenerationTrace(trace?: GenerationTrace | null): GenerationTrace {
+  return {
+    subscriptionTier: trace?.subscriptionTier ?? '',
+    pipeline: trace?.pipeline ?? { inputAnalysis: false, contentPlan: false, qualityCheck: false, rewriteRounds: 0 },
+    steps: trace?.steps ?? [],
+    warnings: trace?.warnings ?? [],
+    retrievedKnowledgeIds: trace?.retrievedKnowledgeIds ?? [],
+  };
+}
+
+function upsertGenerationTraceStep(trace: GenerationTrace, step: GenerationTraceStep): GenerationTrace {
+  const steps = trace.steps ?? [];
+  const nextSteps = steps.some((item) => item.id === step.id)
+    ? steps.map((item) => (item.id === step.id ? step : item))
+    : [...steps, step];
+  return {
+    ...trace,
+    steps: nextSteps,
+    warnings: collectGenerationTraceWarnings(nextSteps),
+  };
+}
+
+function collectGenerationTraceWarnings(steps: GenerationTraceStep[]) {
+  return Array.from(new Set(steps.flatMap((step) => step.warnings ?? []).filter(Boolean)));
+}
+
+function traceFromGenerationRunEvent(trace: GenerationTrace, event: ContentGenerationRunEvent): GenerationTrace {
+  if (event.trace) {
+    return normalizeGenerationTrace(event.trace);
+  }
+  if (event.step) {
+    return upsertGenerationTraceStep(trace, event.step);
+  }
+  return trace;
+}
+
+function enabledComposerPlatforms(data: WorkspaceData) {
+  return data.mediaPlatforms.filter((platform) => platform.enabled);
+}
+
+function defaultComposerPlatformId(data: WorkspaceData) {
+  const connectedAccount = data.mediaAccounts.find((account) => account.status === 'connected');
+  if (connectedAccount && data.mediaPlatforms.some((platform) => platform.id === connectedAccount.platformId && platform.enabled)) {
+    return connectedAccount.platformId;
+  }
+  return enabledComposerPlatforms(data)[0]?.id ?? '';
+}
+
+function defaultComposerAccountId(data: WorkspaceData, platformId: string) {
+  return data.mediaAccounts.find((account) => account.platformId === platformId && account.status === 'connected')?.id ?? '';
+}
+
+function platformContentFormatOptions(platform?: MediaPlatform): PlatformContentFormatOption[] {
+  if (!platform) {
+    return [];
+  }
+  const formats = platform.capabilities?.contentFormats?.length
+    ? platform.capabilities.contentFormats
+    : [platform.supportsArticle ? 'article' : '', platform.supportsImage ? 'image' : ''].filter(Boolean);
+  const options: PlatformContentFormatOption[] = [];
+  const add = (option: PlatformContentFormatOption) => {
+    if (!options.some((item) => item.id === option.id)) {
+      options.push(option);
+    }
+  };
+
+  if (platform.type === 'xiaohongshu') {
+    add({
+      id: 'xhs_long_article',
+      label: '长文',
+      description: '适合观点、教程、产品种草和清单式正文。',
+      publishFormatId: 'xiaohongshu_long_article',
+      capabilityFormat: 'article',
+    });
+    if (formats.includes('image')) {
+      add({
+        id: 'xhs_image_note',
+        label: '图文笔记',
+        description: '先生成图文笔记文案，图片素材后续进入发布包处理。',
+        publishFormatId: 'xiaohongshu_long_article',
+        capabilityFormat: 'image',
+        requiresImage: true,
+      });
+    }
+    return options;
+  }
+
+  if (formats.includes('article')) {
+    add({
+      id: `${platform.type}_article`,
+      label: '长文章',
+      description: '适合图文平台正文、资讯稿和知识型内容。',
+      publishFormatId: 'article',
+      capabilityFormat: 'article',
+    });
+  }
+  if (formats.includes('image')) {
+    add({
+      id: `${platform.type}_image`,
+      label: '图文稿',
+      description: '生成适合配图发布的标题、正文和话题。',
+      publishFormatId: 'article',
+      capabilityFormat: 'image',
+      requiresImage: true,
+    });
+  }
+  if (options.length === 0) {
+    add({
+      id: `${platform.type}_article`,
+      label: '通用长文章',
+      description: '使用通用文章结构生成草稿。',
+      publishFormatId: 'article',
+      capabilityFormat: 'article',
+    });
+  }
+  return options;
 }
 
 function summarizeKeywords(items: string[]) {
@@ -229,7 +495,7 @@ export function WorkspaceDialogs({
   selectedContentId: string;
   selectedMediaAccountId: string;
   onClose: () => void;
-  onCreated: (nextView?: ViewKey) => void;
+  onCreated: (nextView?: ViewKey, options?: { keepOpen?: boolean }) => void;
   onStartGenerationThinking: () => void;
   onGeneratedTrace: (trace: GenerationTrace) => void;
   onThinkingFailed: (message: string) => void;
@@ -262,14 +528,14 @@ export function WorkspaceDialogs({
         onClose={onClose}
         onCreated={() => onCreated('accounts')}
       />
-      <MediaAccountLoginDialog
+      <MediaAccountConnectDialog
         open={dialog === 'mediaAccountLogin'}
         token={token}
         workspaceId={workspaceId}
         account={selectedMediaAccount}
         platform={selectedMediaAccount ? data.mediaPlatforms.find((platform) => platform.id === selectedMediaAccount.platformId) ?? null : null}
         onClose={onClose}
-        onCreated={() => onCreated('accounts')}
+        onCreated={() => onCreated()}
       />
       <ContentDialog
         open={dialog === 'content'}
@@ -283,6 +549,7 @@ export function WorkspaceDialogs({
         open={dialog === 'generate'}
         token={token}
         workspaceId={workspaceId}
+        data={data}
         bases={data.knowledgeBases}
         onClose={onClose}
         onCreated={() => onCreated('contents')}
@@ -307,7 +574,7 @@ export function WorkspaceDialogs({
         data={data}
         selectedContentId={selectedContentId}
         onClose={onClose}
-        onCreated={() => onCreated('jobs')}
+        onCreated={(_, options) => onCreated('jobs', options)}
       />
     </>
   );
@@ -950,6 +1217,378 @@ function MediaAccountDialog({
   );
 }
 
+function MediaAccountConnectDialog({
+  account,
+  platform,
+  ...props
+}: DialogBaseProps & {
+  account: MediaAccount | null;
+  platform: MediaPlatform | null;
+}) {
+  const [connectedAccount, setConnectedAccount] = useState<MediaAccount | null>(null);
+  const [sessionId, setSessionId] = useState('');
+  const [qrScreenshotData, setQRScreenshotData] = useState('');
+  const [qrLoginUrl, setQRLoginUrl] = useState('');
+  const [authState, setAuthState] = useState<MediaAccountAuthState | null>(null);
+  const [phoneNumber, setPhoneNumber] = useState('');
+  const [captchaCode, setCaptchaCode] = useState('');
+  const [smsCode, setSMSCode] = useState('');
+  const [sessionReused, setSessionReused] = useState(false);
+  const [sessionRenewed, setSessionRenewed] = useState(false);
+  const [completed, setCompleted] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const autoStartedRef = useRef('');
+
+  const selectedMethod = mediaAccountConnectMethod(platform, account);
+  const methodUnlocks = selectedMethod?.unlocks ?? [];
+  const platformNameValue = platform?.name ?? '媒体平台';
+
+  useEffect(() => {
+    if (!props.open) {
+      autoStartedRef.current = '';
+      return;
+    }
+    setConnectedAccount(account);
+    setSessionId('');
+    setQRScreenshotData('');
+    setQRLoginUrl('');
+    setAuthState(null);
+    setPhoneNumber(account?.credentialMeta?.phoneNumber ?? '');
+    setCaptchaCode('');
+    setSMSCode('');
+    setSessionReused(false);
+    setSessionRenewed(false);
+    setCompleted(false);
+    setError(null);
+  }, [account, props.open]);
+
+  useEffect(() => {
+    if (!props.open || !account || !selectedMethod || selectedMethod.mode !== 'browser') {
+      return;
+    }
+    const autoStartKey = `${account.id}:${selectedMethod.id}:${account.credentialMeta?.loginSessionId ?? ''}`;
+    if (autoStartedRef.current === autoStartKey) {
+      return;
+    }
+    autoStartedRef.current = autoStartKey;
+    let cancelled = false;
+
+    const start = async () => {
+      setSubmitting(true);
+      setError(null);
+      try {
+        if (selectedMethod.type === 'qr_login') {
+          const response = await startMediaAccountBrowserLogin(props.token, props.workspaceId, account.id, {});
+          if (!cancelled) {
+            setConnectedAccount(response.account);
+            setSessionId(response.sessionId);
+            setQRScreenshotData(response.qrScreenshotData);
+            setQRLoginUrl(response.qrLoginUrl);
+            setSessionReused(Boolean(response.reused));
+            setSessionRenewed(Boolean(response.renewed));
+            if (response.account.status === 'connected') {
+              setCompleted(true);
+            }
+          }
+          return;
+        }
+        if (selectedMethod.type === 'phone_sms') {
+          const response = await startMediaAccountAuth(props.token, props.workspaceId, account.id);
+          if (!cancelled) {
+            setConnectedAccount(response.account);
+            setSessionId(response.sessionId);
+            setAuthState(response.state);
+            setSessionReused(Boolean(response.reused));
+            setSessionRenewed(Boolean(response.renewed));
+            setPhoneNumber((current) => response.account.credentialMeta?.phoneNumber ?? current);
+            if (response.account.status === 'connected' || response.state.status === 'connected') {
+              setCompleted(true);
+            }
+          }
+          return;
+        }
+        if (!cancelled) {
+          setCompleted(true);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : '恢复连接失败');
+        }
+      } finally {
+        if (!cancelled) {
+          setSubmitting(false);
+        }
+      }
+    };
+
+    void start();
+    return () => {
+      cancelled = true;
+    };
+  }, [account, props.open, props.token, props.workspaceId, selectedMethod]);
+
+  const startExistingConnection = async (targetAccount = connectedAccount, method = selectedMethod) => {
+    if (!targetAccount || !method) {
+      setError('请选择媒体账号和连接方式');
+      return;
+    }
+    if (method.type === 'qr_login') {
+      await startExistingQRConnection(targetAccount);
+      return;
+    }
+    if (method.type === 'phone_sms') {
+      await startExistingPhoneConnection(targetAccount);
+      return;
+    }
+    setCompleted(true);
+  };
+
+  const startExistingQRConnection = async (targetAccount = connectedAccount) => {
+    if (!targetAccount) {
+      setError('请选择媒体账号');
+      return;
+    }
+    setSubmitting(true);
+    setError(null);
+    try {
+      const response = await startMediaAccountBrowserLogin(props.token, props.workspaceId, targetAccount.id, {});
+      applyQRConnectionResponse(response);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '恢复扫码连接失败');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const startExistingPhoneConnection = async (targetAccount = connectedAccount) => {
+    if (!targetAccount) {
+      setError('请选择媒体账号');
+      return;
+    }
+    setSubmitting(true);
+    setError(null);
+    try {
+      const response = await startMediaAccountAuth(props.token, props.workspaceId, targetAccount.id);
+      applyInteractiveConnectionResponse(response);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '恢复手机号连接失败');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const refreshExistingPhoneConnection = async () => {
+    if (!connectedAccount) {
+      return;
+    }
+    setSubmitting(true);
+    setError(null);
+    try {
+      const response = await fetchMediaAccountAuthStatus(props.token, props.workspaceId, connectedAccount.id);
+      setConnectedAccount(response.account);
+      setAuthState(response.state);
+      if (response.account.status === 'connected' || response.state.status === 'connected') {
+        setCompleted(true);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '读取连接状态失败');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const sendExistingPhoneAction = async (action: string) => {
+    if (!connectedAccount || !sessionId) {
+      setError('请先启动连接会话');
+      return;
+    }
+    setSubmitting(true);
+    setError(null);
+    try {
+      const response = await sendMediaAccountAuthAction(props.token, props.workspaceId, connectedAccount.id, {
+        sessionId,
+        action,
+        phoneNumber: phoneNumber.trim(),
+        captchaCode: captchaCode.trim(),
+        smsCode: smsCode.trim(),
+      });
+      setConnectedAccount(response.account);
+      setAuthState(response.state);
+      if (response.account.status === 'connected' || response.state.status === 'connected') {
+        setCompleted(true);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '提交连接信息失败');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const completeExistingQRConnection = async () => {
+    if (!connectedAccount || !sessionId) {
+      setError('请先启动扫码连接');
+      return;
+    }
+    setSubmitting(true);
+    setError(null);
+    try {
+      const nextAccount = await completeMediaAccountBrowserLogin(props.token, props.workspaceId, connectedAccount.id, { sessionId });
+      setConnectedAccount(nextAccount);
+      setCompleted(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '确认扫码连接失败');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const finishConnection = () => {
+    props.onCreated();
+  };
+
+  const closeConnection = () => {
+    if (connectedAccount && (sessionId || completed)) {
+      props.onCreated();
+      return;
+    }
+    props.onClose();
+  };
+
+  const applyQRConnectionResponse = (response: StartMediaAccountBrowserLoginResponse) => {
+    setConnectedAccount(response.account);
+    setSessionId(response.sessionId);
+    setQRScreenshotData(response.qrScreenshotData);
+    setQRLoginUrl(response.qrLoginUrl);
+    setSessionReused(Boolean(response.reused));
+    setSessionRenewed(Boolean(response.renewed));
+    if (response.account.status === 'connected') {
+      setCompleted(true);
+    }
+  };
+
+  const applyInteractiveConnectionResponse = (response: StartMediaAccountAuthResponse) => {
+    setConnectedAccount(response.account);
+    setSessionId(response.sessionId);
+    setAuthState(response.state);
+    setSessionReused(Boolean(response.reused));
+    setSessionRenewed(Boolean(response.renewed));
+    setPhoneNumber(response.account.credentialMeta?.phoneNumber ?? phoneNumber);
+    if (response.account.status === 'connected' || response.state.status === 'connected') {
+      setCompleted(true);
+    }
+  };
+
+  const actionDisabled = submitting || !account || !selectedMethod || (Boolean(sessionId) && !completed);
+
+  return (
+    <Dialog open={props.open} onClose={submitting ? undefined : closeConnection} fullWidth maxWidth="lg">
+      <DialogTitle>恢复渠道账号连接</DialogTitle>
+      <DialogContent dividers>
+        <Stack spacing={2.5}>
+          {error && <Alert severity="error">{error}</Alert>}
+          {!account && <Alert severity="warning">请选择需要恢复连接的媒体账号。</Alert>}
+          {account && !selectedMethod && <Alert severity="warning">当前账号没有可用的浏览器连接方式，请检查渠道能力配置。</Alert>}
+
+          <Grid container spacing={2}>
+            <Grid size={{ xs: 12, md: 7 }}>
+              <Stack spacing={2}>
+                <Paper variant="outlined" sx={{ p: 2, borderRadius: 1 }}>
+                  <Stack spacing={1.5}>
+                    <Box>
+                      <Typography fontWeight={800}>{account?.name ?? '未选择账号'}</Typography>
+                      <Typography variant="body2" color="text.secondary">
+                        已创建的渠道账号会继续使用原浏览器 profile 和登录状态文件。
+                      </Typography>
+                    </Box>
+                    <Stack spacing={1}>
+                      <InfoRow label="渠道" value={platformNameValue} />
+                      <InfoRow label="连接方式" value={connectMethodLabel(platform, account?.connectMethodId, account?.loginMethod)} />
+                      <InfoRow label="账号状态" value={account ? mediaAccountStatusLabel(account.status) : '-'} />
+                      <InfoRow label="账号 ID" value={account?.id ?? '-'} />
+                    </Stack>
+                  </Stack>
+                </Paper>
+
+                <Paper variant="outlined" sx={{ p: 2, borderRadius: 1 }}>
+                  <Stack spacing={1.5}>
+                    <Typography fontWeight={800}>恢复策略</Typography>
+                    <Typography variant="body2" color="text.secondary">
+                      打开后优先恢复数据库中仍为 active 的登录会话；如果原会话不可用，后端会启动新的浏览器登录会话。
+                    </Typography>
+                    {selectedMethod && (
+                      <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap>
+                        <Chip size="small" label={connectMethodModeLabel(selectedMethod.mode)} color={selectedMethod.mode === 'browser' ? 'primary' : 'default'} />
+                        <Chip size="small" label={connectMethodTypeLabel(selectedMethod.type)} variant="outlined" />
+                        {selectedMethod.recommended && <Chip size="small" label="推荐" color="primary" />}
+                      </Stack>
+                    )}
+                    {selectedMethod?.notes && <Alert severity="info">{selectedMethod.notes}</Alert>}
+                  </Stack>
+                </Paper>
+              </Stack>
+            </Grid>
+
+            <Grid size={{ xs: 12, md: 5 }}>
+              <Paper variant="outlined" sx={{ p: 2, borderRadius: 1, height: '100%', bgcolor: '#F7F8FA' }}>
+                <ChannelConnectionPanel
+                  account={connectedAccount}
+                  authState={authState}
+                  completed={completed}
+                  method={selectedMethod}
+                  methodUnlocks={methodUnlocks}
+                  platformName={platformNameValue}
+                  qrLoginUrl={qrLoginUrl}
+                  qrScreenshotData={qrScreenshotData}
+                  sessionId={sessionId}
+                  sessionReused={sessionReused}
+                  sessionRenewed={sessionRenewed}
+                  submitting={submitting}
+                  phoneNumber={phoneNumber}
+                  captchaCode={captchaCode}
+                  smsCode={smsCode}
+                  onPhoneNumberChange={setPhoneNumber}
+                  onCaptchaCodeChange={setCaptchaCode}
+                  onSMSCodeChange={setSMSCode}
+                  onCompleteQR={completeExistingQRConnection}
+                  onRefreshQR={() => startExistingQRConnection()}
+                  onSubmitPhone={() => sendExistingPhoneAction('submit_phone')}
+                  onRefreshCaptcha={() => sendExistingPhoneAction('refresh_captcha')}
+                  onSubmitCaptcha={() => sendExistingPhoneAction('submit_captcha')}
+                  onSubmitSMSCode={() => sendExistingPhoneAction('submit_sms_code')}
+                  onRefreshStatus={refreshExistingPhoneConnection}
+                  onFinish={finishConnection}
+                />
+              </Paper>
+            </Grid>
+          </Grid>
+        </Stack>
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={closeConnection} disabled={submitting}>
+          取消
+        </Button>
+        <Button variant="contained" onClick={completed ? finishConnection : () => startExistingConnection()} disabled={actionDisabled}>
+          {completed ? '完成' : sessionId ? '连接进行中' : '恢复连接'}
+        </Button>
+      </DialogActions>
+    </Dialog>
+  );
+}
+
+function mediaAccountConnectMethod(platform: MediaPlatform | null, account: MediaAccount | null) {
+  const methods = platform?.capabilities?.connectMethods ?? [];
+  if (!account) {
+    return methods[0];
+  }
+  return (
+    methods.find((method) => method.id === account.connectMethodId) ??
+    methods.find((method) => method.type === 'qr_login' && account.loginMethod === 'qr') ??
+    methods.find((method) => method.type === 'phone_sms' && account.loginMethod === 'phone') ??
+    methods[0]
+  );
+}
+
 function defaultConnectMethodId(platform?: MediaPlatform) {
   const methods = platform?.capabilities?.connectMethods ?? [];
   return methods.find((method) => method.recommended)?.id ?? methods[0]?.id ?? '';
@@ -1116,11 +1755,22 @@ function ChannelConnectionSteps({
   qrReady: boolean;
 }) {
   const steps = channelConnectionSteps(method, account, authState, completed, submitting, qrReady);
+  const progressValue = channelConnectionProgress(steps);
   return (
-    <Stack spacing={1}>
+    <Stack spacing={1.15}>
+      <LinearProgress
+        variant="determinate"
+        value={progressValue}
+        sx={{
+          height: 6,
+          borderRadius: 999,
+          bgcolor: 'action.hover',
+          '& .MuiLinearProgress-bar': { borderRadius: 999 },
+        }}
+      />
       {steps.map((step) => (
         <Stack key={step.label} direction="row" alignItems="center" spacing={1}>
-          <Chip size="small" label={stepStatusLabel(step.status)} color={step.status === 'done' ? 'success' : step.status === 'active' ? 'primary' : 'default'} variant={step.status === 'wait' ? 'outlined' : 'filled'} />
+          <ChannelStepStatusIcon status={step.status} />
           <Typography variant="body2" color={step.status === 'wait' ? 'text.secondary' : 'text.primary'}>
             {step.label}
           </Typography>
@@ -1140,12 +1790,13 @@ function channelConnectionSteps(
 ) {
   const browserMethod = method.mode === 'browser';
   const sessionReady = Boolean(qrReady || authState || completed);
+  const failed = authState?.status === 'action_failed' || authState?.status === 'expired';
   return [
     { label: '保存账号名称和渠道资产', status: account ? 'done' : submitting ? 'active' : 'wait' },
     { label: browserMethod ? '启动连接会话' : '确认手动发布账号', status: !browserMethod && account ? 'done' : sessionReady ? 'done' : account || submitting ? 'active' : 'wait' },
-    { label: connectUserActionStepLabel(method, authState), status: completed ? 'done' : sessionReady ? 'active' : 'wait' },
+    { label: connectUserActionStepLabel(method, authState), status: completed ? 'done' : failed ? 'error' : sessionReady ? 'active' : 'wait' },
     { label: '保存连接状态', status: completed ? 'done' : 'wait' },
-  ] as Array<{ label: string; status: 'done' | 'active' | 'wait' }>;
+  ] as Array<{ label: string; status: ChannelConnectionStepStatus }>;
 }
 
 function connectUserActionStepLabel(method: MediaPlatformConnectMethod, authState: MediaAccountAuthState | null) {
@@ -1164,14 +1815,89 @@ function connectUserActionStepLabel(method: MediaPlatformConnectMethod, authStat
   return '确认连接方式';
 }
 
-function stepStatusLabel(value: 'done' | 'active' | 'wait') {
-  if (value === 'done') {
-    return '完成';
+type ChannelConnectionStepStatus = 'done' | 'active' | 'wait' | 'error';
+
+function channelConnectionProgress(steps: Array<{ status: ChannelConnectionStepStatus }>) {
+  if (steps.length === 0) {
+    return 0;
   }
-  if (value === 'active') {
-    return '进行中';
+  const completedUnits = steps.reduce((sum, step) => {
+    if (step.status === 'done') {
+      return sum + 1;
+    }
+    if (step.status === 'active') {
+      return sum + 0.55;
+    }
+    return sum;
+  }, 0);
+  return Math.min(100, Math.round((completedUnits / steps.length) * 100));
+}
+
+function ChannelStepStatusIcon({ status }: { status: ChannelConnectionStepStatus }) {
+  const commonSx = {
+    width: 24,
+    height: 24,
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  } as const;
+
+  if (status === 'done') {
+    return (
+      <Box sx={commonSx} aria-label="完成">
+        <CheckCircleIcon color="success" fontSize="small" />
+      </Box>
+    );
   }
-  return '等待';
+  if (status === 'active') {
+    return (
+      <Box sx={commonSx} aria-label="进行中">
+        <CircularProgress size={18} thickness={5} />
+      </Box>
+    );
+  }
+  if (status === 'error') {
+    return (
+      <Box sx={commonSx} aria-label="错误">
+        <ErrorIcon color="error" fontSize="small" />
+      </Box>
+    );
+  }
+  return <WaitingDotsIcon />;
+}
+
+function WaitingDotsIcon() {
+  return (
+    <Box
+      aria-label="等待中"
+      sx={{
+        width: 24,
+        height: 24,
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 0.25,
+        flexShrink: 0,
+        '@keyframes channelWaitDot': {
+          '0%, 80%, 100%': { opacity: 0.32, transform: 'translateY(0)' },
+          '40%': { opacity: 1, transform: 'translateY(-2px)' },
+        },
+      }}
+    >
+      {[0, 1, 2].map((index) => (
+        <FiberManualRecordIcon
+          key={index}
+          sx={{
+            fontSize: 6,
+            color: 'text.disabled',
+            animation: 'channelWaitDot 1.15s ease-in-out infinite',
+            animationDelay: `${index * 0.16}s`,
+          }}
+        />
+      ))}
+    </Box>
+  );
 }
 
 function ChannelQRSessionControls({
@@ -1518,33 +2244,65 @@ function ContentDialog({
 }
 
 function GenerateDialog({
+  data,
   bases,
   onStartGenerationThinking,
   onGeneratedTrace,
   onThinkingFailed,
   ...props
 }: DialogBaseProps & {
+  data: WorkspaceData;
   bases: KnowledgeBase[];
   onStartGenerationThinking: () => void;
   onGeneratedTrace: (trace: GenerationTrace) => void;
   onThinkingFailed: (message: string) => void;
 }) {
   const [keywords, setKeywords] = useState('内容营销, 增长');
-  const [contentType, setContentType] = useState('xiaohongshu_long_article');
+  const [platformId, setPlatformId] = useState('');
+  const [formatId, setFormatId] = useState('');
+  const [mediaAccountId, setMediaAccountId] = useState('');
+  const [knowledgeScopeMode, setKnowledgeScopeMode] = useState<KnowledgeScopeMode>('auto');
   const [knowledgeBaseIds, setKnowledgeBaseIds] = useState<string[]>([]);
   const [installedSkillPackages, setInstalledSkillPackages] = useState<InstalledSkillPackage[]>([]);
   const [skillPackageVersionId, setSkillPackageVersionId] = useState('');
   const [loadingSkillPackages, setLoadingSkillPackages] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const channelRailRef = useRef<HTMLDivElement | null>(null);
   const keywordItems = useMemo(() => splitGenerationKeywords(keywords), [keywords]);
+  const enabledPlatforms = useMemo(() => enabledComposerPlatforms(data), [data]);
+  const selectedPlatform = data.mediaPlatforms.find((platform) => platform.id === platformId);
+  const formatOptions = useMemo(() => platformContentFormatOptions(selectedPlatform), [selectedPlatform]);
+  const selectedFormat = formatOptions.find((item) => item.id === formatId) ?? formatOptions[0];
+  const platformAccounts = data.mediaAccounts.filter((account) => account.platformId === platformId);
+  const connectedPlatformAccounts = platformAccounts.filter((account) => account.status === 'connected');
+  const selectedAccount = platformAccounts.find((account) => account.id === mediaAccountId);
 
   useEffect(() => {
     if (props.open) {
-      setKnowledgeBaseIds(bases.map((base) => base.id));
+      const nextPlatformID = defaultComposerPlatformId(data);
+      const nextFormats = platformContentFormatOptions(data.mediaPlatforms.find((platform) => platform.id === nextPlatformID));
+      setPlatformId(nextPlatformID);
+      setFormatId(nextFormats[0]?.id ?? '');
+      setMediaAccountId(defaultComposerAccountId(data, nextPlatformID));
+      setKnowledgeScopeMode('auto');
+      setKnowledgeBaseIds([]);
       setError(null);
     }
-  }, [bases, props.open]);
+  }, [data, props.open]);
+
+  useEffect(() => {
+    if (!props.open || !selectedPlatform) {
+      return;
+    }
+    const nextFormats = platformContentFormatOptions(selectedPlatform);
+    if (!nextFormats.some((item) => item.id === formatId)) {
+      setFormatId(nextFormats[0]?.id ?? '');
+    }
+    if (mediaAccountId && !data.mediaAccounts.some((account) => account.id === mediaAccountId && account.platformId === selectedPlatform.id)) {
+      setMediaAccountId(defaultComposerAccountId(data, selectedPlatform.id));
+    }
+  }, [data, formatId, mediaAccountId, props.open, selectedPlatform]);
 
   useEffect(() => {
     if (!props.open) {
@@ -1590,15 +2348,53 @@ function GenerateDialog({
     onStartGenerationThinking();
     try {
       const keywordPrompt = isMarkdownPrompt(keywords) ? keywords.trim() : undefined;
-      const response = await generateContent(props.token, props.workspaceId, {
+      const payload = {
         keywords: values,
         keywordPrompt,
-        contentType,
-        knowledgeBaseIds,
-        publishFormatId: contentType,
+        contentType: selectedFormat?.publishFormatId ?? 'article',
+        platformId,
+        mediaAccountId: mediaAccountId || undefined,
+        knowledgeScope: {
+          mode: knowledgeScopeMode,
+          knowledgeBaseIds: knowledgeScopeMode === 'selected' ? knowledgeBaseIds : undefined,
+        },
+        knowledgeBaseIds: knowledgeScopeMode === 'selected' ? knowledgeBaseIds : undefined,
+        publishFormatId: selectedFormat?.publishFormatId ?? 'article',
         skillPackageVersionId: skillPackageVersionId || undefined,
+      };
+      const run = await createContentGenerationRun(props.token, props.workspaceId, payload);
+      let currentTrace = normalizeGenerationTrace(run.trace);
+      onGeneratedTrace(currentTrace);
+
+      let completed = false;
+      let streamFailure: string | null = null;
+      await streamContentGenerationRunEvents(props.token, props.workspaceId, run.runId, {
+        onEvent: (event) => {
+          currentTrace = traceFromGenerationRunEvent(currentTrace, event);
+          onGeneratedTrace(currentTrace);
+          if (event.type === 'done') {
+            completed = true;
+          }
+          if (event.type === 'failed') {
+            completed = true;
+            streamFailure = event.error || '生成失败';
+          }
+        },
       });
-      onGeneratedTrace(response.trace);
+      if (streamFailure) {
+        throw new Error(streamFailure);
+      }
+      if (!completed) {
+        const latest = await fetchContentGenerationRun(props.token, props.workspaceId, run.runId);
+        currentTrace = normalizeGenerationTrace(latest.trace);
+        onGeneratedTrace(currentTrace);
+        if (latest.status === 'failed') {
+          throw new Error(latest.error || '生成失败');
+        }
+        if (latest.status !== 'succeeded') {
+          throw new Error('生成事件流中断，请稍后刷新内容列表查看结果');
+        }
+      }
       props.onCreated();
     } catch (err) {
       const message = err instanceof Error ? err.message : '生成失败';
@@ -1615,7 +2411,14 @@ function GenerateDialog({
         selectedSkillPackage.version?.version ? ` / ${selectedSkillPackage.version.version}` : ''
       }`
     : '不使用技能包';
-  const selectedKnowledgeLabel = knowledgeBaseIds.length === 0 ? '全部知识库包' : knowledgeBaseNames(bases, knowledgeBaseIds);
+  const selectedKnowledgeLabel =
+    knowledgeScopeMode === 'none'
+      ? '不使用知识库'
+      : knowledgeScopeMode === 'auto'
+        ? '自动选择相关知识'
+        : knowledgeBaseIds.length === 0
+          ? '尚未选择知识库'
+          : knowledgeBaseNames(bases, knowledgeBaseIds);
 
   return (
     <Dialog
@@ -1631,44 +2434,98 @@ function GenerateDialog({
             关键词生成发布内容
           </Typography>
           <Typography variant="body2" color="text.secondary">
-            在左侧组织平台格式、知识库和关键词，右侧预览生成前的发布包检查。
+            先选择发布渠道和内容形态，再组织账号语境、知识上下文和创作素材。
           </Typography>
         </Stack>
       </DialogTitle>
       <DialogContent sx={{ bgcolor: '#F7F8FA' }}>
         <Stack spacing={2} sx={{ pt: 1 }}>
           {error && <Alert severity="error">{error}</Alert>}
+          {enabledPlatforms.length === 0 && <Alert severity="warning">当前系统没有启用可创作的媒体平台。</Alert>}
+          {selectedPlatform && connectedPlatformAccounts.length === 0 && (
+            <Alert severity="warning">{selectedPlatform.name} 暂无已连接账号，本次可生成草稿，但账号语境和后续自动发布会受限。</Alert>
+          )}
+          <Stack spacing={1}>
+            <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={1}>
+              <Typography fontWeight={800}>选择创作渠道</Typography>
+              <Stack direction="row" spacing={0.75}>
+                <Tooltip title="向左浏览渠道">
+                  <span>
+                    <IconButton size="small" onClick={() => scrollChannelRail(channelRailRef.current, -1)} disabled={enabledPlatforms.length <= 4}>
+                      <ChevronLeftIcon fontSize="small" />
+                    </IconButton>
+                  </span>
+                </Tooltip>
+                <Tooltip title="向右浏览渠道">
+                  <span>
+                    <IconButton size="small" onClick={() => scrollChannelRail(channelRailRef.current, 1)} disabled={enabledPlatforms.length <= 4}>
+                      <ChevronRightIcon fontSize="small" />
+                    </IconButton>
+                  </span>
+                </Tooltip>
+              </Stack>
+            </Stack>
+            <Box
+              ref={channelRailRef}
+              sx={{
+                display: 'flex',
+                gap: 1,
+                overflowX: 'auto',
+                scrollBehavior: 'smooth',
+                pb: 0.5,
+                scrollbarWidth: 'none',
+                '&::-webkit-scrollbar': { display: 'none' },
+              }}
+            >
+              {enabledPlatforms.map((platform) => (
+                <ChannelIconItem
+                  key={platform.id}
+                  platform={platform}
+                  selected={platform.id === platformId}
+                  onClick={() => {
+                    const nextFormats = platformContentFormatOptions(platform);
+                    setPlatformId(platform.id);
+                    setFormatId(nextFormats[0]?.id ?? '');
+                    setMediaAccountId(defaultComposerAccountId(data, platform.id));
+                  }}
+                />
+              ))}
+            </Box>
+          </Stack>
           <Grid container spacing={2} alignItems="stretch">
             <Grid size={{ xs: 12, md: 7 }}>
               <Stack spacing={2} sx={{ height: '100%' }}>
-                <ComposerSection title="平台与上下文" helper="选择生成时要使用的知识包、内容类型和可选创作技能。">
-                  <FormControl fullWidth>
-                    <InputLabel>知识库包上下文</InputLabel>
-                    <Select
-                      multiple
-                      label="知识库包上下文"
-                      value={knowledgeBaseIds}
-                      onChange={(event) => {
-                        const value = event.target.value;
-                        setKnowledgeBaseIds(typeof value === 'string' ? value.split(',') : value);
-                      }}
-                      renderValue={(selected) => (selected.length === 0 ? '全部知识库包' : knowledgeBaseNames(bases, selected))}
-                    >
-                      {bases.map((base) => (
-                        <MenuItem key={base.id} value={base.id}>
-                          <Checkbox checked={knowledgeBaseIds.includes(base.id)} />
-                          <ListItemText primary={base.name} />
-                        </MenuItem>
-                      ))}
-                    </Select>
-                  </FormControl>
+                <ComposerSection title="平台与形态" helper="内容类型由渠道能力决定，后续生成和发布包会按该形态适配。">
+                  <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+                    {formatOptions.map((format) => (
+                      <Button
+                        key={format.id}
+                        variant={format.id === selectedFormat?.id ? 'contained' : 'outlined'}
+                        onClick={() => setFormatId(format.id)}
+                        sx={{ justifyContent: 'flex-start' }}
+                      >
+                        {format.label}
+                      </Button>
+                    ))}
+                  </Stack>
+                  {selectedFormat && (
+                    <Alert severity={selectedFormat.requiresImage ? 'warning' : 'info'}>
+                      {selectedFormat.description}
+                    </Alert>
+                  )}
                   <Grid container spacing={1.5}>
                     <Grid size={{ xs: 12, sm: 6 }}>
                       <SelectField
-                        label="内容类型"
-                        value={contentType}
-                        onChange={setContentType}
-                        items={contentTypeOptions}
+                        label="账号语境"
+                        value={mediaAccountId}
+                        onChange={setMediaAccountId}
+                        items={[
+                          { value: '', label: connectedPlatformAccounts.length > 0 ? '不指定账号' : '暂无已连接账号' },
+                          ...connectedPlatformAccounts.map((account) => ({
+                            value: account.id,
+                            label: `${account.name} / ${mediaAccountStatusLabel(account.status)}`,
+                          })),
+                        ]}
                       />
                     </Grid>
                     <Grid size={{ xs: 12, sm: 6 }}>
@@ -1686,6 +2543,41 @@ function GenerateDialog({
                       />
                     </Grid>
                   </Grid>
+                </ComposerSection>
+
+                <ComposerSection title="知识上下文" helper="默认由系统在当前工作区自动选择相关知识；需要隔离品牌或产品时可限定范围。">
+                  <SelectField
+                    label="知识范围"
+                    value={knowledgeScopeMode}
+                    onChange={(value) => setKnowledgeScopeMode(value as KnowledgeScopeMode)}
+                    items={[
+                      { value: 'auto', label: '自动选择相关知识' },
+                      { value: 'selected', label: '限定知识库范围' },
+                      { value: 'none', label: '不使用知识库' },
+                    ]}
+                  />
+                  {knowledgeScopeMode === 'selected' && (
+                    <FormControl fullWidth>
+                      <InputLabel>知识库包</InputLabel>
+                      <Select
+                        multiple
+                        label="知识库包"
+                        value={knowledgeBaseIds}
+                        onChange={(event) => {
+                          const value = event.target.value;
+                          setKnowledgeBaseIds(typeof value === 'string' ? value.split(',') : value);
+                        }}
+                        renderValue={(selected) => (selected.length === 0 ? '尚未选择知识库' : knowledgeBaseNames(bases, selected))}
+                      >
+                        {bases.map((base) => (
+                          <MenuItem key={base.id} value={base.id}>
+                            <Checkbox checked={knowledgeBaseIds.includes(base.id)} />
+                            <ListItemText primary={base.name} />
+                          </MenuItem>
+                        ))}
+                      </Select>
+                    </FormControl>
+                  )}
                 </ComposerSection>
 
                 <ComposerSection title="关键词与素材" helper="可以输入逗号分隔关键词，也可以粘贴 Markdown 结构化提示。">
@@ -1710,26 +2602,37 @@ function GenerateDialog({
             </Grid>
 
             <Grid size={{ xs: 12, md: 5 }}>
-              <ComposerPreviewShell title="生成预览" subtitle="确认后会进入 AI 思考流程，并在完成后写入内容草稿。">
+              <ComposerPreviewShell title="创作上下文预览" subtitle="确认后会进入 AI 思考流程，并在完成后写入内容草稿。">
                 <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 1, bgcolor: 'background.paper', minWidth: 0 }}>
                   <Stack spacing={1.25}>
-                    <ComposerMetaRow label="内容类型" value={generationContentTypeLabel(contentType)} />
+                    <ComposerMetaRow label="渠道" value={selectedPlatform?.name ?? '未选择'} />
+                    <ComposerMetaRow label="内容形态" value={selectedFormat?.label ?? '未选择'} />
+                    <ComposerMetaRow label="账号语境" value={selectedAccount?.name ?? '不指定账号'} />
                     <ComposerMetaRow label="知识库" value={selectedKnowledgeLabel} />
                     <ComposerMetaRow label="技能包" value={selectedSkillPackageLabel} />
                     <ComposerMetaRow label="关键词" value={summarizeKeywords(keywordItems)} />
                   </Stack>
                 </Paper>
 
-                <ComposerSection title="生成检查" helper="提交前确认素材和输出方向。">
+                <ComposerSection title="流程节点产物" helper="主界面展示摘要，完整 trace 仍在右侧思考抽屉查看。">
                   <List dense disablePadding>
                     <ListItem disableGutters>
-                      <ListItemText primary="已选择发布内容格式" secondary={generationContentTypeLabel(contentType)} />
+                      <ListItemText primary="意图分析" secondary={`${selectedPlatform?.name ?? '目标平台'} / ${selectedFormat?.label ?? '内容形态'} / ${summarizeKeywords(keywordItems)}`} />
                     </ListItem>
                     <ListItem disableGutters>
                       <ListItemText
-                        primary="知识库检索范围"
-                        secondary={knowledgeBaseIds.length === 0 ? '使用工作区全部知识库包' : `${knowledgeBaseIds.length} 个知识库包`}
+                        primary="知识检索"
+                        secondary={
+                          knowledgeScopeMode === 'auto'
+                            ? '自动从工作区知识中选择相关片段'
+                            : knowledgeScopeMode === 'none'
+                              ? '本次不使用知识库片段'
+                              : `${knowledgeBaseIds.length} 个指定知识库包`
+                        }
                       />
+                    </ListItem>
+                    <ListItem disableGutters>
+                      <ListItemText primary="上下文卡片" secondary="生成后会在 AI 思考抽屉中展示意图、证据、约束和缺失信息。" />
                     </ListItem>
                     <ListItem disableGutters>
                       <ListItemText
@@ -1743,7 +2646,7 @@ function GenerateDialog({
                 {submitting ? (
                   <Alert severity="info">正在生成内容，右侧 AI 思考抽屉会同步展示生成过程。</Alert>
                 ) : (
-                  <Alert severity="info">生成结果会保存为内容草稿，可继续进入发布准备流程。</Alert>
+                  <Alert severity="info">生成结果会保存为内容草稿，并记录渠道、账号、知识范围和技能包归因。</Alert>
                 )}
               </ComposerPreviewShell>
             </Grid>
@@ -1754,7 +2657,7 @@ function GenerateDialog({
         <Button onClick={props.onClose} disabled={submitting}>
           取消
         </Button>
-        <Button onClick={submit} disabled={submitting} variant="contained">
+        <Button onClick={submit} disabled={submitting || !selectedPlatform || !selectedFormat || enabledPlatforms.length === 0} variant="contained">
           {submitting ? '生成中' : '生成草稿'}
         </Button>
       </DialogActions>
@@ -1870,29 +2773,53 @@ function PublishPrepareDialog({
   const [submitting, setSubmitting] = useState(false);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [publishWorkflow, setPublishWorkflow] = useState<WorkflowState>(() => ({
+    open: false,
+    blocking: false,
+    title: '',
+    subtitle: '',
+    steps: [],
+    warnings: [],
+  }));
+  const publishStreamAbortRef = useRef<AbortController | null>(null);
+  const wasOpenRef = useRef(false);
 
   useEffect(() => {
-    if (props.open) {
-      const requestedContent = data.contents.find((content) => content.id === selectedContentId);
-      setContentId(requestedContent?.id ?? data.contents[0]?.id ?? '');
-      setMediaAccountId(connectedAccounts[0]?.id ?? '');
-      setPrepared(null);
-      setPublishResult(undefined);
-      setPublishTitle('');
-      setPublishBody('');
-      setExternalUrl('');
-      setConfirmationMessage('');
-      setCopiedLabel('');
-      setError(null);
+    const wasOpen = wasOpenRef.current;
+    wasOpenRef.current = props.open;
+    if (!props.open || wasOpen) {
+      return;
+    }
+    const requestedContent = data.contents.find((content) => content.id === selectedContentId);
+    setContentId(requestedContent?.id ?? data.contents[0]?.id ?? '');
+    setMediaAccountId(connectedAccounts[0]?.id ?? '');
+    setPrepared(null);
+    setPublishResult(undefined);
+    setPublishTitle('');
+    setPublishBody('');
+    setExternalUrl('');
+    setConfirmationMessage('');
+    setCopiedLabel('');
+    setError(null);
+    if (!publishStreamAbortRef.current) {
+      publishStreamAbortRef.current = null;
+      setPublishWorkflow({ open: false, blocking: false, title: '', subtitle: '', steps: [], warnings: [] });
     }
   }, [connectedAccounts, data.contents, props.open, selectedContentId]);
+
+  useEffect(
+    () => () => {
+      publishStreamAbortRef.current?.abort();
+    },
+    [],
+  );
 
   const selectedContent = data.contents.find((content) => content.id === contentId);
   const selectedAccount = connectedAccounts.find((account) => account.id === mediaAccountId);
   const selectedPlatform = selectedAccount ? data.mediaPlatforms.find((platform) => platform.id === selectedAccount.platformId) : undefined;
   const selectedPlatformType = selectedPlatform?.type ?? '';
-  const canAutoPublish = prepared?.preparedPost.platformType === 'xiaohongshu';
-  const dialogTitle = canAutoPublish || selectedPlatformType === 'xiaohongshu' ? '发布小红书长文' : '准备媒体平台发布包';
+  const canAutoPublish = prepared ? ['xiaohongshu', 'netease', 'toutiao', 'sohu'].includes(prepared.preparedPost.platformType) : ['xiaohongshu', 'netease', 'toutiao', 'sohu'].includes(selectedPlatformType);
+  const dialogTitle = canAutoPublish ? `发布${selectedPlatform?.name ?? prepared?.preparedPost.platformName ?? '媒体平台'}内容` : '准备媒体平台发布包';
 
   const handlePrepare = async () => {
     if (!contentId || !mediaAccountId) {
@@ -1926,25 +2853,86 @@ function PublishPrepareDialog({
     }
     setRunning(true);
     setError(null);
+    const platformDisplayName = prepared.preparedPost.platformName || selectedPlatform?.name || '媒体平台';
+    publishStreamAbortRef.current?.abort();
+    const abortController = new AbortController();
+    publishStreamAbortRef.current = abortController;
+    setPublishWorkflow(createPublishWorkflowState(platformDisplayName));
     try {
       const preparedPost: PreparedPost = {
         ...prepared.preparedPost,
         title: publishTitle.trim(),
         body: publishBody.trim(),
         characterCount: publishBody.trim().length,
-        publishFormatId: 'xiaohongshu_long_article',
-        publishMode: 'long_article',
+        publishFormatId: prepared.preparedPost.publishFormatId || (selectedPlatformType === 'xiaohongshu' ? 'xiaohongshu_long_article' : 'article'),
+        publishMode: prepared.preparedPost.publishMode || (selectedPlatformType === 'xiaohongshu' ? 'long_article' : 'article'),
       };
-      const result = await runPublishJob(props.token, props.workspaceId, prepared.job.id, {
+      const runResponse = await createPublishJobRun(props.token, props.workspaceId, prepared.job.id, {
         preparedPost,
       });
-      setPrepared({ job: result.job, preparedPost: result.preparedPost, publishResult: result.publishResult });
-      setPublishResult(result.publishResult);
-      props.onCreated();
+      setPrepared({ job: runResponse.job, preparedPost: runResponse.preparedPost, publishResult: runResponse.publishResult });
+      setPublishResult(runResponse.publishResult);
+      if (runResponse.events) {
+        setPublishWorkflow((current) => ({
+          ...current,
+          steps: runResponse.events?.reduce((steps, event) => applyPublishWorkflowEvent(steps, event), current.steps) ?? current.steps,
+        }));
+      }
+      await streamPublishJobRunEvents(props.token, props.workspaceId, runResponse.run.id, {
+        signal: abortController.signal,
+        onEvent: (event) => {
+          if (event.event) {
+            setPublishWorkflow((current) => ({
+              ...current,
+              open: true,
+              subtitle: `${platformDisplayName}自动发布执行中`,
+              steps: applyPublishWorkflowEvent(current.steps, event.event!),
+            }));
+          }
+          if (event.type === 'done' || event.type === 'failed') {
+            setPublishWorkflow((current) => ({
+              ...current,
+              blocking: false,
+              subtitle: event.type === 'failed' ? `${platformDisplayName}自动发布失败` : `${platformDisplayName}自动发布已结束`,
+              steps: applyPublishRunTerminal(current.steps, event),
+              warnings: event.error ? [event.error] : current.warnings,
+            }));
+            if (event.job || event.publishResult) {
+              setPrepared((current) =>
+                current
+                  ? {
+                      job: event.job ?? current.job,
+                      preparedPost,
+                      publishResult: event.publishResult ?? current.publishResult,
+                    }
+                  : current,
+              );
+              if (event.publishResult) {
+                setPublishResult(event.publishResult);
+              }
+            }
+            props.onCreated(undefined, { keepOpen: true });
+          }
+        },
+      });
     } catch (err) {
-      setError(err instanceof Error ? err.message : '小红书浏览器发布失败');
+      if (!abortController.signal.aborted) {
+        const message = err instanceof Error ? err.message : '浏览器自动发布失败';
+        setError(message);
+        setPublishWorkflow((current) => ({
+          ...current,
+          open: true,
+          blocking: false,
+          subtitle: `${platformDisplayName}自动发布失败`,
+          steps: applyPublishRunTerminal(current.steps, { eventId: '', type: 'failed', error: message, createdAt: new Date().toISOString() }),
+          warnings: [message],
+        }));
+      }
     } finally {
       setRunning(false);
+      if (publishStreamAbortRef.current === abortController) {
+        publishStreamAbortRef.current = null;
+      }
     }
   };
 
@@ -1990,6 +2978,7 @@ function PublishPrepareDialog({
   };
 
   const busy = submitting || running;
+  const lockDialogClose = submitting;
   const previewPost = prepared
     ? {
         ...prepared.preparedPost,
@@ -2009,9 +2998,10 @@ function PublishPrepareDialog({
     : null;
 
   return (
+    <>
     <Dialog
       open={props.open}
-      onClose={busy ? undefined : props.onClose}
+      onClose={lockDialogClose ? undefined : props.onClose}
       fullWidth
       maxWidth="lg"
       PaperProps={{ sx: { borderRadius: 2, overflow: 'hidden' } }}
@@ -2150,8 +3140,8 @@ function PublishPrepareDialog({
         </Stack>
       </DialogContent>
       <DialogActions sx={{ px: 3, py: 2, bgcolor: 'background.paper' }}>
-        <Button onClick={props.onClose} disabled={busy}>
-          取消
+        <Button onClick={props.onClose} disabled={lockDialogClose}>
+          {running ? '关闭窗口' : '取消'}
         </Button>
         {!prepared && (
           <Button onClick={handlePrepare} disabled={busy || connectedAccounts.length === 0} variant="contained">
@@ -2160,7 +3150,7 @@ function PublishPrepareDialog({
         )}
         {prepared && canAutoPublish && (
           <Button onClick={handleRun} disabled={busy || !publishTitle.trim() || !publishBody.trim()} variant="contained">
-            确认发布
+            开始自动发布
           </Button>
         )}
         {prepared && !canAutoPublish && (
@@ -2170,6 +3160,12 @@ function PublishPrepareDialog({
         )}
       </DialogActions>
     </Dialog>
+    <WorkflowDrawer
+      state={publishWorkflow}
+      onClose={() => setPublishWorkflow((current) => ({ ...current, open: false, blocking: false }))}
+      emptyText="开始自动发布后，这里会显示浏览器发布链路。"
+    />
+    </>
   );
 }
 

@@ -970,6 +970,30 @@ export type GenerateContentResponse = {
   trace: GenerationTrace;
 };
 
+export type ContentGenerationRunStatus = 'queued' | 'running' | 'succeeded' | 'failed';
+
+export type ContentGenerationRunResponse = {
+  runId: string;
+  status: ContentGenerationRunStatus | string;
+  content?: Content;
+  trace: GenerationTrace;
+  error?: string;
+  createdAt: string;
+  updatedAt: string;
+  finishedAt?: string;
+};
+
+export type ContentGenerationRunEvent = {
+  eventId: string;
+  runId: string;
+  type: 'step' | 'done' | 'failed' | string;
+  step?: GenerationTraceStep;
+  trace?: GenerationTrace;
+  content?: Content;
+  error?: string;
+  createdAt: string;
+};
+
 export type GenerateCampaignCalendarItemContentResponse = {
   content: Content;
   trace: GenerationTrace;
@@ -1092,6 +1116,46 @@ export type PublishJob = {
   externalUrl: string;
   lastMessage: string;
   attributionMetadata: Record<string, unknown>;
+};
+
+export type PublishJobRunStatus = 'queued' | 'running' | 'succeeded' | 'manual_required' | 'failed' | 'timeout' | 'canceled';
+
+export type PublishJobRunEventStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped' | 'manual_required' | 'timeout' | 'canceled';
+
+export type PublishJobRun = {
+  id: string;
+  workspaceId: string;
+  jobId: string;
+  attempt: number;
+  status: PublishJobRunStatus;
+  preparedPost: Record<string, unknown>;
+  publishResult: Record<string, unknown>;
+  errorMessage: string;
+  createdBy: string;
+  startedAt?: string | null;
+  finishedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type PublishJobRunEvent = {
+  id: string;
+  workspaceId: string;
+  jobId: string;
+  runId: string;
+  stage: string;
+  nodeId: string;
+  status: PublishJobRunEventStatus;
+  title: string;
+  message: string;
+  details: Record<string, unknown>;
+  evidence: Record<string, unknown>;
+  errorCode: string;
+  errorMessage: string;
+  sequence: number;
+  startedAt?: string | null;
+  finishedAt?: string | null;
+  createdAt: string;
 };
 
 export type CampaignStatus = 'draft' | 'planned' | 'active' | 'paused' | 'completed' | 'archived';
@@ -1962,8 +2026,13 @@ export type GenerateContentPayload = {
   keywords: string[];
   keywordPrompt?: string;
   contentType: string;
+  platformId?: string;
   knowledgeBaseId?: string;
   knowledgeBaseIds?: string[];
+  knowledgeScope?: {
+    mode: 'auto' | 'selected' | 'none';
+    knowledgeBaseIds?: string[];
+  };
   publishFormatId?: string;
   mediaAccountId?: string;
   skillPackageVersionId?: string;
@@ -2232,6 +2301,25 @@ export type RunPublishJobResponse = {
   job: PublishJob;
   preparedPost: PreparedPost;
   publishResult: PublishResult;
+};
+
+export type PublishJobRunResponse = {
+  run: PublishJobRun;
+  job: PublishJob;
+  preparedPost: PreparedPost;
+  publishResult?: PublishResult;
+  events?: PublishJobRunEvent[];
+};
+
+export type PublishJobRunStreamEvent = {
+  eventId: string;
+  type: 'node' | 'done' | 'failed' | string;
+  run?: PublishJobRun;
+  job?: PublishJob;
+  event?: PublishJobRunEvent;
+  publishResult?: PublishResult;
+  error?: string;
+  createdAt: string;
 };
 
 export type CreateBrandAssetPayload = {

@@ -101,6 +101,7 @@ type ProductPageProps = {
   workspaceId: string;
   data: WorkspaceData;
   onChanged: () => void;
+  onLoginMediaAccount?: (accountId: string) => void;
 };
 
 type AsyncState<T> = {
@@ -1002,7 +1003,7 @@ function PlatformOverviewTab({
   );
 }
 
-export function MediaMatrixView({ token, workspaceId, data, onChanged }: ProductPageProps) {
+export function MediaMatrixView({ token, workspaceId, data, onChanged, onLoginMediaAccount }: ProductPageProps) {
   const [activeTab, setActiveTab] = useState<MatrixPlatformKey>('overview');
   const [selectedAccountId, setSelectedAccountId] = useState('');
   const [groupFilter, setGroupFilter] = useState('all');
@@ -1274,6 +1275,19 @@ export function MediaMatrixView({ token, workspaceId, data, onChanged }: Product
                             详情
                           </Button>
                         )}
+                        {account.status !== 'connected' && (
+                          <Button
+                            size="small"
+                            startIcon={<LoginOutlinedIcon />}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              onLoginMediaAccount?.(account.id);
+                            }}
+                            disabled={!onLoginMediaAccount}
+                          >
+                            授权
+                          </Button>
+                        )}
                         <Button size="small" startIcon={<AutorenewIcon />} onClick={() => void runSync(account.id)} disabled={syncingId === account.id}>
                           同步
                         </Button>
@@ -1399,7 +1413,12 @@ export function MediaMatrixView({ token, workspaceId, data, onChanged }: Product
           <Button startIcon={<AddIcon />} variant="contained">
             新增账号
           </Button>
-          <Button startIcon={<LoginOutlinedIcon />} variant="outlined" disabled={!selectedAccount || selectedAccount.status === 'connected'}>
+          <Button
+            startIcon={<LoginOutlinedIcon />}
+            variant="outlined"
+            onClick={() => selectedAccount && onLoginMediaAccount?.(selectedAccount.id)}
+            disabled={!selectedAccount || selectedAccount.status === 'connected' || !onLoginMediaAccount}
+          >
             账号授权
           </Button>
           <Button startIcon={<AutorenewIcon />} variant="outlined" onClick={() => selectedAccount && void runSync(selectedAccount.id)} disabled={!selectedAccount || syncingId === selectedAccount.id}>

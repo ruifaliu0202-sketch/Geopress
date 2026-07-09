@@ -159,6 +159,9 @@ deploy/
 - Xiaohongshu publish preparation, manual publish confirmation, and run-now publish job execution through the publisher interface.
 - NetEase, Toutiao, and Sohu have browser article publish adapters and platform-specific Playwright publish scripts wired through `internal/integration/browserplatform`.
 - Xiaohongshu browser publish success detection treats leaving the editor/settings screen after clicking publish as a submitted/published outcome.
+- Publish execution now has durable per-attempt run tracking through `publish_job_runs` and ordered node events through `publish_job_run_events`. `publish_jobs` remains the business queue item, `publish_schedules` remains the planned schedule, and `publish_results` remains the final platform result/provenance record.
+- Publish run events use explicit node status values: `pending`, `running`, `succeeded`, `failed`, `skipped`, `manual_required`, `timeout`, and `canceled`. Browser publishing scripts emit JSONL event envelopes that are persisted by the backend and streamed to the workspace UI.
+- Publish preparation starts a background run through the new run API and streams node updates into `WorkflowDrawer`; the page is no longer blocked until the browser worker returns. The drawer is the visible progress surface for account validation, browser profile loading, editor filling, platform checks, submission, result capture, and persistence.
 - Platform admin authorization.
 - Platform admin resource lists for users, workspaces, members, media platforms, tenant media accounts, platform knowledge bases, and platform knowledge items.
 - Platform admin create/update for media platforms and platform knowledge marketplace resources.
@@ -166,7 +169,7 @@ deploy/
 - Platform admin AI configuration includes generation provider/model/key, generation pipeline settings, embedding provider/model/dimensions, and a separate embedding API key. OpenAI-compatible generation keys and Gemini embedding keys are stored in `system_secrets` and only masked previews are returned.
 - PostgreSQL health check via `DATABASE_URL`.
 - PostgreSQL seed/save/read paths for demo workspace metadata and core business resources.
-- PostgreSQL migrations for users, sessions, subscription plans, AI token usage, system settings/secrets, workspaces, knowledge bases, legacy knowledge items, knowledge assets/chunks/tasks, chunk embeddings, platform knowledge resources, media platforms/accounts, media account login sessions, agent sessions/messages, campaign workflows/nodes/actions/artifacts, contents/versions, generation requests, publish schedules/jobs/results, and audit logs.
+- PostgreSQL migrations for users, sessions, subscription plans, AI token usage, system settings/secrets, workspaces, knowledge bases, legacy knowledge items, knowledge assets/chunks/tasks, chunk embeddings, platform knowledge resources, media platforms/accounts, media account login sessions, agent sessions/messages, campaign workflows/nodes/actions/artifacts, contents/versions, generation requests, publish schedules/jobs/runs/events/results, and audit logs.
 - Tenant workspace frontend is split into app shell, workspace views, workflow dialogs, common components, data tables, and utility formatters instead of keeping all workflow code in `App.tsx`.
 - Tenant workspace shell now uses a Buffer-inspired product layout: a collapsible desktop side menu, mobile drawer menu, center workspace content, right-side context rail, and a top shortcut area for workspace selection, refresh, guide restart, platform-admin entry, user identity, and logout.
 - The workspace console has a preference-driven MUI product theme with neutral SaaS surface tokens, subtle dimensional backgrounds, shadows, compact card/paper treatments, and selectable `sage`, `ocean`, and `plum` palettes persisted in localStorage.
@@ -260,6 +263,9 @@ Main workspace APIs:
 - `GET /api/publish-jobs`
 - `POST /api/publish/prepare`
 - `POST /api/publish-jobs/:jobId/run`
+- `POST /api/publish-jobs/:jobId/runs`
+- `GET /api/publish-runs/:runId`
+- `GET /api/publish-runs/:runId/events`
 - `POST /api/publish-jobs/:jobId/confirm`
 - `POST /api/agent-sessions`
 - `GET /api/agent-sessions/:sessionId`
@@ -501,12 +507,18 @@ Platform-specific login notes:
 - Prepared posts contain title, body, hashtags or platform keywords where applicable, copy blocks, checklist, warnings, character count, and prepared time.
 - `POST /api/publish/prepare` creates a manual publish job and optionally runs it immediately.
 - `POST /api/publish-jobs/:jobId/run` executes the current publisher path and records the returned external URL when available.
+- `POST /api/publish-jobs/:jobId/runs` creates a durable `publish_job_runs` attempt and starts asynchronous browser publishing.
+- `GET /api/publish-runs/:runId` returns the current run, including terminal status, prepared post, publish result, and error message.
+- `GET /api/publish-runs/:runId/events` streams Server-Sent Events for all persisted run node events, then continues with live events until the run reaches a terminal state.
 - `POST /api/publish-jobs/:jobId/confirm` lets an operator paste a manually published URL and mark the job/content as published.
+- Durable run nodes currently use this ordered execution shape: `prepare_post`, `validate_account`, `start_publish_adapter`, `load_browser_profile`, `check_login_state`, `open_editor`, `fill_content`, `platform_precheck`, `submit_publish`, `capture_result`, `persist_result`, and `schedule_reconcile`.
+- Browser script nodes emit JSONL envelopes with `type:"event"` for node progress and `type:"result"` for the final publish result. The Go adapters preserve backward compatibility with the older single JSON result output.
+- Frontend publish preparation uses `WorkflowDrawer` as the progress surface. Waiting states render animated ellipsis, running states render loading indicators, terminal success renders a check icon, terminal failure renders a red error icon, and the drawer shows simulated progress while real node events are arriving.
 - The Playwright publish worker records `publishOutcome.leftEditor=true` when the page leaves the Xiaohongshu editor/settings surface after clicking publish. The backend treats that signal as successful submission/publish instead of leaving the job as manual pending.
 - NetEase, Toutiao, and Sohu browser article publishing use `internal/integration/browserplatform.Publisher` plus `scripts/{platform}-browser-publish.mjs`; they should reuse the saved browser profile instead of calling private web APIs directly.
 - The shared browser article publish helper attaches network listeners before the final publish click, stores sanitized publish-response captures under runtime, infers a content `externalId` only from strong observed content ID candidates, and returns `publishIdentity`, `networkCapturePath`, and `networkCandidates` in the Go `PublishResult.RawResponse`. If no strong content ID is observed, keep the publish as submitted and rely on manual confirmation or later content reconciliation.
 - Sohu browser publishing uses the same pinned Sohu user agent as login so the creator console JS/CSS is not blocked by Sohu CDN/Chrome ORB behavior.
-- Robust cross-platform queueing, retries, and result reconciliation are still planned; current browser publishing keeps the manual confirmation fallback.
+- Browser publishing keeps the manual confirmation fallback for platform challenges, account relogin, missing strong external content IDs, and future reconciliation gaps.
 
 ## Media Matrix Product Notes
 
@@ -788,7 +800,7 @@ internal/integration
 - PDF/image OCR only has the OpenAI-compatible AI vision/document strategy. The mock provider does not fake OCR, and non-VIP or unconfigured OCR uploads will persist the asset but fail parsing.
 - OCR token/cost metadata is stored on knowledge asset metadata when available, but OCR usage is not yet folded into `ai_token_usage_events` and monthly token accounting.
 - Knowledge asset AI enhancement uses an in-process async worker/queue; Redis or another durable queue is still recommended for production-grade retries, worker recovery, and rate limits.
-- Publish execution has browser-based paths for Xiaohongshu plus article platform adapters for NetEase, Toutiao, and Sohu, but robust cross-platform queueing, retries, and external result reconciliation are still planned.
+- Publish execution has durable run/event visibility and browser-based paths for Xiaohongshu, NetEase, Toutiao, and Sohu. Redis-backed worker queues, retry orchestration, and full external result reconciliation are still recommended production hardening items.
 - Sohu phone/SMS login can detect slider or risk-control interruptions, but fully remote manual resolution still needs a visible browser delivery mechanism such as VNC/noVNC in production.
 - Admin delete operations are not implemented yet.
 - Bundle size is larger after adding `react-admin`; code splitting can be added later.

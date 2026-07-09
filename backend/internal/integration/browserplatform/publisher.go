@@ -1,11 +1,13 @@
 package browserplatform
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -145,7 +147,7 @@ func (p Publisher) Publish(ctx context.Context, req publisher.PublishRequest) (p
 		args = append(args, "--chrome-path", chromePath)
 	}
 
-	out, err := p.run(ctx, args...)
+	out, err := p.run(ctx, req.EventSink, args...)
 	if err != nil {
 		return publisher.PublishResult{}, err
 	}
@@ -194,6 +196,20 @@ type browserPublishResult struct {
 	RawStatus      map[string]any `json:"rawStatus"`
 }
 
+type browserPublishEnvelope struct {
+	Type         string                `json:"type"`
+	Stage        string                `json:"stage"`
+	NodeID       string                `json:"nodeId"`
+	Status       string                `json:"status"`
+	Title        string                `json:"title"`
+	Message      string                `json:"message"`
+	Details      map[string]any        `json:"details"`
+	Evidence     map[string]any        `json:"evidence"`
+	ErrorCode    string                `json:"errorCode"`
+	ErrorMessage string                `json:"errorMessage"`
+	Result       *browserPublishResult `json:"result"`
+}
+
 func BrowserProfileMetadata(account model.MediaAccount, workspaceID string) (string, string) {
 	profileDir := ""
 	stateFile := ""
@@ -225,7 +241,7 @@ func RuntimeBrowserProfilePath(workspaceID, accountID string) string {
 	return filepath.Join(root, "runtime", "browser-profiles", workspaceID, accountID)
 }
 
-func (p Publisher) run(ctx context.Context, args ...string) ([]byte, error) {
+func (p Publisher) run(ctx context.Context, eventSink publisher.PublishEventSink, args ...string) ([]byte, error) {
 	timeout := p.ActionTimeout
 	if timeout <= 0 {
 		timeout = 3 * time.Minute
@@ -240,19 +256,92 @@ func (p Publisher) run(ctx context.Context, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(runCtx, nodeBin, args...)
 	cmd.Env = os.Environ()
 
-	var stdout bytes.Buffer
 	var stderr bytes.Buffer
-	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
 
-	if err := cmd.Run(); err != nil {
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	out, readErr := collectBrowserPublishOutput(stdout, eventSink)
+	if err := cmd.Wait(); err != nil {
 		message := strings.TrimSpace(stderr.String())
 		if message == "" {
 			message = err.Error()
 		}
 		return nil, fmt.Errorf("%s browser publish failed: %s", p.config.PlatformType, message)
 	}
-	return bytes.TrimSpace(stdout.Bytes()), nil
+	if readErr != nil {
+		return nil, readErr
+	}
+	return out, nil
+}
+
+func collectBrowserPublishOutput(stdout io.Reader, eventSink publisher.PublishEventSink) ([]byte, error) {
+	scanner := bufio.NewScanner(stdout)
+	scanner.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
+	var lastJSON []byte
+	var raw bytes.Buffer
+	for scanner.Scan() {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		raw.Write(line)
+		raw.WriteByte('\n')
+		var envelope browserPublishEnvelope
+		if err := json.Unmarshal(line, &envelope); err == nil && envelope.Type != "" {
+			if envelope.Type == "event" {
+				emitBrowserPublishEvent(envelope, eventSink)
+				continue
+			}
+			if envelope.Type == "result" && envelope.Result != nil {
+				resultBytes, err := json.Marshal(envelope.Result)
+				if err != nil {
+					return nil, err
+				}
+				lastJSON = resultBytes
+				continue
+			}
+		}
+		lastJSON = append(lastJSON[:0], line...)
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	if len(lastJSON) > 0 {
+		return bytes.TrimSpace(lastJSON), nil
+	}
+	return bytes.TrimSpace(raw.Bytes()), nil
+}
+
+func emitBrowserPublishEvent(envelope browserPublishEnvelope, eventSink publisher.PublishEventSink) {
+	if eventSink == nil {
+		return
+	}
+	status := publisher.PublishEventStatus(envelope.Status)
+	if status == "" {
+		status = publisher.PublishEventRunning
+	}
+	stage := strings.TrimSpace(envelope.Stage)
+	nodeID := strings.TrimSpace(envelope.NodeID)
+	if nodeID == "" {
+		nodeID = stage
+	}
+	eventSink(publisher.PublishEvent{
+		Stage:        stage,
+		NodeID:       nodeID,
+		Status:       status,
+		Title:        envelope.Title,
+		Message:      envelope.Message,
+		Details:      envelope.Details,
+		Evidence:     envelope.Evidence,
+		ErrorCode:    envelope.ErrorCode,
+		ErrorMessage: envelope.ErrorMessage,
+	})
 }
 
 func (p Publisher) scriptPath() string {

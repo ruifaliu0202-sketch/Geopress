@@ -133,6 +133,69 @@ func TestMediaMatrixMetricListsReturnEmptyArrays(t *testing.T) {
 	}
 }
 
+func TestDeleteMediaAccountRemovesUnreferencedAccount(t *testing.T) {
+	router := testWorkspaceRouter()
+	account := createXiaohongshuAccount(t, router)
+
+	deleteReq := httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/media-accounts/%s", account.ID), nil)
+	setWorkspaceHeaders(deleteReq)
+	deleteRec := httptest.NewRecorder()
+	router.ServeHTTP(deleteRec, deleteReq)
+	if deleteRec.Code != http.StatusNoContent {
+		t.Fatalf("delete status = %d, want %d, body = %s", deleteRec.Code, http.StatusNoContent, deleteRec.Body.String())
+	}
+
+	listReq := httptest.NewRequest(http.MethodGet, "/api/media-accounts", nil)
+	setWorkspaceHeaders(listReq)
+	listRec := httptest.NewRecorder()
+	router.ServeHTTP(listRec, listReq)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("list status = %d, want %d, body = %s", listRec.Code, http.StatusOK, listRec.Body.String())
+	}
+
+	var response struct {
+		Items []model.MediaAccount `json:"items"`
+	}
+	if err := json.Unmarshal(listRec.Body.Bytes(), &response); err != nil {
+		t.Fatalf("unmarshal list response: %v", err)
+	}
+	for _, item := range response.Items {
+		if item.ID == account.ID {
+			t.Fatalf("deleted account still listed: %#v", item)
+		}
+	}
+}
+
+func TestDeleteMediaAccountRejectsLinkedPublishRecords(t *testing.T) {
+	router := testWorkspaceRouter()
+	account := createXiaohongshuAccount(t, router)
+
+	scheduleBody := bytes.NewBufferString(fmt.Sprintf(`{
+		"name": "删除保护测试",
+		"contentId": "cnt_2001",
+		"mediaAccountId": %q,
+		"frequency": "once"
+	}`, account.ID))
+	scheduleReq := httptest.NewRequest(http.MethodPost, "/api/publish-schedules", scheduleBody)
+	setWorkspaceJSONHeaders(scheduleReq)
+	scheduleRec := httptest.NewRecorder()
+	router.ServeHTTP(scheduleRec, scheduleReq)
+	if scheduleRec.Code != http.StatusCreated {
+		t.Fatalf("create schedule status = %d, want %d, body = %s", scheduleRec.Code, http.StatusCreated, scheduleRec.Body.String())
+	}
+
+	deleteReq := httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/media-accounts/%s", account.ID), nil)
+	setWorkspaceHeaders(deleteReq)
+	deleteRec := httptest.NewRecorder()
+	router.ServeHTTP(deleteRec, deleteReq)
+	if deleteRec.Code != http.StatusConflict {
+		t.Fatalf("delete status = %d, want %d, body = %s", deleteRec.Code, http.StatusConflict, deleteRec.Body.String())
+	}
+	if !strings.Contains(deleteRec.Body.String(), "publish_schedules") || !strings.Contains(deleteRec.Body.String(), "publish_jobs") {
+		t.Fatalf("delete conflict body should include publish blockers, body = %s", deleteRec.Body.String())
+	}
+}
+
 func TestCreateMediaAccountSyncJobRecordsQueuedRequest(t *testing.T) {
 	router := testWorkspaceRouter()
 	body := bytes.NewBufferString(`{
@@ -4772,6 +4835,95 @@ func TestGenerateContentExcludesUnclassifiedAssetWhenBaseSelected(t *testing.T) 
 	}
 }
 
+func TestGenerateContentKnowledgeScopeNoneSkipsRetrieval(t *testing.T) {
+	router, handler := testWorkspaceRouterWithHandler()
+	now := time.Now().UTC()
+
+	handler.mu.Lock()
+	handler.knowledgeAssets = append(handler.knowledgeAssets, model.KnowledgeAsset{
+		ID:               "kba_generation_scope_none",
+		WorkspaceID:      "wks_acme",
+		KnowledgeBaseIDs: []string{"kb_brand"},
+		Title:            "不应检索素材",
+		Status:           "ready",
+		UpdatedAt:        now,
+	})
+	handler.knowledgeChunks = append(handler.knowledgeChunks, model.KnowledgeChunk{
+		ID:               "kbc_generation_scope_none_001",
+		AssetID:          "kba_generation_scope_none",
+		WorkspaceID:      "wks_acme",
+		KnowledgeBaseIDs: []string{"kb_brand"},
+		Title:            "不应命中的内容营销片段",
+		Content:          "即使关键词匹配，none 模式也不应该检索知识库。",
+		SearchText:       "内容营销 none scope",
+		Tags:             []string{"内容营销"},
+		Metadata:         map[string]any{"type": "asset_chunk"},
+		Enabled:          true,
+		UpdatedAt:        now,
+	})
+	handler.mu.Unlock()
+
+	body := bytes.NewBufferString(`{
+		"keywords": ["内容营销"],
+		"contentType": "article",
+		"knowledgeScope": {"mode": "none"},
+		"platformId": "plt_xiaohongshu",
+		"mediaAccountId": "acc_xhs_acme"
+	}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/contents/generate", body)
+	req.Header.Set("Authorization", "Bearer demo-token")
+	req.Header.Set("X-Workspace-ID", "wks_acme")
+	req.Header.Set("Content-Type", "application/json")
+
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("generate none scope status = %d, want %d, body = %s", rec.Code, http.StatusCreated, rec.Body.String())
+	}
+
+	var response struct {
+		Content model.Content      `json:"content"`
+		Trace   ai.GenerationTrace `json:"trace"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatalf("unmarshal generated response: %v", err)
+	}
+	if len(response.Trace.RetrievedIDs) != 0 {
+		t.Fatalf("trace retrieved ids = %#v, want none", response.Trace.RetrievedIDs)
+	}
+	if response.Content.AttributedMediaAccountID != "acc_xhs_acme" {
+		t.Fatalf("attributed account = %q, want acc_xhs_acme", response.Content.AttributedMediaAccountID)
+	}
+	if response.Content.AttributionMetadata["knowledgeScopeMode"] != "none" {
+		t.Fatalf("metadata knowledgeScopeMode = %#v, want none", response.Content.AttributionMetadata["knowledgeScopeMode"])
+	}
+	if response.Content.AttributionMetadata["platformId"] != "plt_xiaohongshu" {
+		t.Fatalf("metadata platformId = %#v, want plt_xiaohongshu", response.Content.AttributionMetadata["platformId"])
+	}
+}
+
+func TestGenerateContentRejectsAccountPlatformMismatch(t *testing.T) {
+	router := testWorkspaceRouter()
+
+	body := bytes.NewBufferString(`{
+		"keywords": ["内容营销"],
+		"contentType": "article",
+		"knowledgeScope": {"mode": "auto"},
+		"platformId": "plt_toutiao",
+		"mediaAccountId": "acc_xhs_acme"
+	}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/contents/generate", body)
+	req.Header.Set("Authorization", "Bearer demo-token")
+	req.Header.Set("X-Workspace-ID", "wks_acme")
+	req.Header.Set("Content-Type", "application/json")
+
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("generate mismatch status = %d, want %d, body = %s", rec.Code, http.StatusBadRequest, rec.Body.String())
+	}
+}
+
 func TestGenerateContentDoesNotFallbackToLegacyKnowledgeItems(t *testing.T) {
 	router, handler := testWorkspaceRouterWithHandler()
 	now := time.Now().UTC()
@@ -4911,6 +5063,67 @@ func TestGenerateContentTraceUsesVIPPipeline(t *testing.T) {
 	}
 	if !traceHasStep(response.Trace, ai.GenerationStageQualityCheck, "succeeded") || !traceHasStep(response.Trace, ai.GenerationStageRewrite, "succeeded") {
 		t.Fatalf("expected quality check and rewrite steps: %#v", response.Trace.Steps)
+	}
+}
+
+func TestContentGenerationRunStreamsStepEvents(t *testing.T) {
+	router := testWorkspaceRouter()
+	body := bytes.NewBufferString(`{
+		"keywords": ["内容营销"],
+		"contentType": "article",
+		"knowledgeBaseIds": ["kb_personal"]
+	}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/contents/generation-runs", body)
+	setWorkspaceJSONHeaders(req)
+
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("run create status = %d, want %d, body = %s", rec.Code, http.StatusAccepted, rec.Body.String())
+	}
+
+	var created contentGenerationRunResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("unmarshal run response: %v", err)
+	}
+	if created.RunID == "" || created.Status != contentGenerationRunQueued {
+		t.Fatalf("unexpected created run response: %#v", created)
+	}
+
+	var finished contentGenerationRunResponse
+	for attempt := 0; attempt < 50; attempt++ {
+		getReq := httptest.NewRequest(http.MethodGet, "/api/contents/generation-runs/"+created.RunID, nil)
+		setWorkspaceHeaders(getReq)
+		getRec := httptest.NewRecorder()
+		router.ServeHTTP(getRec, getReq)
+		if getRec.Code != http.StatusOK {
+			t.Fatalf("run get status = %d, want %d, body = %s", getRec.Code, http.StatusOK, getRec.Body.String())
+		}
+		if err := json.Unmarshal(getRec.Body.Bytes(), &finished); err != nil {
+			t.Fatalf("unmarshal run snapshot: %v", err)
+		}
+		if finished.Status == contentGenerationRunSucceeded {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if finished.Status != contentGenerationRunSucceeded || finished.Content == nil {
+		t.Fatalf("run did not finish successfully: %#v", finished)
+	}
+	if !traceHasStep(finished.Trace, ai.GenerationStageDraft, "succeeded") || !traceHasStep(finished.Trace, ai.GenerationStagePersist, "succeeded") {
+		t.Fatalf("run trace missing expected steps: %#v", finished.Trace.Steps)
+	}
+
+	streamReq := httptest.NewRequest(http.MethodGet, "/api/contents/generation-runs/"+created.RunID+"/events", nil)
+	setWorkspaceHeaders(streamReq)
+	streamRec := httptest.NewRecorder()
+	router.ServeHTTP(streamRec, streamReq)
+	if streamRec.Code != http.StatusOK {
+		t.Fatalf("stream status = %d, want %d, body = %s", streamRec.Code, http.StatusOK, streamRec.Body.String())
+	}
+	bodyText := streamRec.Body.String()
+	if !strings.Contains(bodyText, "event: step") || !strings.Contains(bodyText, `"status":"running"`) || !strings.Contains(bodyText, "event: done") {
+		t.Fatalf("stream should replay running step events and done event, body = %s", bodyText)
 	}
 }
 
@@ -5428,6 +5641,93 @@ func TestPublishResultSucceededTreatsLeftEditorAsSubmitted(t *testing.T) {
 	}
 }
 
+func TestPublishJobRunStreamsBrowserEvents(t *testing.T) {
+	router, handler := testWorkspaceRouterWithHandler()
+	scriptPath := filepath.Join(t.TempDir(), "publish-run-events.mjs")
+	if err := os.WriteFile(scriptPath, []byte(`#!/usr/bin/env node
+console.log(JSON.stringify({type:"event",stage:"fill_content",nodeId:"fill_content",status:"running",title:"填写发布内容",message:"正在填写标题和正文",details:{titleLength:4}}));
+console.log(JSON.stringify({type:"event",stage:"fill_content",nodeId:"fill_content",status:"succeeded",title:"填写发布内容",message:"标题和正文已填写"}));
+console.log(JSON.stringify({type:"result",result:{status:"published",message:"测试发布完成",externalId:"note_test_1",externalUrl:"https://example.com/note_test_1",pageUrl:"https://example.com/editor",rawStatus:{publishOutcome:{leftEditor:true}}}}));
+`), 0o755); err != nil {
+		t.Fatalf("write script: %v", err)
+	}
+	t.Setenv("GEOPRESS_XHS_BROWSER_PUBLISH_SCRIPT", scriptPath)
+
+	handler.mu.Lock()
+	for index := range handler.accounts {
+		if handler.accounts[index].ID == "acc_xhs_personal" {
+			handler.accounts[index].Status = "connected"
+			handler.accounts[index].CredentialMeta = map[string]string{"browserProfile": t.TempDir()}
+		}
+	}
+	handler.mu.Unlock()
+
+	prepareReq := httptest.NewRequest(http.MethodPost, "/api/publish/prepare", bytes.NewBufferString(`{
+		"contentId": "cnt_2001",
+		"mediaAccountId": "acc_xhs_personal",
+		"publishFormatId": "xiaohongshu_long_article"
+	}`))
+	setWorkspaceJSONHeaders(prepareReq)
+	prepareRec := httptest.NewRecorder()
+	router.ServeHTTP(prepareRec, prepareReq)
+	if prepareRec.Code != http.StatusCreated {
+		t.Fatalf("prepare status = %d, want %d, body = %s", prepareRec.Code, http.StatusCreated, prepareRec.Body.String())
+	}
+	var prepared struct {
+		Job          model.PublishJob        `json:"job"`
+		PreparedPost publishing.PreparedPost `json:"preparedPost"`
+	}
+	if err := json.Unmarshal(prepareRec.Body.Bytes(), &prepared); err != nil {
+		t.Fatalf("unmarshal prepare response: %v", err)
+	}
+
+	runBody, err := json.Marshal(map[string]any{"preparedPost": prepared.PreparedPost})
+	if err != nil {
+		t.Fatalf("marshal run body: %v", err)
+	}
+	runReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/publish-jobs/%s/runs", prepared.Job.ID), bytes.NewReader(runBody))
+	setWorkspaceJSONHeaders(runReq)
+	runRec := httptest.NewRecorder()
+	router.ServeHTTP(runRec, runReq)
+	if runRec.Code != http.StatusAccepted {
+		t.Fatalf("run status = %d, want %d, body = %s", runRec.Code, http.StatusAccepted, runRec.Body.String())
+	}
+	var runResponse publishJobRunResponse
+	if err := json.Unmarshal(runRec.Body.Bytes(), &runResponse); err != nil {
+		t.Fatalf("unmarshal run response: %v", err)
+	}
+	if runResponse.Run.ID == "" {
+		t.Fatal("expected publish run id")
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		loaded, found, err := handler.publishJobRunByID(context.Background(), "wks_personal", runResponse.Run.ID)
+		if err != nil {
+			t.Fatalf("load run: %v", err)
+		}
+		if found && loaded.Status == model.PublishJobRunSucceeded {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	streamReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/publish-runs/%s/events", runResponse.Run.ID), nil)
+	setWorkspaceHeaders(streamReq)
+	streamRec := httptest.NewRecorder()
+	router.ServeHTTP(streamRec, streamReq)
+	if streamRec.Code != http.StatusOK {
+		t.Fatalf("stream status = %d, want %d, body = %s", streamRec.Code, http.StatusOK, streamRec.Body.String())
+	}
+	body := streamRec.Body.String()
+	if !strings.Contains(body, `"nodeId":"fill_content"`) {
+		t.Fatalf("stream should include fill_content event, body = %s", body)
+	}
+	if !strings.Contains(body, `"type":"done"`) {
+		t.Fatalf("stream should include terminal done event, body = %s", body)
+	}
+}
+
 func TestXiaohongshuBrowserLoginFlow(t *testing.T) {
 	router := testWorkspaceRouter()
 	account := createXiaohongshuAccount(t, router)
@@ -5632,6 +5932,45 @@ func TestSohuPhoneSMSInteractiveLoginStartReusesActiveSession(t *testing.T) {
 		t.Fatalf("second state status = %q, want phone_required", second.State.Status)
 	}
 	assertLoginLeaseForSession(t, browserplatform.BrowserLoginLeaseFile(browserProfilePath("wks_personal", account.ID)), second.SessionID)
+}
+
+func TestSohuPhoneSMSInteractiveLoginStatusReturnsFinalizedAccount(t *testing.T) {
+	router, handler := testWorkspaceRouterWithHandler()
+	handler.interactiveLoginForPlatform = func(platformType string) (interactiveLoginService, bool) {
+		if platformType != platformTypeSohu {
+			return nil, false
+		}
+		return fakeConnectedInteractiveLoginService{}, true
+	}
+
+	account := createSohuPhoneAccount(t, router)
+	start := startSohuPhoneAuthForTest(t, router, account.ID)
+	if start.SessionID == "" {
+		t.Fatal("expected started auth session")
+	}
+
+	req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/media-accounts/%s/auth/status", account.ID), nil)
+	req.Header.Set("Authorization", "Bearer demo-token")
+	req.Header.Set("X-Workspace-ID", "wks_personal")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status response code = %d, want %d, body = %s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+
+	var response struct {
+		Account model.MediaAccount                    `json:"account"`
+		State   browserplatform.InteractiveLoginState `json:"state"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatalf("unmarshal status response: %v", err)
+	}
+	if response.State.Status != "connected" {
+		t.Fatalf("state status = %q, want connected", response.State.Status)
+	}
+	if response.Account.Status != "connected" {
+		t.Fatalf("account status = %q, want connected", response.Account.Status)
+	}
 }
 
 func TestMediaAuthStrategyRegistryResolvesQRBrowserOnlyForBrowserAuthorization(t *testing.T) {
@@ -6336,5 +6675,29 @@ func (fakeInteractiveLoginService) Action(_ context.Context, profileDir string, 
 		Warnings:              []string{},
 		LastCheckedAt:         time.Now().UTC().Format(time.RFC3339),
 		LastCommandID:         req.Action,
+	}, true, nil
+}
+
+type fakeConnectedInteractiveLoginService struct {
+	fakeInteractiveLoginService
+}
+
+func (fakeConnectedInteractiveLoginService) State(_ context.Context, sessionID string, profileDir string, stateFile string, commandFile string) (browserplatform.InteractiveLoginState, bool, error) {
+	return browserplatform.InteractiveLoginState{
+		SessionID:      sessionID,
+		Platform:       platformTypeSohu,
+		LoginURL:       "https://mp.sohu.com/mpfe/v4/login",
+		PageURL:        "https://mp.sohu.com/mpfe/v4/login",
+		ProfileDir:     profileDir,
+		StateFile:      stateFile,
+		CommandFile:    commandFile,
+		LeaseFile:      browserplatform.BrowserLoginLeaseFile(profileDir),
+		Status:         "connected",
+		Message:        "搜狐号账号已成功连接",
+		LoggedIn:       true,
+		AllowedActions: []string{},
+		Warnings:       []string{},
+		LastCheckedAt:  time.Now().UTC().Format(time.RFC3339),
+		CompletedAt:    time.Now().UTC().Format(time.RFC3339),
 	}, true, nil
 }

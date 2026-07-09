@@ -15,6 +15,8 @@ import {
   Typography,
 } from '@mui/material';
 import CloseIcon from '@mui/icons-material/Close';
+import CheckCircleIcon from '@mui/icons-material/CheckCircle';
+import CancelIcon from '@mui/icons-material/Cancel';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import type { WorkflowState } from './workflowModel';
 import {
@@ -147,22 +149,52 @@ function WorkflowScanBar({ compact = false }: { compact?: boolean }) {
 }
 
 function WorkflowStatusDot({ status }: { status: string }) {
-  const color = status === 'succeeded' ? 'success.main' : status === 'failed' ? 'error.main' : status === 'running' ? 'primary.main' : 'text.disabled';
+  if (status === 'running') {
+    return <CircularProgress size={18} thickness={5} sx={{ flex: '0 0 auto', color: 'primary.main' }} />;
+  }
+  if (status === 'succeeded') {
+    return <CheckCircleIcon sx={{ width: 18, height: 18, flex: '0 0 auto', color: 'success.main' }} />;
+  }
+  if (status === 'failed') {
+    return <CancelIcon sx={{ width: 18, height: 18, flex: '0 0 auto', color: 'error.main' }} />;
+  }
+  if (status === 'pending') {
+    return <WaitingDots />;
+  }
+  const color = status === 'skipped' ? 'warning.main' : 'text.disabled';
   return (
     <Box
       sx={{
-        width: 12,
-        height: 12,
+        width: 14,
+        height: 14,
         borderRadius: '50%',
         bgcolor: color,
         flex: '0 0 auto',
-        boxShadow: status === 'running' ? '0 0 0 0 rgba(25, 118, 210, 0.5)' : 'none',
-        animation: status === 'running' ? 'geopress-workflow-pulse 1.25s ease-out infinite' : 'none',
-        '@keyframes geopress-workflow-pulse': {
-          '0%': { boxShadow: '0 0 0 0 rgba(25, 118, 210, 0.45)' },
-          '100%': { boxShadow: '0 0 0 9px rgba(25, 118, 210, 0)' },
-        },
       }}
     />
+  );
+}
+
+function WaitingDots() {
+  return (
+    <Stack direction="row" spacing={0.35} sx={{ width: 18, flex: '0 0 auto', alignItems: 'center', justifyContent: 'center' }}>
+      {[0, 1, 2].map((index) => (
+        <Box
+          key={index}
+          sx={{
+            width: 3.5,
+            height: 3.5,
+            borderRadius: '50%',
+            bgcolor: 'text.disabled',
+            animation: 'geopress-workflow-waiting 1s ease-in-out infinite',
+            animationDelay: `${index * 0.16}s`,
+            '@keyframes geopress-workflow-waiting': {
+              '0%, 80%, 100%': { opacity: 0.35, transform: 'translateY(0)' },
+              '40%': { opacity: 1, transform: 'translateY(-2px)' },
+            },
+          }}
+        />
+      ))}
+    </Stack>
   );
 }
