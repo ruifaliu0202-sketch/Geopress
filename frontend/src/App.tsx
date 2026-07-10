@@ -974,6 +974,8 @@ function App({
           open={Boolean(generatedContentDetail)}
           content={generatedContentDetail}
           data={workspace}
+          token={token}
+          workspaceId={workspaceId}
           onClose={() => setGeneratedContentDetail(null)}
           onPreparePublish={(contentId) => {
             setGeneratedContentDetail(null);

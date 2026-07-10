@@ -936,6 +936,50 @@ export type Content = {
   updatedAt: string;
 };
 
+export type ContentVariantStatus = 'draft' | 'review' | 'ready' | 'scheduled' | 'published' | 'failed' | 'archived';
+
+export type ContentVariant = {
+  id: string;
+  workspaceId: string;
+  masterContentId: string;
+  platformId: string;
+  publishFormatId: string;
+  mediaAccountId: string;
+  title: string;
+  summary: string;
+  body: string;
+  keywords: string[];
+  status: ContentVariantStatus;
+  source: string;
+  generationRequestId: string;
+  generationRunId: string;
+  provenance: Record<string, unknown>;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type ContentVariantTarget = {
+  platformId: string;
+  publishFormatId: string;
+  mediaAccountId?: string;
+};
+
+export type GenerateContentVariantsPayload = {
+  targets: ContentVariantTarget[];
+};
+
+export type ContentVariantGenerationOutcome = {
+  target: ContentVariantTarget;
+  status: 'created' | 'reused' | 'failed';
+  variant?: ContentVariant;
+  error?: string;
+};
+
+export type GenerateContentVariantsResponse = {
+  masterContentId: string;
+  outcomes: ContentVariantGenerationOutcome[];
+};
+
 export type GenerationPipelinePlan = {
   inputAnalysis: boolean;
   contentPlan: boolean;

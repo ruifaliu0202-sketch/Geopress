@@ -12,10 +12,11 @@ import (
 )
 
 const (
-	ProviderMock   = "mock"
-	ProviderOpenAI = "openai"
-	ProviderGemini = "gemini"
-	PromptVersion  = "content-generation-v1"
+	ProviderMock         = "mock"
+	ProviderOpenAI       = "openai"
+	ProviderGemini       = "gemini"
+	PromptVersion        = "content-generation-v1"
+	VariantPromptVersion = "content-variant-generation-v1"
 
 	CampaignPlanDraftPromptVersion              = "campaign-plan-draft-v1"
 	CampaignGoalBriefPromptVersion              = "campaign-goal-brief-v1"
@@ -148,6 +149,26 @@ type GenerateRequest struct {
 	PublishFormat    PublishFormat
 	KnowledgeChunks  []KnowledgeChunk
 	Campaign         *CampaignGenerationContext
+	MasterContent    *MasterContentContext
+	VariantTarget    *VariantTargetContext
+}
+
+// MasterContentContext 是渠道变体生成时唯一可扩写的事实源；目标渠道只改变表达，不扩大事实边界。
+type MasterContentContext struct {
+	ID       string   `json:"id"`
+	Title    string   `json:"title"`
+	Summary  string   `json:"summary"`
+	Body     string   `json:"body"`
+	Keywords []string `json:"keywords"`
+	Source   string   `json:"source"`
+}
+
+type VariantTargetContext struct {
+	PlatformID       string `json:"platformId"`
+	PlatformType     string `json:"platformType"`
+	PlatformName     string `json:"platformName"`
+	MediaAccountID   string `json:"mediaAccountId,omitempty"`
+	MediaAccountName string `json:"mediaAccountName,omitempty"`
 }
 
 type CampaignGenerationContext struct {

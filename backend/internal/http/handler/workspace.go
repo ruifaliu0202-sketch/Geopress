@@ -99,6 +99,7 @@ type WorkspaceHandler struct {
 	reportPackages               []model.ReportPackage
 	strategyRecommendations      []model.StrategyRecommendation
 	contentVariantService        service.ContentVariantService
+	variantGenerationService     service.ContentVariantGenerationService
 	userSessions                 map[string]string
 	browserLogin                 xiaohongshu.BrowserLoginService
 	interactiveLoginForPlatform  func(platformType string) (interactiveLoginService, bool)
@@ -1024,6 +1025,7 @@ func (h *WorkspaceHandler) Register(router gin.IRouter, auth gin.HandlerFunc) {
 	protected.POST("/contents", h.CreateContent)
 	protected.GET("/contents/:contentId/variants", h.ListContentVariants)
 	protected.POST("/contents/:contentId/variants", h.CreateContentVariant)
+	protected.POST("/contents/:contentId/variant-generations", h.GenerateContentVariants)
 	protected.GET("/content-variants/:variantId", h.GetContentVariant)
 	protected.POST("/contents/generation-runs", h.CreateContentGenerationRun)
 	protected.GET("/contents/generation-runs/:runId", h.GetContentGenerationRun)

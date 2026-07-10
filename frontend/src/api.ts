@@ -8,6 +8,9 @@ import type {
   CompleteOnboardingResponse,
   ComplianceCheck,
   Content,
+  ContentVariant,
+  GenerateContentVariantsPayload,
+  GenerateContentVariantsResponse,
   ContentMetric,
   CreateAgencyClientRelationPayload,
   CreateApprovalWorkflowPayload,
@@ -260,7 +263,7 @@ export async function registerUser(payload: RegisterPayload): Promise<LoginRespo
 
 export async function fetchSubscriptionPlans(token: string, workspaceId: string): Promise<SubscriptionPlan[]> {
   const response = await request<ListResponse<SubscriptionPlan>>('/subscription-plans', token, workspaceId);
-  return response.items;
+  return Array.isArray(response.items) ? response.items : [];
 }
 
 export async function completeOnboarding(
@@ -833,6 +836,44 @@ export async function createContent(
     method: 'POST',
     body: JSON.stringify(payload),
   });
+}
+
+export async function fetchContentVariants(
+  token: string,
+  workspaceId: string,
+  contentId: string,
+): Promise<ContentVariant[]> {
+  const response = await request<ListResponse<ContentVariant>>(
+    `/contents/${encodeURIComponent(contentId)}/variants`,
+    token,
+    workspaceId,
+  );
+  return response.items;
+}
+
+export async function fetchContentVariant(
+  token: string,
+  workspaceId: string,
+  variantId: string,
+): Promise<ContentVariant> {
+  return request<ContentVariant>(`/content-variants/${encodeURIComponent(variantId)}`, token, workspaceId);
+}
+
+export async function generateContentVariants(
+  token: string,
+  workspaceId: string,
+  contentId: string,
+  payload: GenerateContentVariantsPayload,
+): Promise<GenerateContentVariantsResponse> {
+  return request<GenerateContentVariantsResponse>(
+    `/contents/${encodeURIComponent(contentId)}/variant-generations`,
+    token,
+    workspaceId,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
 }
 
 export async function generateContent(

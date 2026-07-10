@@ -22,6 +22,7 @@ import (
 	publishing "geopress/backend/internal/integration/publisher"
 	"geopress/backend/internal/integration/xiaohongshu"
 	"geopress/backend/internal/model"
+	"geopress/backend/internal/service"
 
 	"github.com/gin-gonic/gin"
 	"golang.org/x/crypto/bcrypt"
@@ -5196,6 +5197,112 @@ func TestContentVariantRejectsTargetMismatches(t *testing.T) {
 				t.Fatalf("status = %d, want %d, body = %s", rec.Code, test.wantStatus, rec.Body.String())
 			}
 		})
+	}
+}
+
+func TestGenerateContentVariantsCreatesDistinctCopiesReusesTargetsAndReportsPartialFailures(t *testing.T) {
+	router, handler := testWorkspaceRouterWithHandler()
+	body := `{
+		"targets":[
+			{"platformId":"plt_xiaohongshu","publishFormatId":"xiaohongshu_long_article","mediaAccountId":"acc_xhs_personal"},
+			{"platformId":"plt_xiaohongshu","publishFormatId":"xiaohongshu_image_note"},
+			{"platformId":"plt_netease","publishFormatId":"article","mediaAccountId":"acc_xhs_personal"}
+		]
+	}`
+	req := httptest.NewRequest(http.MethodPost, "/api/contents/cnt_2001/variant-generations", bytes.NewBufferString(body))
+	setWorkspaceJSONHeaders(req)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("generate variants status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var response contentVariantGenerationResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatalf("unmarshal variant generation response: %v", err)
+	}
+	if response.MasterContentID != "cnt_2001" || len(response.Outcomes) != 3 {
+		t.Fatalf("unexpected response: %#v", response)
+	}
+	if response.Outcomes[0].Status != "created" || response.Outcomes[0].Variant == nil || response.Outcomes[1].Status != "created" || response.Outcomes[1].Variant == nil {
+		t.Fatalf("expected two created outcomes: %#v", response.Outcomes)
+	}
+	if response.Outcomes[2].Status != "failed" || !strings.Contains(response.Outcomes[2].Error, "does not belong") {
+		t.Fatalf("expected clear account mismatch outcome: %#v", response.Outcomes[2])
+	}
+	masterBody := "这是一篇个人工作区示例内容。"
+	longVariant := response.Outcomes[0].Variant
+	imageVariant := response.Outcomes[1].Variant
+	if longVariant.Body == imageVariant.Body || longVariant.Body == masterBody || imageVariant.Body == masterBody {
+		t.Fatalf("channel copies were not independently adapted: long=%q image=%q", longVariant.Body, imageVariant.Body)
+	}
+	if longVariant.GenerationRequestID == "" || imageVariant.GenerationRequestID == "" || longVariant.GenerationRequestID == imageVariant.GenerationRequestID {
+		t.Fatalf("each target must own a generation request: long=%#v image=%#v", longVariant, imageVariant)
+	}
+	if imageVariant.Provenance["publishingCapability"] != ai.PublishingCapabilityManual || longVariant.Provenance["masterContentId"] != "cnt_2001" {
+		t.Fatalf("variant provenance missing format/master facts: long=%#v image=%#v", longVariant.Provenance, imageVariant.Provenance)
+	}
+
+	retryBody := `{"targets":[
+		{"platformId":"plt_xiaohongshu","publishFormatId":"xiaohongshu_long_article","mediaAccountId":"acc_xhs_personal"},
+		{"platformId":"plt_xiaohongshu","publishFormatId":"xiaohongshu_image_note"}
+	]}`
+	retryReq := httptest.NewRequest(http.MethodPost, "/api/contents/cnt_2001/variant-generations", bytes.NewBufferString(retryBody))
+	setWorkspaceJSONHeaders(retryReq)
+	retryRec := httptest.NewRecorder()
+	router.ServeHTTP(retryRec, retryReq)
+	var retried contentVariantGenerationResponse
+	if retryRec.Code != http.StatusOK || json.Unmarshal(retryRec.Body.Bytes(), &retried) != nil || len(retried.Outcomes) != 2 {
+		t.Fatalf("retry response status=%d body=%s", retryRec.Code, retryRec.Body.String())
+	}
+	if retried.Outcomes[0].Status != "reused" || retried.Outcomes[1].Status != "reused" || retried.Outcomes[0].Variant.ID != longVariant.ID || retried.Outcomes[1].Variant.ID != imageVariant.ID {
+		t.Fatalf("retry must reuse target variants: %#v", retried.Outcomes)
+	}
+
+	handler.mu.RLock()
+	master, _ := handler.contentByID("wks_personal", "cnt_2001")
+	generatedRequests := 0
+	for _, item := range handler.generations {
+		if item.ContentID == "cnt_2001" && item.AttributionMetadata["generationMode"] == "channel_variant" {
+			generatedRequests++
+		}
+	}
+	handler.mu.RUnlock()
+	if master.Body != masterBody || generatedRequests != 2 {
+		t.Fatalf("canonical or generation count changed unexpectedly: master=%#v generatedRequests=%d", master, generatedRequests)
+	}
+}
+
+func TestGenerateContentVariantsRejectsCrossWorkspaceMasterBeforeGeneration(t *testing.T) {
+	router, handler := testWorkspaceRouterWithHandler()
+	req := httptest.NewRequest(http.MethodPost, "/api/contents/cnt_1001/variant-generations", bytes.NewBufferString(`{"targets":[{"platformId":"plt_xiaohongshu","publishFormatId":"xiaohongshu_long_article"}]}`))
+	setWorkspaceJSONHeaders(req)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("cross workspace master status = %d, want %d, body = %s", rec.Code, http.StatusNotFound, rec.Body.String())
+	}
+	handler.mu.RLock()
+	variantCount := len(handler.contentVariants)
+	handler.mu.RUnlock()
+	if variantCount != 0 {
+		t.Fatalf("cross workspace request created %d variants", variantCount)
+	}
+}
+
+func TestContentVariantGenerationSourceIgnoresPriorVariantRequests(t *testing.T) {
+	_, handler := testWorkspaceRouterWithHandler()
+	now := time.Now().UTC()
+	handler.mu.Lock()
+	handler.generations = append(handler.generations,
+		model.GenerationRequest{ID: "gen_master_source", WorkspaceID: "wks_personal", ContentID: "cnt_2001", Status: "succeeded", CreatedAt: now.Add(-time.Hour), AttributionMetadata: map[string]any{}},
+		model.GenerationRequest{ID: "gen_prior_variant", WorkspaceID: "wks_personal", ContentID: "cnt_2001", Status: "succeeded", CreatedAt: now, AttributionMetadata: map[string]any{"generationMode": "channel_variant"}},
+	)
+	handler.mu.Unlock()
+	dependencies := handler.contentVariantGenerationDependencies(service.ContentVariantGenerationCommand{
+		WorkspaceID: "wks_personal", UserID: "usr_demo", MasterContentID: "cnt_2001",
+	})
+	if dependencies.SourceGenerationRequest == nil || dependencies.SourceGenerationRequest.ID != "gen_master_source" {
+		t.Fatalf("source generation = %#v, want canonical master generation", dependencies.SourceGenerationRequest)
 	}
 }
 

@@ -596,7 +596,10 @@ func (db *DB) SaveGenerationRequest(ctx context.Context, item model.GenerationRe
 	if db == nil || db.conn == nil {
 		return nil
 	}
+	return saveGenerationRequest(ctx, db.conn, item)
+}
 
+func saveGenerationRequest(ctx context.Context, queryer repository.Queryer, item model.GenerationRequest) error {
 	prompt := jsonString(item.Prompt)
 	rawOutput := jsonString(item.RawOutput)
 	parsedOutput := jsonString(item.ParsedOutput)
@@ -609,7 +612,7 @@ func (db *DB) SaveGenerationRequest(ctx context.Context, item model.GenerationRe
 		return err
 	}
 
-	_, err = db.conn.ExecContext(ctx, `
+	_, err = queryer.ExecContext(ctx, `
 		INSERT INTO generation_requests (
 			id,
 			workspace_id,

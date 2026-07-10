@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"geopress/backend/internal/model"
+	"geopress/backend/internal/repository"
 
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -23,6 +24,35 @@ func (db *DB) SaveContentVariant(ctx context.Context, item model.ContentVariant)
 	if db == nil || db.conn == nil {
 		return nil
 	}
+	return saveContentVariant(ctx, db.conn, item)
+}
+
+func (db *DB) SaveGeneratedContentVariant(ctx context.Context, generation model.GenerationRequest, variant model.ContentVariant) error {
+	if db == nil || db.conn == nil {
+		return nil
+	}
+	tx, err := db.conn.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin generated content variant transaction: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	// 生成日志与渠道变体必须同成同败，避免计费/审计有记录但用户看不到对应变体。
+	if err := saveGenerationRequest(ctx, tx, generation); err != nil {
+		return fmt.Errorf("save generated content variant request: %w", err)
+	}
+	if err := saveContentVariant(ctx, tx, variant); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit generated content variant transaction: %w", err)
+	}
+	return nil
+}
+
+func saveContentVariant(ctx context.Context, queryer repository.Queryer, item model.ContentVariant) error {
 	now := time.Now().UTC()
 	if item.CreatedAt.IsZero() {
 		item.CreatedAt = now
@@ -34,7 +64,7 @@ func (db *DB) SaveContentVariant(ctx context.Context, item model.ContentVariant)
 	if err != nil {
 		return fmt.Errorf("marshal content variant provenance: %w", err)
 	}
-	_, err = db.conn.ExecContext(ctx, `
+	_, err = queryer.ExecContext(ctx, `
 		INSERT INTO content_variants (
 			id, workspace_id, master_content_id, platform_id, publish_format_id, media_account_id,
 			title, summary, body, keywords, status, source,
@@ -87,6 +117,31 @@ func (db *DB) ContentVariantByID(ctx context.Context, workspaceID string, varian
 			return model.ContentVariant{}, false, nil
 		}
 		return model.ContentVariant{}, false, fmt.Errorf("get content variant: %w", err)
+	}
+	return item, true, nil
+}
+
+func (db *DB) ContentVariantByTarget(ctx context.Context, workspaceID string, masterContentID string, platformID string, publishFormatID string, mediaAccountID string) (model.ContentVariant, bool, error) {
+	if db == nil || db.conn == nil {
+		return model.ContentVariant{}, false, nil
+	}
+	item, err := scanContentVariant(db.conn.QueryRowContext(ctx, `
+		SELECT id, workspace_id, master_content_id, platform_id, publish_format_id,
+		       COALESCE(media_account_id, ''), title, summary, body, to_json(keywords)::text,
+		       status, source, COALESCE(generation_request_id, ''), COALESCE(generation_run_id, ''),
+		       provenance::text, created_at, updated_at
+		FROM content_variants
+		WHERE workspace_id = $1
+		  AND master_content_id = $2
+		  AND platform_id = $3
+		  AND publish_format_id = $4
+		  AND COALESCE(media_account_id, '') = $5
+	`, workspaceID, masterContentID, platformID, publishFormatID, mediaAccountID))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return model.ContentVariant{}, false, nil
+		}
+		return model.ContentVariant{}, false, fmt.Errorf("get content variant by target: %w", err)
 	}
 	return item, true, nil
 }

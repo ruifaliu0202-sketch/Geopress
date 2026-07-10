@@ -1450,10 +1450,10 @@ export function ActiveView({
     return <BrandComplianceView token={token} workspaceId={workspaceId} data={workspace} onChanged={onChanged} />;
   }
   if (view === 'generate') {
-    return <GenerateView data={workspace} openDialog={openDialog} onPreparePublish={onPreparePublish} />;
+    return <GenerateView token={token} workspaceId={workspaceId} data={workspace} openDialog={openDialog} onPreparePublish={onPreparePublish} />;
   }
   if (view === 'contents') {
-    return <ContentsView data={workspace} openDialog={openDialog} onPreparePublish={onPreparePublish} />;
+    return <ContentsView token={token} workspaceId={workspaceId} data={workspace} openDialog={openDialog} onPreparePublish={onPreparePublish} />;
   }
   if (view === 'schedules') {
     return <SchedulesView data={workspace} openDialog={openDialog} onPreparePublish={onPreparePublish} />;
@@ -3126,10 +3126,14 @@ function AccountsView({
 }
 
 function GenerateView({
+  token,
+  workspaceId,
   data,
   openDialog,
   onPreparePublish,
 }: {
+  token: string;
+  workspaceId: string;
   data: WorkspaceData;
   openDialog: (dialog: DialogKey) => void;
   onPreparePublish: (contentId: string) => void;
@@ -3409,6 +3413,8 @@ function GenerateView({
         open={Boolean(selectedContent)}
         content={selectedContent}
         data={data}
+        token={token}
+        workspaceId={workspaceId}
         onClose={() => setSelectedContent(null)}
         onPreparePublish={onPreparePublish}
       />
@@ -3417,10 +3423,14 @@ function GenerateView({
 }
 
 function ContentsView({
+  token,
+  workspaceId,
   data,
   openDialog,
   onPreparePublish,
 }: {
+  token: string;
+  workspaceId: string;
   data: WorkspaceData;
   openDialog: (dialog: DialogKey) => void;
   onPreparePublish: (contentId: string) => void;
@@ -3500,6 +3510,8 @@ function ContentsView({
         open={Boolean(selectedContent)}
         content={selectedContent}
         data={data}
+        token={token}
+        workspaceId={workspaceId}
         onClose={() => setSelectedContent(null)}
         onPreparePublish={onPreparePublish}
       />
