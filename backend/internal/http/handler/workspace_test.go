@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +22,7 @@ import (
 	publishing "geopress/backend/internal/integration/publisher"
 	"geopress/backend/internal/integration/xiaohongshu"
 	"geopress/backend/internal/model"
+	"geopress/backend/internal/service"
 
 	"github.com/gin-gonic/gin"
 	"golang.org/x/crypto/bcrypt"
@@ -5066,8 +5068,445 @@ func TestGenerateContentTraceUsesVIPPipeline(t *testing.T) {
 	}
 }
 
+func TestContentVariantCreateListDetailAndIsolation(t *testing.T) {
+	router, handler := testWorkspaceRouterWithHandler()
+
+	listReq := httptest.NewRequest(http.MethodGet, "/api/contents/cnt_2001/variants", nil)
+	setWorkspaceHeaders(listReq)
+	listRec := httptest.NewRecorder()
+	router.ServeHTTP(listRec, listReq)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("empty variant list status = %d, body = %s", listRec.Code, listRec.Body.String())
+	}
+	var emptyList struct {
+		Items []model.ContentVariant `json:"items"`
+	}
+	if err := json.Unmarshal(listRec.Body.Bytes(), &emptyList); err != nil || emptyList.Items == nil || len(emptyList.Items) != 0 {
+		t.Fatalf("existing content should have an empty variant list: err=%v response=%#v", err, emptyList)
+	}
+
+	createBody := `{
+		"platformId":"plt_xiaohongshu",
+		"publishFormatId":"xiaohongshu_long_article",
+		"mediaAccountId":"acc_xhs_personal",
+		"title":"独立顾问内容飞轮渠道版",
+		"summary":"面向小红书渠道的内容飞轮摘要",
+		"body":"这是针对小红书长文渠道整理的正文，保留主草稿事实并调整表达结构。",
+		"keywords":["独立顾问","内容飞轮"],
+		"status":"ready",
+		"provenance":{"operatorNote":"人工渠道适配"}
+	}`
+	createReq := httptest.NewRequest(http.MethodPost, "/api/contents/cnt_2001/variants", bytes.NewBufferString(createBody))
+	setWorkspaceJSONHeaders(createReq)
+	createRec := httptest.NewRecorder()
+	router.ServeHTTP(createRec, createReq)
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("create variant status = %d, body = %s", createRec.Code, createRec.Body.String())
+	}
+	var created model.ContentVariant
+	if err := json.Unmarshal(createRec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("unmarshal created variant: %v", err)
+	}
+	if created.MasterContentID != "cnt_2001" || created.PlatformID != "plt_xiaohongshu" || created.PublishFormatID != ai.FormatXiaohongshuLongArticle || created.MediaAccountID != "acc_xhs_personal" {
+		t.Fatalf("unexpected variant target: %#v", created)
+	}
+	if created.Provenance["masterContentId"] != "cnt_2001" || created.Provenance["createdByUserId"] != "usr_demo" {
+		t.Fatalf("system provenance missing: %#v", created.Provenance)
+	}
+
+	listRec = httptest.NewRecorder()
+	listReq = httptest.NewRequest(http.MethodGet, "/api/contents/cnt_2001/variants", nil)
+	setWorkspaceHeaders(listReq)
+	router.ServeHTTP(listRec, listReq)
+	var listed struct {
+		Items []model.ContentVariant `json:"items"`
+	}
+	if listRec.Code != http.StatusOK || json.Unmarshal(listRec.Body.Bytes(), &listed) != nil || len(listed.Items) != 1 || listed.Items[0].ID != created.ID {
+		t.Fatalf("unexpected variant list: status=%d body=%s", listRec.Code, listRec.Body.String())
+	}
+
+	detailReq := httptest.NewRequest(http.MethodGet, "/api/content-variants/"+created.ID, nil)
+	setWorkspaceHeaders(detailReq)
+	detailRec := httptest.NewRecorder()
+	router.ServeHTTP(detailRec, detailReq)
+	if detailRec.Code != http.StatusOK {
+		t.Fatalf("variant detail status = %d, body = %s", detailRec.Code, detailRec.Body.String())
+	}
+
+	crossWorkspaceReq := httptest.NewRequest(http.MethodGet, "/api/content-variants/"+created.ID, nil)
+	crossWorkspaceReq.Header.Set("Authorization", "Bearer demo-token")
+	crossWorkspaceReq.Header.Set("X-Workspace-ID", "wks_acme")
+	crossWorkspaceRec := httptest.NewRecorder()
+	router.ServeHTTP(crossWorkspaceRec, crossWorkspaceReq)
+	if crossWorkspaceRec.Code != http.StatusNotFound {
+		t.Fatalf("cross-workspace detail status = %d, want %d", crossWorkspaceRec.Code, http.StatusNotFound)
+	}
+
+	duplicateReq := httptest.NewRequest(http.MethodPost, "/api/contents/cnt_2001/variants", bytes.NewBufferString(createBody))
+	setWorkspaceJSONHeaders(duplicateReq)
+	duplicateRec := httptest.NewRecorder()
+	router.ServeHTTP(duplicateRec, duplicateReq)
+	if duplicateRec.Code != http.StatusConflict {
+		t.Fatalf("duplicate target status = %d, want %d, body = %s", duplicateRec.Code, http.StatusConflict, duplicateRec.Body.String())
+	}
+
+	deleteReq := httptest.NewRequest(http.MethodDelete, "/api/media-accounts/acc_xhs_personal", nil)
+	setWorkspaceHeaders(deleteReq)
+	deleteRec := httptest.NewRecorder()
+	router.ServeHTTP(deleteRec, deleteReq)
+	if deleteRec.Code != http.StatusConflict || !strings.Contains(deleteRec.Body.String(), "content_variants=1") {
+		t.Fatalf("variant-linked account delete status=%d body=%s", deleteRec.Code, deleteRec.Body.String())
+	}
+
+	handler.mu.RLock()
+	master, masterFound := handler.contentByID("wks_personal", "cnt_2001")
+	handler.mu.RUnlock()
+	if !masterFound || master.Body != "这是一篇个人工作区示例内容。" {
+		t.Fatalf("variant creation mutated canonical content: %#v found=%v", master, masterFound)
+	}
+}
+
+func TestContentVariantRejectsTargetMismatches(t *testing.T) {
+	router, handler := testWorkspaceRouterWithHandler()
+	handler.mu.Lock()
+	handler.accounts = append(handler.accounts, model.MediaAccount{
+		ID: "acc_netease_personal", WorkspaceID: "wks_personal", PlatformID: "plt_netease", Name: "网易号测试账号", Status: "connected",
+	})
+	handler.mu.Unlock()
+
+	tests := []struct {
+		name       string
+		contentID  string
+		body       string
+		wantStatus int
+	}{
+		{name: "unknown master", contentID: "cnt_missing", body: `{"platformId":"plt_xiaohongshu","publishFormatId":"xiaohongshu_long_article","title":"标题","summary":"摘要","body":"正文","keywords":["关键词"]}`, wantStatus: http.StatusNotFound},
+		{name: "cross workspace master", contentID: "cnt_1001", body: `{"platformId":"plt_xiaohongshu","publishFormatId":"xiaohongshu_long_article","title":"标题","summary":"摘要","body":"正文","keywords":["关键词"]}`, wantStatus: http.StatusNotFound},
+		{name: "format required", contentID: "cnt_2001", body: `{"platformId":"plt_xiaohongshu","title":"标题","summary":"摘要","body":"正文","keywords":["关键词"]}`, wantStatus: http.StatusBadRequest},
+		{name: "account platform mismatch", contentID: "cnt_2001", body: `{"platformId":"plt_xiaohongshu","publishFormatId":"xiaohongshu_long_article","mediaAccountId":"acc_netease_personal","title":"标题","summary":"摘要","body":"正文","keywords":["关键词"]}`, wantStatus: http.StatusBadRequest},
+		{name: "format platform mismatch", contentID: "cnt_2001", body: `{"platformId":"plt_netease","publishFormatId":"xiaohongshu_long_article","title":"标题","summary":"摘要","body":"正文","keywords":["关键词"]}`, wantStatus: http.StatusBadRequest},
+		{name: "copy not channel ready", contentID: "cnt_2001", body: `{"platformId":"plt_xiaohongshu","publishFormatId":"xiaohongshu_long_article","title":"标题","body":"正文","keywords":["关键词"]}`, wantStatus: http.StatusBadRequest},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/api/contents/"+test.contentID+"/variants", bytes.NewBufferString(test.body))
+			setWorkspaceJSONHeaders(req)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != test.wantStatus {
+				t.Fatalf("status = %d, want %d, body = %s", rec.Code, test.wantStatus, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestGenerateContentVariantsCreatesDistinctCopiesReusesTargetsAndReportsPartialFailures(t *testing.T) {
+	router, handler := testWorkspaceRouterWithHandler()
+	body := `{
+		"targets":[
+			{"platformId":"plt_xiaohongshu","publishFormatId":"xiaohongshu_long_article","mediaAccountId":"acc_xhs_personal"},
+			{"platformId":"plt_xiaohongshu","publishFormatId":"xiaohongshu_image_note"},
+			{"platformId":"plt_netease","publishFormatId":"article","mediaAccountId":"acc_xhs_personal"}
+		]
+	}`
+	req := httptest.NewRequest(http.MethodPost, "/api/contents/cnt_2001/variant-generations", bytes.NewBufferString(body))
+	setWorkspaceJSONHeaders(req)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("generate variants status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var response contentVariantGenerationResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatalf("unmarshal variant generation response: %v", err)
+	}
+	if response.MasterContentID != "cnt_2001" || len(response.Outcomes) != 3 {
+		t.Fatalf("unexpected response: %#v", response)
+	}
+	if response.Outcomes[0].Status != "created" || response.Outcomes[0].Variant == nil || response.Outcomes[1].Status != "created" || response.Outcomes[1].Variant == nil {
+		t.Fatalf("expected two created outcomes: %#v", response.Outcomes)
+	}
+	if response.Outcomes[2].Status != "failed" || !strings.Contains(response.Outcomes[2].Error, "does not belong") {
+		t.Fatalf("expected clear account mismatch outcome: %#v", response.Outcomes[2])
+	}
+	masterBody := "这是一篇个人工作区示例内容。"
+	longVariant := response.Outcomes[0].Variant
+	imageVariant := response.Outcomes[1].Variant
+	if longVariant.Body == imageVariant.Body || longVariant.Body == masterBody || imageVariant.Body == masterBody {
+		t.Fatalf("channel copies were not independently adapted: long=%q image=%q", longVariant.Body, imageVariant.Body)
+	}
+	if longVariant.GenerationRequestID == "" || imageVariant.GenerationRequestID == "" || longVariant.GenerationRequestID == imageVariant.GenerationRequestID {
+		t.Fatalf("each target must own a generation request: long=%#v image=%#v", longVariant, imageVariant)
+	}
+	if imageVariant.Provenance["publishingCapability"] != ai.PublishingCapabilityManual || longVariant.Provenance["masterContentId"] != "cnt_2001" {
+		t.Fatalf("variant provenance missing format/master facts: long=%#v image=%#v", longVariant.Provenance, imageVariant.Provenance)
+	}
+
+	retryBody := `{"targets":[
+		{"platformId":"plt_xiaohongshu","publishFormatId":"xiaohongshu_long_article","mediaAccountId":"acc_xhs_personal"},
+		{"platformId":"plt_xiaohongshu","publishFormatId":"xiaohongshu_image_note"}
+	]}`
+	retryReq := httptest.NewRequest(http.MethodPost, "/api/contents/cnt_2001/variant-generations", bytes.NewBufferString(retryBody))
+	setWorkspaceJSONHeaders(retryReq)
+	retryRec := httptest.NewRecorder()
+	router.ServeHTTP(retryRec, retryReq)
+	var retried contentVariantGenerationResponse
+	if retryRec.Code != http.StatusOK || json.Unmarshal(retryRec.Body.Bytes(), &retried) != nil || len(retried.Outcomes) != 2 {
+		t.Fatalf("retry response status=%d body=%s", retryRec.Code, retryRec.Body.String())
+	}
+	if retried.Outcomes[0].Status != "reused" || retried.Outcomes[1].Status != "reused" || retried.Outcomes[0].Variant.ID != longVariant.ID || retried.Outcomes[1].Variant.ID != imageVariant.ID {
+		t.Fatalf("retry must reuse target variants: %#v", retried.Outcomes)
+	}
+
+	handler.mu.RLock()
+	master, _ := handler.contentByID("wks_personal", "cnt_2001")
+	generatedRequests := 0
+	for _, item := range handler.generations {
+		if item.ContentID == "cnt_2001" && item.AttributionMetadata["generationMode"] == "channel_variant" {
+			generatedRequests++
+		}
+	}
+	handler.mu.RUnlock()
+	if master.Body != masterBody || generatedRequests != 2 {
+		t.Fatalf("canonical or generation count changed unexpectedly: master=%#v generatedRequests=%d", master, generatedRequests)
+	}
+}
+
+func TestGenerateContentVariantsRejectsCrossWorkspaceMasterBeforeGeneration(t *testing.T) {
+	router, handler := testWorkspaceRouterWithHandler()
+	req := httptest.NewRequest(http.MethodPost, "/api/contents/cnt_1001/variant-generations", bytes.NewBufferString(`{"targets":[{"platformId":"plt_xiaohongshu","publishFormatId":"xiaohongshu_long_article"}]}`))
+	setWorkspaceJSONHeaders(req)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("cross workspace master status = %d, want %d, body = %s", rec.Code, http.StatusNotFound, rec.Body.String())
+	}
+	handler.mu.RLock()
+	variantCount := len(handler.contentVariants)
+	handler.mu.RUnlock()
+	if variantCount != 0 {
+		t.Fatalf("cross workspace request created %d variants", variantCount)
+	}
+}
+
+func TestVariantPublishBatchQueuesManualTargetsAndReplaysIdempotently(t *testing.T) {
+	handler := NewWorkspaceHandler(nil, ai.NewRuntimeConfig(ai.Config{Provider: ai.ProviderMock}))
+	handler.mu.Lock()
+	for index := range handler.accounts {
+		if handler.accounts[index].ID == "acc_xhs_personal" {
+			handler.accounts[index].Status = "connected"
+		}
+	}
+	handler.contentVariants = append(handler.contentVariants,
+		model.ContentVariant{
+			ID: "ctv_batch_article", WorkspaceID: "wks_personal", MasterContentID: "cnt_2001", PlatformID: "plt_xiaohongshu",
+			PublishFormatID: ai.FormatXiaohongshuLongArticle, MediaAccountID: "acc_xhs_personal", Title: "Article", Summary: "Summary", Body: "Body", Keywords: []string{"article"}, Status: model.ContentVariantReview,
+		},
+		model.ContentVariant{
+			ID: "ctv_batch_image", WorkspaceID: "wks_personal", MasterContentID: "cnt_2001", PlatformID: "plt_xiaohongshu",
+			PublishFormatID: ai.FormatXiaohongshuImageNote, MediaAccountID: "acc_xhs_personal", Title: "Image", Body: "Body", Keywords: []string{"image"}, Status: model.ContentVariantReady,
+		},
+	)
+	initialScheduleCount := len(handler.schedules)
+	initialJobCount := len(handler.jobs)
+	handler.mu.Unlock()
+	router := testRouterForHandler(handler)
+	firstTime := time.Now().UTC().Add(2 * time.Hour).Truncate(time.Second)
+	body := fmt.Sprintf(`{"targets":[
+		{"variantId":"ctv_batch_article","mediaAccountId":"acc_xhs_personal","nextRunAt":%q},
+		{"variantId":"ctv_batch_image","mediaAccountId":"acc_xhs_personal","nextRunAt":%q},
+		{"variantId":"ctv_missing","mediaAccountId":"acc_xhs_personal","nextRunAt":%q}
+	]}`, firstTime.Format(time.RFC3339), firstTime.Add(time.Hour).Format(time.RFC3339), firstTime.Add(2*time.Hour).Format(time.RFC3339))
+	request := func(payload, key string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/content-variant-publish-batches", bytes.NewBufferString(payload))
+		req.Header.Set("Authorization", "Bearer demo-token")
+		req.Header.Set("X-Workspace-ID", "wks_personal")
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", key)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	created := request(body, "variant-batch-key")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create status=%d body=%s", created.Code, created.Body.String())
+	}
+	var response createVariantPublishBatchResponse
+	if err := json.Unmarshal(created.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode batch: %v", err)
+	}
+	if response.BatchID == "" || response.IdempotentReplay || len(response.Outcomes) != 3 {
+		t.Fatalf("response = %#v", response)
+	}
+	if response.Outcomes[0].Status != model.VariantPublishBatchQueued || response.Outcomes[1].Status != model.VariantPublishBatchManualPending || response.Outcomes[2].Code != "variant_not_found" {
+		t.Fatalf("outcomes = %#v", response.Outcomes)
+	}
+	manualJobID := response.Outcomes[1].Job.ID
+	confirmReq := httptest.NewRequest(http.MethodPost, "/api/publish-jobs/"+manualJobID+"/confirm", bytes.NewBufferString(`{"externalUrl":"https://example.com/published-variant"}`))
+	confirmReq.Header.Set("Authorization", "Bearer demo-token")
+	confirmReq.Header.Set("X-Workspace-ID", "wks_personal")
+	confirmReq.Header.Set("Content-Type", "application/json")
+	confirmRec := httptest.NewRecorder()
+	router.ServeHTTP(confirmRec, confirmReq)
+	if confirmRec.Code != http.StatusOK {
+		t.Fatalf("confirm status=%d body=%s", confirmRec.Code, confirmRec.Body.String())
+	}
+	repeatConfirmReq := httptest.NewRequest(http.MethodPost, "/api/publish-jobs/"+manualJobID+"/confirm", bytes.NewBufferString(`{"externalUrl":"https://example.com/published-variant"}`))
+	repeatConfirmReq.Header.Set("Authorization", "Bearer demo-token")
+	repeatConfirmReq.Header.Set("X-Workspace-ID", "wks_personal")
+	repeatConfirmReq.Header.Set("Content-Type", "application/json")
+	repeatConfirmRec := httptest.NewRecorder()
+	router.ServeHTTP(repeatConfirmRec, repeatConfirmReq)
+	if repeatConfirmRec.Code != http.StatusOK {
+		t.Fatalf("repeat confirm status=%d body=%s", repeatConfirmRec.Code, repeatConfirmRec.Body.String())
+	}
+	handler.mu.RLock()
+	if len(handler.schedules) != initialScheduleCount+2 || len(handler.jobs) != initialJobCount+2 || len(handler.variantPublishBatches) != 1 {
+		t.Fatalf("materialized counts schedules=%d jobs=%d batches=%d", len(handler.schedules), len(handler.jobs), len(handler.variantPublishBatches))
+	}
+	publishedVariant, publishedFound := contentVariantByID(handler.contentVariants, "wks_personal", "ctv_batch_image")
+	if !publishedFound || publishedVariant.Status != model.ContentVariantPublished {
+		t.Fatalf("manual confirmation variant=%#v found=%v", publishedVariant, publishedFound)
+	}
+	if len(handler.publishResults) != 1 || handler.publishResults[0].ID != publishResultID(manualJobID) || handler.publishResults[0].JobID != manualJobID {
+		t.Fatalf("manual confirmation result=%#v", handler.publishResults)
+	}
+	handler.mu.RUnlock()
+
+	replayed := request(body, "variant-batch-key")
+	if replayed.Code != http.StatusOK || replayed.Header().Get("Idempotent-Replayed") != "true" {
+		t.Fatalf("replay status=%d header=%q body=%s", replayed.Code, replayed.Header().Get("Idempotent-Replayed"), replayed.Body.String())
+	}
+	var replayResponse createVariantPublishBatchResponse
+	if err := json.Unmarshal(replayed.Body.Bytes(), &replayResponse); err != nil || replayResponse.BatchID != response.BatchID || !replayResponse.IdempotentReplay {
+		t.Fatalf("replay response=%#v err=%v", replayResponse, err)
+	}
+
+	changed := strings.Replace(body, firstTime.Format(time.RFC3339), firstTime.Add(30*time.Minute).Format(time.RFC3339), 1)
+	conflict := request(changed, "variant-batch-key")
+	if conflict.Code != http.StatusConflict {
+		t.Fatalf("conflict status=%d body=%s", conflict.Code, conflict.Body.String())
+	}
+	handler.mu.RLock()
+	defer handler.mu.RUnlock()
+	if len(handler.schedules) != initialScheduleCount+2 || len(handler.jobs) != initialJobCount+2 || len(handler.variantPublishBatches) != 1 {
+		t.Fatalf("idempotency mutated counts schedules=%d jobs=%d batches=%d", len(handler.schedules), len(handler.jobs), len(handler.variantPublishBatches))
+	}
+}
+
+func TestPublishRunPreparesChannelVariantCopyInsteadOfMasterContent(t *testing.T) {
+	handler := NewWorkspaceHandler(nil, ai.NewRuntimeConfig(ai.Config{Provider: ai.ProviderMock}))
+	handler.mu.Lock()
+	handler.contentVariants = append(handler.contentVariants, model.ContentVariant{
+		ID: "ctv_publish_copy", WorkspaceID: "wks_personal", MasterContentID: "cnt_2001", PlatformID: "plt_xiaohongshu",
+		PublishFormatID: ai.FormatXiaohongshuLongArticle, MediaAccountID: "acc_xhs_personal",
+		Title: "渠道专用标题", Summary: "渠道摘要", Body: "渠道专用正文，不应回退到主草稿。", Keywords: []string{"渠道稿"}, Status: model.ContentVariantScheduled,
+	})
+	handler.jobs = append(handler.jobs, model.PublishJob{
+		ID: "job_variant_copy", WorkspaceID: "wks_personal", ContentID: "cnt_2001", ContentVariantID: "ctv_publish_copy",
+		MediaAccountID: "acc_xhs_personal", Status: model.PublishJobQueued, ScheduledAt: time.Now().UTC().Add(time.Hour),
+	})
+	handler.mu.Unlock()
+
+	prepared, _, _, _, _, inputErr := handler.preparePublishRunInput(context.Background(), "wks_personal", "job_variant_copy", runPublishJobRequest{})
+	if inputErr != nil {
+		t.Fatalf("prepare variant publish: %#v", inputErr)
+	}
+	if prepared.Title != "渠道专用标题" || !strings.Contains(prepared.Body, "渠道专用正文，不应回退到主草稿。") || prepared.PublishFormatID != ai.FormatXiaohongshuLongArticle {
+		t.Fatalf("prepared variant copy = %#v", prepared)
+	}
+	_, _, _, _, _, inputErr = handler.preparePublishRunInput(context.Background(), "wks_personal", "job_variant_copy", runPublishJobRequest{
+		PreparedPost: publishing.PreparedPost{Title: "Override", Body: "Override", PublishFormatID: ai.FormatXiaohongshuImageNote},
+	})
+	if inputErr == nil || inputErr.status != http.StatusBadRequest || !strings.Contains(inputErr.message, "does not match") {
+		t.Fatalf("format mismatch error = %#v", inputErr)
+	}
+}
+
+func TestContentVariantGenerationSourceIgnoresPriorVariantRequests(t *testing.T) {
+	_, handler := testWorkspaceRouterWithHandler()
+	now := time.Now().UTC()
+	handler.mu.Lock()
+	handler.generations = append(handler.generations,
+		model.GenerationRequest{ID: "gen_master_source", WorkspaceID: "wks_personal", ContentID: "cnt_2001", Status: "succeeded", CreatedAt: now.Add(-time.Hour), AttributionMetadata: map[string]any{}},
+		model.GenerationRequest{ID: "gen_prior_variant", WorkspaceID: "wks_personal", ContentID: "cnt_2001", Status: "succeeded", CreatedAt: now, AttributionMetadata: map[string]any{"generationMode": "channel_variant"}},
+	)
+	handler.mu.Unlock()
+	dependencies := handler.contentVariantGenerationDependencies(service.ContentVariantGenerationCommand{
+		WorkspaceID: "wks_personal", UserID: "usr_demo", MasterContentID: "cnt_2001",
+	})
+	if dependencies.SourceGenerationRequest == nil || dependencies.SourceGenerationRequest.ID != "gen_master_source" {
+		t.Fatalf("source generation = %#v, want canonical master generation", dependencies.SourceGenerationRequest)
+	}
+}
+
+func TestContentGenerationRunAcceptanceUsesEffectiveSubscriptionPlan(t *testing.T) {
+	tests := []struct {
+		name        string
+		token       string
+		workspaceID string
+		expireVIP   bool
+		wantTier    model.SubscriptionTier
+		wantVIP     bool
+	}{
+		{name: "active vip", token: "demo-token", workspaceID: "wks_personal", wantTier: model.SubscriptionTierVIP, wantVIP: true},
+		{name: "free", token: "growth-token", workspaceID: "wks_acme", wantTier: model.SubscriptionTierFree},
+		{name: "expired vip", token: "demo-token", workspaceID: "wks_personal", expireVIP: true, wantTier: model.SubscriptionTierFree},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			router, handler := testWorkspaceRouterWithHandler()
+			if test.expireVIP {
+				expiredAt := time.Now().UTC().Add(-time.Minute)
+				handler.mu.Lock()
+				for index := range handler.users {
+					if handler.users[index].ID == "usr_demo" {
+						handler.users[index].SubscriptionExpiresAt = &expiredAt
+					}
+				}
+				handler.mu.Unlock()
+			}
+
+			req := httptest.NewRequest(http.MethodPost, "/api/contents/generation-runs", bytes.NewBufferString(`{
+				"keywords": ["订阅执行计划"],
+				"knowledgeScope": {"mode": "none"}
+			}`))
+			req.Header.Set("Authorization", "Bearer "+test.token)
+			req.Header.Set("X-Workspace-ID", test.workspaceID)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Idempotency-Key", "generation-plan-"+strings.ReplaceAll(test.name, " ", "-"))
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != http.StatusAccepted {
+				t.Fatalf("run create status = %d, want %d, body = %s", rec.Code, http.StatusAccepted, rec.Body.String())
+			}
+
+			var accepted contentGenerationRunResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &accepted); err != nil {
+				t.Fatalf("unmarshal accepted run: %v", err)
+			}
+			if accepted.Status != contentGenerationRunQueued {
+				t.Fatalf("accepted status = %q, want queued", accepted.Status)
+			}
+			if accepted.Trace.SubscriptionTier != string(test.wantTier) {
+				t.Fatalf("accepted tier = %q, want %q", accepted.Trace.SubscriptionTier, test.wantTier)
+			}
+			if accepted.Trace.Pipeline.QualityCheck != test.wantVIP || (accepted.Trace.Pipeline.RewriteRounds > 0) != test.wantVIP {
+				t.Fatalf("accepted pipeline does not match effective tier: %#v", accepted.Trace.Pipeline)
+			}
+
+			finished := waitForContentGenerationRun(t, handler, accepted.RunID, test.workspaceID)
+			if finished.Trace.SubscriptionTier != accepted.Trace.SubscriptionTier || finished.Trace.Pipeline != accepted.Trace.Pipeline {
+				t.Fatalf("execution plan changed after acceptance: accepted=%#v finished=%#v", accepted.Trace, finished.Trace)
+			}
+		})
+	}
+}
+
 func TestContentGenerationRunStreamsStepEvents(t *testing.T) {
-	router := testWorkspaceRouter()
+	router, handler := testWorkspaceRouterWithHandler()
 	body := bytes.NewBufferString(`{
 		"keywords": ["内容营销"],
 		"contentType": "article",
@@ -5075,6 +5514,7 @@ func TestContentGenerationRunStreamsStepEvents(t *testing.T) {
 	}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/contents/generation-runs", body)
 	setWorkspaceJSONHeaders(req)
+	req.Header.Set("Idempotency-Key", "stream-content-generation")
 
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
@@ -5088,6 +5528,9 @@ func TestContentGenerationRunStreamsStepEvents(t *testing.T) {
 	}
 	if created.RunID == "" || created.Status != contentGenerationRunQueued {
 		t.Fatalf("unexpected created run response: %#v", created)
+	}
+	if created.Trace.SubscriptionTier != string(model.SubscriptionTierVIP) || !created.Trace.Pipeline.QualityCheck {
+		t.Fatalf("queued run should expose effective vip plan: %#v", created.Trace)
 	}
 
 	var finished contentGenerationRunResponse
@@ -5110,6 +5553,21 @@ func TestContentGenerationRunStreamsStepEvents(t *testing.T) {
 	if finished.Status != contentGenerationRunSucceeded || finished.Content == nil {
 		t.Fatalf("run did not finish successfully: %#v", finished)
 	}
+	if got := stringFromAny(finished.Content.AttributionMetadata["generationRunId"]); got != created.RunID {
+		t.Fatalf("content generationRunId = %q, want %q", got, created.RunID)
+	}
+	handler.mu.RLock()
+	generationAttributed := false
+	for _, generation := range handler.generations {
+		if generation.ContentID == finished.Content.ID && stringFromAny(generation.AttributionMetadata["generationRunId"]) == created.RunID {
+			generationAttributed = true
+			break
+		}
+	}
+	handler.mu.RUnlock()
+	if !generationAttributed {
+		t.Fatalf("generation request was not attributed to run %q", created.RunID)
+	}
 	if !traceHasStep(finished.Trace, ai.GenerationStageDraft, "succeeded") || !traceHasStep(finished.Trace, ai.GenerationStagePersist, "succeeded") {
 		t.Fatalf("run trace missing expected steps: %#v", finished.Trace.Steps)
 	}
@@ -5124,6 +5582,350 @@ func TestContentGenerationRunStreamsStepEvents(t *testing.T) {
 	bodyText := streamRec.Body.String()
 	if !strings.Contains(bodyText, "event: step") || !strings.Contains(bodyText, `"status":"running"`) || !strings.Contains(bodyText, "event: done") {
 		t.Fatalf("stream should replay running step events and done event, body = %s", bodyText)
+	}
+
+	handler.contentGenerationRunMu.RLock()
+	state := handler.contentGenerationRuns[created.RunID]
+	if state == nil {
+		handler.contentGenerationRunMu.RUnlock()
+		t.Fatalf("generation run state %q was not retained", created.RunID)
+	}
+	events := append([]contentGenerationRunEvent{}, state.events...)
+	handler.contentGenerationRunMu.RUnlock()
+	if len(events) < 2 {
+		t.Fatalf("generation run should persist step and terminal events: %#v", events)
+	}
+	for index, event := range events {
+		if event.Sequence != index+1 {
+			t.Fatalf("event sequence at index %d = %d, want %d: %#v", index, event.Sequence, index+1, events)
+		}
+	}
+	if events[len(events)-1].Type != contentGenerationEventDone {
+		t.Fatalf("last event type = %q, want done", events[len(events)-1].Type)
+	}
+	cursor := events[len(events)/2].Sequence
+	resumeReq := httptest.NewRequest(http.MethodGet, "/api/contents/generation-runs/"+created.RunID+"/events", nil)
+	setWorkspaceHeaders(resumeReq)
+	resumeReq.Header.Set("Last-Event-ID", strconv.Itoa(cursor))
+	resumeRec := httptest.NewRecorder()
+	router.ServeHTTP(resumeRec, resumeReq)
+	if resumeRec.Code != http.StatusOK {
+		t.Fatalf("resume stream status = %d, want %d, body = %s", resumeRec.Code, http.StatusOK, resumeRec.Body.String())
+	}
+	resumedEvents := contentGenerationEventsFromSSEBody(t, resumeRec.Body.String())
+	if len(resumedEvents) == 0 {
+		t.Fatalf("resume stream after %d returned no events", cursor)
+	}
+	for _, event := range resumedEvents {
+		if event.Sequence <= cursor {
+			t.Fatalf("resumed event sequence = %d, want > %d", event.Sequence, cursor)
+		}
+		if !strings.Contains(resumeRec.Body.String(), "id: "+strconv.Itoa(event.Sequence)+"\n") {
+			t.Fatalf("stream did not use sequence %d as SSE id: %s", event.Sequence, resumeRec.Body.String())
+		}
+	}
+	afterTerminalReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/contents/generation-runs/%s/events?afterSequence=%d", created.RunID, events[len(events)-1].Sequence), nil)
+	setWorkspaceHeaders(afterTerminalReq)
+	afterTerminalRec := httptest.NewRecorder()
+	router.ServeHTTP(afterTerminalRec, afterTerminalReq)
+	if afterTerminalRec.Code != http.StatusOK || strings.Contains(afterTerminalRec.Body.String(), "data:") {
+		t.Fatalf("terminal cursor should return an empty stream: status=%d body=%s", afterTerminalRec.Code, afterTerminalRec.Body.String())
+	}
+
+	crossWorkspaceReq := httptest.NewRequest(http.MethodGet, "/api/contents/generation-runs/"+created.RunID, nil)
+	crossWorkspaceReq.Header.Set("Authorization", "Bearer demo-token")
+	crossWorkspaceReq.Header.Set("X-Workspace-ID", "wks_acme")
+	crossWorkspaceRec := httptest.NewRecorder()
+	router.ServeHTTP(crossWorkspaceRec, crossWorkspaceReq)
+	if crossWorkspaceRec.Code != http.StatusNotFound {
+		t.Fatalf("cross-workspace run status = %d, want %d, body = %s", crossWorkspaceRec.Code, http.StatusNotFound, crossWorkspaceRec.Body.String())
+	}
+
+	crossWorkspaceStreamReq := httptest.NewRequest(http.MethodGet, "/api/contents/generation-runs/"+created.RunID+"/events", nil)
+	crossWorkspaceStreamReq.Header.Set("Authorization", "Bearer demo-token")
+	crossWorkspaceStreamReq.Header.Set("X-Workspace-ID", "wks_acme")
+	crossWorkspaceStreamRec := httptest.NewRecorder()
+	router.ServeHTTP(crossWorkspaceStreamRec, crossWorkspaceStreamReq)
+	if crossWorkspaceStreamRec.Code != http.StatusNotFound {
+		t.Fatalf("cross-workspace stream status = %d, want %d, body = %s", crossWorkspaceStreamRec.Code, http.StatusNotFound, crossWorkspaceStreamRec.Body.String())
+	}
+}
+
+func TestContentGenerationRunIdempotencyInMemory(t *testing.T) {
+	router, handler := testWorkspaceRouterWithHandler()
+	body := `{"keywords":["幂等生成"],"knowledgeScope":{"mode":"none"}}`
+	create := func(key string, requestBody string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/contents/generation-runs", bytes.NewBufferString(requestBody))
+		setWorkspaceJSONHeaders(req)
+		if key != "" {
+			req.Header.Set("Idempotency-Key", key)
+		}
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	missing := create("", body)
+	if missing.Code != http.StatusBadRequest {
+		t.Fatalf("missing idempotency status = %d, want %d", missing.Code, http.StatusBadRequest)
+	}
+	firstRec := create("same-generation", body)
+	if firstRec.Code != http.StatusAccepted {
+		t.Fatalf("first status = %d, body = %s", firstRec.Code, firstRec.Body.String())
+	}
+	var first contentGenerationRunResponse
+	if err := json.Unmarshal(firstRec.Body.Bytes(), &first); err != nil {
+		t.Fatalf("unmarshal first run: %v", err)
+	}
+	finished := waitForContentGenerationRun(t, handler, first.RunID, "wks_personal")
+	contentsAfterFirst := len(handler.contents)
+	replayRec := create("same-generation", body)
+	if replayRec.Code != http.StatusAccepted || replayRec.Header().Get("Idempotent-Replayed") != "true" {
+		t.Fatalf("replay status=%d header=%q body=%s", replayRec.Code, replayRec.Header().Get("Idempotent-Replayed"), replayRec.Body.String())
+	}
+	var replay contentGenerationRunResponse
+	if err := json.Unmarshal(replayRec.Body.Bytes(), &replay); err != nil {
+		t.Fatalf("unmarshal replay: %v", err)
+	}
+	if replay.RunID != first.RunID || replay.Status != contentGenerationRunSucceeded || replay.Content == nil || replay.Content.ID != finished.Content.ID {
+		t.Fatalf("replay did not return terminal original: first=%#v replay=%#v", first, replay)
+	}
+	if len(handler.contents) != contentsAfterFirst {
+		t.Fatalf("idempotent replay created another content: before=%d after=%d", contentsAfterFirst, len(handler.contents))
+	}
+	conflict := create("same-generation", `{"keywords":["不同请求"],"knowledgeScope":{"mode":"none"}}`)
+	if conflict.Code != http.StatusConflict {
+		t.Fatalf("idempotency conflict status = %d, want %d, body=%s", conflict.Code, http.StatusConflict, conflict.Body.String())
+	}
+}
+
+func TestContentGenerationRunConcurrentIdempotencyInMemory(t *testing.T) {
+	router, handler := testWorkspaceRouterWithHandler()
+	const concurrency = 8
+	type result struct {
+		status int
+		runID  string
+		err    error
+	}
+	results := make(chan result, concurrency)
+	for index := 0; index < concurrency; index++ {
+		go func() {
+			req := httptest.NewRequest(http.MethodPost, "/api/contents/generation-runs", bytes.NewBufferString(`{"keywords":["并发幂等"],"knowledgeScope":{"mode":"none"}}`))
+			setWorkspaceJSONHeaders(req)
+			req.Header.Set("Idempotency-Key", "concurrent-generation")
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			var response contentGenerationRunResponse
+			err := json.Unmarshal(rec.Body.Bytes(), &response)
+			results <- result{status: rec.Code, runID: response.RunID, err: err}
+		}()
+	}
+	var runID string
+	for index := 0; index < concurrency; index++ {
+		item := <-results
+		if item.status != http.StatusAccepted || item.err != nil || item.runID == "" {
+			t.Fatalf("concurrent result = %#v", item)
+		}
+		if runID == "" {
+			runID = item.runID
+		} else if item.runID != runID {
+			t.Fatalf("concurrent idempotency returned run %q and %q", runID, item.runID)
+		}
+	}
+	waitForContentGenerationRun(t, handler, runID, "wks_personal")
+	handler.contentGenerationRunMu.RLock()
+	runCount := len(handler.contentGenerationRuns)
+	handler.contentGenerationRunMu.RUnlock()
+	if runCount != 1 {
+		t.Fatalf("generation run count = %d, want 1", runCount)
+	}
+}
+
+func TestCancelContentGenerationRunStopsExecutionAndIsIdempotent(t *testing.T) {
+	providerStarted := make(chan struct{}, 1)
+	providerCanceled := make(chan struct{}, 1)
+	handler := NewWorkspaceHandler(nil, ai.NewRuntimeConfig(ai.Config{Provider: ai.ProviderMock}))
+	handler.generationProvider = func() ai.Provider {
+		return blockingGenerationProvider{started: providerStarted, canceled: providerCanceled}
+	}
+	router := testRouterForHandler(handler)
+	beforeContents := len(handler.contents)
+	createReq := httptest.NewRequest(http.MethodPost, "/api/contents/generation-runs", bytes.NewBufferString(`{"keywords":["取消生成"],"knowledgeScope":{"mode":"none"}}`))
+	createReq.Header.Set("Authorization", "Bearer growth-token")
+	createReq.Header.Set("X-Workspace-ID", "wks_acme")
+	createReq.Header.Set("Content-Type", "application/json")
+	createReq.Header.Set("Idempotency-Key", "cancel-running-generation")
+	createRec := httptest.NewRecorder()
+	router.ServeHTTP(createRec, createReq)
+	if createRec.Code != http.StatusAccepted {
+		t.Fatalf("create status = %d, body = %s", createRec.Code, createRec.Body.String())
+	}
+	var created contentGenerationRunResponse
+	if err := json.Unmarshal(createRec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("unmarshal created run: %v", err)
+	}
+	select {
+	case <-providerStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("provider request did not start")
+	}
+	cancelRequest := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/contents/generation-runs/"+created.RunID+"/cancel", nil)
+		req.Header.Set("Authorization", "Bearer growth-token")
+		req.Header.Set("X-Workspace-ID", "wks_acme")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+	cancelRec := cancelRequest()
+	if cancelRec.Code != http.StatusOK {
+		t.Fatalf("cancel status = %d, body = %s", cancelRec.Code, cancelRec.Body.String())
+	}
+	var canceled contentGenerationRunResponse
+	if err := json.Unmarshal(cancelRec.Body.Bytes(), &canceled); err != nil {
+		t.Fatalf("unmarshal canceled run: %v", err)
+	}
+	if canceled.Status != contentGenerationRunCanceled {
+		t.Fatalf("cancel status = %q, want canceled", canceled.Status)
+	}
+	select {
+	case <-providerCanceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("generation provider did not observe cancellation")
+	}
+	secondCancel := cancelRequest()
+	if secondCancel.Code != http.StatusOK {
+		t.Fatalf("second cancel status = %d, body = %s", secondCancel.Code, secondCancel.Body.String())
+	}
+	time.Sleep(50 * time.Millisecond)
+	snapshot, found, err := handler.contentGenerationRunSnapshot(context.Background(), created.RunID, "wks_acme")
+	if err != nil || !found || snapshot.Status != contentGenerationRunCanceled {
+		t.Fatalf("canceled run was overwritten: found=%v err=%v run=%#v", found, err, snapshot)
+	}
+	handler.contentGenerationRunMu.RLock()
+	events := append([]contentGenerationRunEvent{}, handler.contentGenerationRuns[created.RunID].events...)
+	handler.contentGenerationRunMu.RUnlock()
+	canceledEvents := 0
+	for _, event := range events {
+		if event.Type == contentGenerationEventCanceled {
+			canceledEvents++
+		}
+	}
+	if canceledEvents != 1 || events[len(events)-1].Type != contentGenerationEventCanceled {
+		t.Fatalf("cancel events = %#v", events)
+	}
+	if len(handler.contents) != beforeContents {
+		t.Fatalf("canceled generation persisted content: before=%d after=%d", beforeContents, len(handler.contents))
+	}
+}
+
+type blockingGenerationProvider struct {
+	ai.Provider
+	started  chan<- struct{}
+	canceled chan<- struct{}
+}
+
+func (provider blockingGenerationProvider) Name() string  { return "blocking-test" }
+func (provider blockingGenerationProvider) Model() string { return "blocking-test" }
+func (provider blockingGenerationProvider) Generate(ctx context.Context, _ ai.GenerateRequest) (ai.GenerateResponse, error) {
+	return ai.GenerateResponse{}, provider.block(ctx)
+}
+func (provider blockingGenerationProvider) AnalyzeGenerationInput(ctx context.Context, _ ai.GenerateRequest) (ai.GenerationStageResponse, error) {
+	return ai.GenerationStageResponse{}, provider.block(ctx)
+}
+func (provider blockingGenerationProvider) PlanGeneration(ctx context.Context, _ ai.GenerateRequest, _ ai.GenerationStageResponse) (ai.GenerationStageResponse, error) {
+	return ai.GenerationStageResponse{}, provider.block(ctx)
+}
+func (provider blockingGenerationProvider) CheckGeneratedDraft(ctx context.Context, _ ai.GenerateRequest, _ ai.GeneratedDraft) (ai.GenerationStageResponse, error) {
+	return ai.GenerationStageResponse{}, provider.block(ctx)
+}
+func (provider blockingGenerationProvider) RewriteGeneratedDraft(ctx context.Context, _ ai.GenerateRequest, _ ai.GeneratedDraft, _ ai.GenerationStageResponse) (ai.GenerateResponse, error) {
+	return ai.GenerateResponse{}, provider.block(ctx)
+}
+func (provider blockingGenerationProvider) block(ctx context.Context) error {
+	select {
+	case provider.started <- struct{}{}:
+	default:
+	}
+	<-ctx.Done()
+	select {
+	case provider.canceled <- struct{}{}:
+	default:
+	}
+	return ctx.Err()
+}
+
+func TestXiaohongshuImageNoteGenerationAndPublishPreparationStayManual(t *testing.T) {
+	router := testWorkspaceRouter()
+	generateReq := httptest.NewRequest(http.MethodPost, "/api/contents/generate", bytes.NewBufferString(`{
+		"keywords": ["图文运营"],
+		"publishFormatId": "xiaohongshu_image_note",
+		"platformId": "plt_xiaohongshu",
+		"mediaAccountId": "acc_xhs_personal",
+		"knowledgeScope": {"mode": "none"}
+	}`))
+	setWorkspaceJSONHeaders(generateReq)
+	generateRec := httptest.NewRecorder()
+	router.ServeHTTP(generateRec, generateReq)
+	if generateRec.Code != http.StatusCreated {
+		t.Fatalf("generate image note status = %d, want %d, body = %s", generateRec.Code, http.StatusCreated, generateRec.Body.String())
+	}
+	var generated generateContentResponse
+	if err := json.Unmarshal(generateRec.Body.Bytes(), &generated); err != nil {
+		t.Fatalf("unmarshal generated image note: %v", err)
+	}
+	if got := stringFromAny(generated.Content.AttributionMetadata["publishFormatId"]); got != ai.FormatXiaohongshuImageNote {
+		t.Fatalf("generated publish format = %q, want %q", got, ai.FormatXiaohongshuImageNote)
+	}
+	if !strings.Contains(generated.Content.Source, ai.FormatXiaohongshuImageNote) {
+		t.Fatalf("generated source should preserve image note format: %q", generated.Content.Source)
+	}
+
+	// 即使客户端尝试覆盖成长文，生成归因中的图文笔记合同仍是发布准备的事实来源。
+	prepareReq := httptest.NewRequest(http.MethodPost, "/api/publish/prepare", bytes.NewBufferString(fmt.Sprintf(`{
+		"contentId": %q,
+		"mediaAccountId": "acc_xhs_personal",
+		"publishFormatId": "xiaohongshu_long_article"
+	}`, generated.Content.ID)))
+	setWorkspaceJSONHeaders(prepareReq)
+	prepareRec := httptest.NewRecorder()
+	router.ServeHTTP(prepareRec, prepareReq)
+	if prepareRec.Code != http.StatusCreated {
+		t.Fatalf("prepare image note status = %d, want %d, body = %s", prepareRec.Code, http.StatusCreated, prepareRec.Body.String())
+	}
+	var prepared struct {
+		Job          model.PublishJob        `json:"job"`
+		PreparedPost publishing.PreparedPost `json:"preparedPost"`
+	}
+	if err := json.Unmarshal(prepareRec.Body.Bytes(), &prepared); err != nil {
+		t.Fatalf("unmarshal image note preparation: %v", err)
+	}
+	if prepared.PreparedPost.PublishFormatID != ai.FormatXiaohongshuImageNote || prepared.PreparedPost.Mode != "manual_publish" || prepared.PreparedPost.PublishMode != "manual" {
+		t.Fatalf("image note should remain a manual publish package: %#v", prepared.PreparedPost)
+	}
+
+	runBody, err := json.Marshal(map[string]any{"preparedPost": prepared.PreparedPost})
+	if err != nil {
+		t.Fatalf("marshal image note run request: %v", err)
+	}
+	runReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/publish-jobs/%s/runs", prepared.Job.ID), bytes.NewReader(runBody))
+	setWorkspaceJSONHeaders(runReq)
+	runRec := httptest.NewRecorder()
+	router.ServeHTTP(runRec, runReq)
+	if runRec.Code != http.StatusBadRequest || !strings.Contains(runRec.Body.String(), "manual publish confirmation") {
+		t.Fatalf("image note automatic run status = %d, want 400 manual-only error, body = %s", runRec.Code, runRec.Body.String())
+	}
+}
+
+func TestBrowserPublishCapabilityMatchesPlatformFormat(t *testing.T) {
+	if !supportsAutomatedPublishFormat(platformTypeNetease, ai.FormatGenericArticle) ||
+		!supportsAutomatedPublishFormat(platformTypeToutiao, ai.FormatGenericArticle) ||
+		!supportsAutomatedPublishFormat(platformTypeSohu, ai.FormatGenericArticle) {
+		t.Fatal("NetEase, Toutiao, and Sohu article formats should keep browser automation")
+	}
+	if supportsAutomatedPublishFormat(platformTypeNetease, ai.FormatGenericImageNote) ||
+		supportsAutomatedPublishFormat(xiaohongshu.PlatformType, ai.FormatXiaohongshuImageNote) {
+		t.Fatal("image note formats should stay on manual publish handoff")
 	}
 }
 
@@ -6352,6 +7154,47 @@ func setWorkspaceHeaders(req *http.Request) {
 func setWorkspaceJSONHeaders(req *http.Request) {
 	setWorkspaceHeaders(req)
 	req.Header.Set("Content-Type", "application/json")
+}
+
+func waitForContentGenerationRun(t *testing.T, handler *WorkspaceHandler, runID string, workspaceID string) contentGenerationRunResponse {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		response, found, err := handler.contentGenerationRunSnapshot(context.Background(), runID, workspaceID)
+		if err != nil {
+			t.Fatalf("load generation run %q: %v", runID, err)
+		}
+		if !found {
+			t.Fatalf("generation run %q was not found", runID)
+		}
+		if isTerminalContentGenerationRunStatus(response.Status) {
+			if response.Status != contentGenerationRunSucceeded {
+				t.Fatalf("generation run failed: %#v", response)
+			}
+			return response
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("generation run %q did not finish", runID)
+	return contentGenerationRunResponse{}
+}
+
+func contentGenerationEventsFromSSEBody(t *testing.T, body string) []contentGenerationRunEvent {
+	t.Helper()
+	events := []contentGenerationRunEvent{}
+	for _, frame := range strings.Split(body, "\n\n") {
+		for _, line := range strings.Split(frame, "\n") {
+			if !strings.HasPrefix(line, "data: ") {
+				continue
+			}
+			var event contentGenerationRunEvent
+			if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &event); err != nil {
+				t.Fatalf("unmarshal SSE event: %v", err)
+			}
+			events = append(events, event)
+		}
+	}
+	return events
 }
 
 type campaignPlanDraftSideEffects struct {

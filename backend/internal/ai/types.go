@@ -12,10 +12,12 @@ import (
 )
 
 const (
-	ProviderMock   = "mock"
-	ProviderOpenAI = "openai"
-	ProviderGemini = "gemini"
-	PromptVersion  = "content-generation-v1"
+	ProviderMock             = "mock"
+	ProviderOpenAI           = "openai"
+	ProviderGemini           = "gemini"
+	PromptVersion            = "content-generation-v1"
+	PerformancePromptVersion = "content-generation-v1-performance-v1"
+	VariantPromptVersion     = "content-variant-generation-v1"
 
 	CampaignPlanDraftPromptVersion              = "campaign-plan-draft-v1"
 	CampaignGoalBriefPromptVersion              = "campaign-goal-brief-v1"
@@ -28,6 +30,7 @@ const (
 
 	GenerationStageInputAnalysis = "input_analysis"
 	GenerationStageRetrieval     = "knowledge_retrieval"
+	GenerationStagePerformance   = "performance_feedback"
 	GenerationStagePlan          = "content_plan"
 	GenerationStageDraft         = "draft_generation"
 	GenerationStageQualityCheck  = "quality_check"
@@ -129,6 +132,12 @@ type GenerationPipelinePlan struct {
 	RewriteRounds int  `json:"rewriteRounds"`
 }
 
+// GenerationExecutionPlan 是生成任务接收时冻结的订阅执行计划，避免排队期间订阅或系统配置变化造成展示与实际执行不一致。
+type GenerationExecutionPlan struct {
+	SubscriptionTier model.SubscriptionTier `json:"subscriptionTier"`
+	Pipeline         GenerationPipelinePlan `json:"pipeline"`
+}
+
 type GenerateRequest struct {
 	WorkspaceID      string
 	UserID           string
@@ -142,6 +151,90 @@ type GenerateRequest struct {
 	PublishFormat    PublishFormat
 	KnowledgeChunks  []KnowledgeChunk
 	Campaign         *CampaignGenerationContext
+	MasterContent    *MasterContentContext
+	VariantTarget    *VariantTargetContext
+	Performance      PerformanceInsightContext
+}
+
+const PerformanceInsightContextVersion = "creation-performance-context-v1"
+
+const (
+	PerformanceInsightDecisionPending        = "pending"
+	PerformanceInsightDecisionDisabled       = "disabled"
+	PerformanceInsightDecisionNoEligibleData = "no_eligible_data"
+	PerformanceInsightDecisionSelected       = "selected"
+)
+
+type PerformanceInsightContext struct {
+	Requested             bool                       `json:"requested"`
+	Decision              string                     `json:"decision"`
+	Reason                string                     `json:"reason"`
+	ContextVersion        string                     `json:"contextVersion"`
+	GeneratedAt           time.Time                  `json:"generatedAt"`
+	Target                PerformanceInsightTarget   `json:"target"`
+	SelectedAggregateKeys []string                   `json:"selectedAggregateKeys"`
+	Signals               []PerformanceInsightSignal `json:"signals"`
+	Guidance              []string                   `json:"guidance"`
+	SerializedBytes       int                        `json:"serializedBytes"`
+}
+
+type PerformanceInsightTarget struct {
+	PlatformID            string   `json:"platformId"`
+	PublishFormatID       string   `json:"publishFormatId"`
+	MediaAccountID        string   `json:"mediaAccountId"`
+	SkillPackageVersionID string   `json:"skillPackageVersionId"`
+	KnowledgeEvidenceIDs  []string `json:"knowledgeEvidenceIds"`
+}
+
+type PerformanceInsightSignal struct {
+	Dimension          string                     `json:"dimension"`
+	Key                string                     `json:"key"`
+	Label              string                     `json:"label"`
+	SampleCount        int                        `json:"sampleCount"`
+	MeasuredCount      int                        `json:"measuredCount"`
+	MissingCount       int                        `json:"missingCount"`
+	StaleCount         int                        `json:"staleCount"`
+	FreshMeasuredCount int                        `json:"freshMeasuredCount"`
+	FreshnessStatus    string                     `json:"freshnessStatus"`
+	Confidence         string                     `json:"confidence"`
+	ComparisonEligible bool                       `json:"comparisonEligible"`
+	LatestCapturedAt   *time.Time                 `json:"latestCapturedAt,omitempty"`
+	Metrics            PerformanceInsightMetrics  `json:"metrics"`
+	Evidence           PerformanceInsightEvidence `json:"evidence"`
+}
+
+type PerformanceInsightMetrics struct {
+	AverageViewCount       float64 `json:"averageViewCount"`
+	AverageImpressionCount float64 `json:"averageImpressionCount"`
+	AverageEngagementCount float64 `json:"averageEngagementCount"`
+	EngagementPerView      float64 `json:"engagementPerView"`
+	AverageEngagementRate  float64 `json:"averageEngagementRate"`
+}
+
+type PerformanceInsightEvidence struct {
+	PublishJobIDs                 []string `json:"publishJobIds"`
+	MetricIDs                     []string `json:"metricIds"`
+	ContentVariantIDs             []string `json:"contentVariantIds"`
+	SourceGenerationRequestIDs    []string `json:"sourceGenerationRequestIds"`
+	RetrievedKnowledgeEvidenceIDs []string `json:"retrievedKnowledgeEvidenceIds"`
+}
+
+// MasterContentContext 是渠道变体生成时唯一可扩写的事实源；目标渠道只改变表达，不扩大事实边界。
+type MasterContentContext struct {
+	ID       string   `json:"id"`
+	Title    string   `json:"title"`
+	Summary  string   `json:"summary"`
+	Body     string   `json:"body"`
+	Keywords []string `json:"keywords"`
+	Source   string   `json:"source"`
+}
+
+type VariantTargetContext struct {
+	PlatformID       string `json:"platformId"`
+	PlatformType     string `json:"platformType"`
+	PlatformName     string `json:"platformName"`
+	MediaAccountID   string `json:"mediaAccountId,omitempty"`
+	MediaAccountName string `json:"mediaAccountName,omitempty"`
 }
 
 type CampaignGenerationContext struct {
@@ -482,20 +575,22 @@ type GenerationStageResponse struct {
 }
 
 type GenerationTrace struct {
-	SubscriptionTier string                 `json:"subscriptionTier"`
-	Pipeline         GenerationPipelinePlan `json:"pipeline"`
-	Steps            []GenerationTraceStep  `json:"steps"`
-	Warnings         []string               `json:"warnings"`
-	RetrievedIDs     []string               `json:"retrievedKnowledgeIds"`
+	SubscriptionTier string                    `json:"subscriptionTier"`
+	Pipeline         GenerationPipelinePlan    `json:"pipeline"`
+	Steps            []GenerationTraceStep     `json:"steps"`
+	Warnings         []string                  `json:"warnings"`
+	RetrievedIDs     []string                  `json:"retrievedKnowledgeIds"`
+	Performance      PerformanceInsightContext `json:"performanceInsights"`
 }
 
 type GenerationTraceStep struct {
-	ID       string   `json:"id"`
-	Label    string   `json:"label"`
-	Status   string   `json:"status"`
-	Summary  string   `json:"summary"`
-	Details  []string `json:"details"`
-	Warnings []string `json:"warnings"`
+	ID                  string                     `json:"id"`
+	Label               string                     `json:"label"`
+	Status              string                     `json:"status"`
+	Summary             string                     `json:"summary"`
+	Details             []string                   `json:"details"`
+	Warnings            []string                   `json:"warnings"`
+	PerformanceInsights *PerformanceInsightContext `json:"performanceInsights,omitempty"`
 }
 
 func (trace *GenerationTrace) AddStage(id, label string, stage GenerationStageResponse) {
@@ -590,19 +685,21 @@ type GeneratedSection struct {
 }
 
 type PublishFormat struct {
-	ID                string   `json:"id"`
-	PlatformType      string   `json:"platformType"`
-	PlatformName      string   `json:"platformName"`
-	Mode              string   `json:"mode"`
-	Name              string   `json:"name"`
-	Description       string   `json:"description"`
-	TitleMaxRunes     int      `json:"titleMaxRunes"`
-	BodyMaxRunes      int      `json:"bodyMaxRunes"`
-	RequiredFields    []string `json:"requiredFields"`
-	Structure         []string `json:"structure"`
-	StyleGuidelines   []string `json:"styleGuidelines"`
-	ValidationRules   []string `json:"validationRules"`
-	AutomationChannel string   `json:"automationChannel"`
+	ID                   string   `json:"id"`
+	PlatformType         string   `json:"platformType"`
+	PlatformName         string   `json:"platformName"`
+	Mode                 string   `json:"mode"`
+	Name                 string   `json:"name"`
+	Description          string   `json:"description"`
+	TitleMaxRunes        int      `json:"titleMaxRunes"`
+	BodyMaxRunes         int      `json:"bodyMaxRunes"`
+	RequiredFields       []string `json:"requiredFields"`
+	Structure            []string `json:"structure"`
+	StyleGuidelines      []string `json:"styleGuidelines"`
+	ValidationRules      []string `json:"validationRules"`
+	MediaRequirements    []string `json:"mediaRequirements"`
+	PublishingCapability string   `json:"publishingCapability"`
+	AutomationChannel    string   `json:"automationChannel"`
 }
 
 func (draft GeneratedDraft) Validate() error {
@@ -762,11 +859,21 @@ func (c *RuntimeConfig) CampaignContentPlanProvider() CampaignContentPlanProvide
 }
 
 func (c *RuntimeConfig) GenerationPipelineForUser(user model.User) GenerationPipelinePlan {
+	return c.GenerationPlanForUser(user, time.Now()).Pipeline
+}
+
+func (c *RuntimeConfig) GenerationPlanForUser(user model.User, now time.Time) GenerationExecutionPlan {
 	cfg := c.Snapshot()
-	if user.HasActiveVIP(time.Now()) {
-		return cfg.GenerationPipeline.VIP
+	if user.HasActiveVIP(now) {
+		return GenerationExecutionPlan{
+			SubscriptionTier: model.SubscriptionTierVIP,
+			Pipeline:         cfg.GenerationPipeline.VIP,
+		}
 	}
-	return cfg.GenerationPipeline.Free
+	return GenerationExecutionPlan{
+		SubscriptionTier: model.SubscriptionTierFree,
+		Pipeline:         cfg.GenerationPipeline.Free,
+	}
 }
 
 func normalizeConfig(cfg Config) Config {

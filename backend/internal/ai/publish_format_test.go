@@ -1,9 +1,54 @@
 package ai
 
 import (
+	"context"
 	"strings"
 	"testing"
 )
+
+func TestMasterVariantPromptAndMockPreserveFactBoundaryWithDistinctFormats(t *testing.T) {
+	master := &MasterContentContext{
+		ID: "cnt_master", Title: "内容飞轮", Summary: "稳定输出与复盘沉淀。",
+		Body: "先明确受众，再沉淀素材，最后复盘。", Keywords: []string{"内容飞轮"}, Source: "manual",
+	}
+	base := GenerateRequest{
+		WorkspaceID: "wks_1", UserID: "usr_1", ContentType: FormatXiaohongshuLongArticle,
+		Keywords: master.Keywords, Workspace: WorkspaceContext{Name: "工作区", Language: "zh-CN"},
+		Skill: SelectWritingSkill(FormatXiaohongshuLongArticle), PublishFormat: SelectPublishFormat(FormatXiaohongshuLongArticle),
+		MasterContent: master, VariantTarget: &VariantTargetContext{PlatformID: "plt_xhs", PlatformType: "xiaohongshu", PlatformName: "小红书"},
+	}
+	prompt := BuildPrompt(base)
+	for _, required := range []string{"主草稿是渠道变体唯一的事实源", "不得引入主草稿外", "不能把主草稿正文原样复制", master.Body} {
+		if !strings.Contains(prompt.System+prompt.User, required) {
+			t.Fatalf("variant prompt missing %q: %#v", required, prompt)
+		}
+	}
+	provider := NewMockProvider()
+	longResponse, err := provider.Generate(context.Background(), base)
+	if err != nil {
+		t.Fatalf("generate long variant: %v", err)
+	}
+	imageRequest := base
+	imageRequest.ContentType = FormatXiaohongshuImageNote
+	imageRequest.Skill = SelectWritingSkill(FormatXiaohongshuImageNote)
+	imageRequest.PublishFormat = SelectPublishFormat(FormatXiaohongshuImageNote)
+	imageResponse, err := provider.Generate(context.Background(), imageRequest)
+	if err != nil {
+		t.Fatalf("generate image variant: %v", err)
+	}
+	if longResponse.Draft.Body == imageResponse.Draft.Body || longResponse.Draft.Body == master.Body || imageResponse.Draft.Body == master.Body {
+		t.Fatalf("mock variants must be independently adapted: long=%q image=%q", longResponse.Draft.Body, imageResponse.Draft.Body)
+	}
+	if longResponse.PromptVersion != VariantPromptVersion || imageResponse.PromptVersion != VariantPromptVersion {
+		t.Fatalf("variant prompt versions = %q %q", longResponse.PromptVersion, imageResponse.PromptVersion)
+	}
+	if err := base.PublishFormat.ValidateDraft(longResponse.Draft); err != nil {
+		t.Fatalf("long variant contract: %v", err)
+	}
+	if err := imageRequest.PublishFormat.ValidateDraft(imageResponse.Draft); err != nil {
+		t.Fatalf("image variant contract: %v", err)
+	}
+}
 
 func TestSelectPublishFormatXiaohongshuLongArticle(t *testing.T) {
 	format := SelectPublishFormat(FormatXiaohongshuLongArticle)
@@ -19,12 +64,62 @@ func TestSelectPublishFormatXiaohongshuLongArticle(t *testing.T) {
 	if format.AutomationChannel != "playwright_xiaohongshu_long_article" {
 		t.Fatalf("automation channel = %q", format.AutomationChannel)
 	}
+	if format.PublishingCapability != PublishingCapabilityAutomatic || len(format.MediaRequirements) != 0 {
+		t.Fatalf("unexpected long article capability: %#v", format)
+	}
+}
+
+func TestSelectPublishFormatXiaohongshuImageNote(t *testing.T) {
+	format := SelectPublishFormat(FormatXiaohongshuImageNote)
+	if format.ID != FormatXiaohongshuImageNote || format.Mode != "image_note" {
+		t.Fatalf("unexpected image note identity: %#v", format)
+	}
+	if format.PublishingCapability != PublishingCapabilityManual || format.AutomationChannel != "manual_xiaohongshu_image_note" {
+		t.Fatalf("unexpected image note publish capability: %#v", format)
+	}
+	if format.TitleMaxRunes != 20 || format.BodyMaxRunes != 1000 || len(format.MediaRequirements) == 0 {
+		t.Fatalf("unexpected image note validation/media contract: %#v", format)
+	}
+	skill := SelectWritingSkill(FormatXiaohongshuImageNote)
+	if skill.ContentType != FormatXiaohongshuImageNote || skill.ID == SelectWritingSkill(FormatXiaohongshuLongArticle).ID {
+		t.Fatalf("image note should use an independent writing skill: %#v", skill)
+	}
+}
+
+func TestPublishFormatValidatesImageNoteLimits(t *testing.T) {
+	format := SelectPublishFormat(FormatXiaohongshuImageNote)
+	valid := GeneratedDraft{Title: "图文清单", Summary: "摘要", Body: "正文", Keywords: []string{"内容"}}
+	if err := format.ValidateDraft(valid); err != nil {
+		t.Fatalf("valid image note rejected: %v", err)
+	}
+
+	invalid := valid
+	invalid.Title = strings.Repeat("长", format.TitleMaxRunes+1)
+	if err := format.ValidateDraft(invalid); err == nil || !strings.Contains(err.Error(), FormatXiaohongshuImageNote) {
+		t.Fatalf("overlong image note title should fail with format context, got %v", err)
+	}
+}
+
+func TestGenericFormatCapabilitiesRemainPlatformAware(t *testing.T) {
+	article := SelectPublishFormat(FormatGenericArticle)
+	imageNote := SelectPublishFormat(FormatGenericImageNote)
+	if article.PublishingCapability != PublishingCapabilityPlatform {
+		t.Fatalf("generic article capability = %q, want platform dependent", article.PublishingCapability)
+	}
+	if imageNote.PublishingCapability != PublishingCapabilityManual || len(imageNote.MediaRequirements) == 0 {
+		t.Fatalf("generic image note should require manual media handoff: %#v", imageNote)
+	}
 }
 
 func TestNormalizeContentType(t *testing.T) {
 	value, ok := NormalizeContentType(FormatCaseStudy)
 	if !ok || value != FormatCaseStudy {
 		t.Fatalf("NormalizeContentType(case_study) = %q %v, want case_study true", value, ok)
+	}
+
+	value, ok = NormalizeContentType(FormatXiaohongshuImageNote)
+	if !ok || value != FormatXiaohongshuImageNote {
+		t.Fatalf("NormalizeContentType(image note) = %q %v, want image note true", value, ok)
 	}
 
 	value, ok = NormalizeContentType("")

@@ -700,6 +700,110 @@ export type ContentMetric = {
   createdAt: string;
 };
 
+export type CreationPerformanceMetrics = {
+  freshSampleCount: number;
+  averageViewCount: number;
+  averageImpressionCount: number;
+  averageEngagementCount: number;
+  engagementPerView: number;
+  averageEngagementRate: number;
+};
+
+export type CreationPerformanceFreshnessStatus = 'no_data' | 'fresh' | 'stale' | 'mixed';
+
+export type CreationPerformanceConfidence = 'none' | 'low' | 'medium' | 'high';
+
+export type CreationPerformanceEligibilityReason = 'no_fresh_metrics' | 'insufficient_fresh_samples' | 'eligible';
+
+export type CreationPerformanceLineageIds = {
+  publishJobIds: string[];
+  publishResultIds: string[];
+  contentIds: string[];
+  contentVariantIds: string[];
+  sourceGenerationRequestIds: string[];
+  variantGenerationRequestIds: string[];
+  generationRunIds: string[];
+  skillPackageVersionIds: string[];
+  retrievedKnowledgeEvidenceIds: string[];
+  mediaAccountIds: string[];
+  platformIds: string[];
+  publishFormatIds: string[];
+  metricIds: string[];
+};
+
+export type CreationPerformanceAggregate = {
+  dimension: string;
+  key: string;
+  label: string;
+  sampleCount: number;
+  measuredCount: number;
+  missingCount: number;
+  staleCount: number;
+  freshMeasuredCount: number;
+  latestCapturedAt?: string;
+  freshnessStatus: CreationPerformanceFreshnessStatus;
+  confidence: CreationPerformanceConfidence;
+  comparisonEligible: boolean;
+  eligibilityReason: CreationPerformanceEligibilityReason;
+  metrics: CreationPerformanceMetrics;
+  diagnostics: string[];
+  lineageIds: CreationPerformanceLineageIds;
+};
+
+export type CreationPerformanceMetricSnapshot = {
+  impressionCount: number;
+  viewCount: number;
+  likeCount: number;
+  commentCount: number;
+  shareCount: number;
+  favoriteCount: number;
+  clickCount: number;
+  engagementRate: number;
+};
+
+export type CreationPerformanceLineage = {
+  publishJobId: string;
+  publishResultId: string;
+  publishedAt: string;
+  contentId: string;
+  contentVariantId: string;
+  variantGenerationRequestId: string;
+  sourceGenerationRequestId: string;
+  generationRunId: string;
+  skillPackageVersionId: string;
+  skillId: string;
+  skillVersion: string;
+  promptVersion: string;
+  retrievedKnowledgeIds: string[];
+  mediaAccountId: string;
+  mediaAccountLabel: string;
+  platformId: string;
+  platformLabel: string;
+  publishFormatId: string;
+  metricId: string;
+  metricCapturedAt?: string;
+  metricFreshness: 'missing' | 'stale' | 'fresh';
+  metricSnapshot?: CreationPerformanceMetricSnapshot;
+};
+
+export type CreationPerformanceResponse = {
+  generatedAt: string;
+  window: {
+    from: string;
+    to: string;
+  };
+  minimumFreshSampleCount: number;
+  freshnessThresholdDays: number;
+  summary: CreationPerformanceAggregate;
+  byVariant: CreationPerformanceAggregate[];
+  byAccount: CreationPerformanceAggregate[];
+  byPlatform: CreationPerformanceAggregate[];
+  byPublishFormat: CreationPerformanceAggregate[];
+  bySkillPackage: CreationPerformanceAggregate[];
+  byKnowledgeEvidence: CreationPerformanceAggregate[];
+  lineage: CreationPerformanceLineage[];
+};
+
 export type MediaAccountSyncJob = {
   id: string;
   workspaceId: string;
@@ -936,6 +1040,50 @@ export type Content = {
   updatedAt: string;
 };
 
+export type ContentVariantStatus = 'draft' | 'review' | 'ready' | 'scheduled' | 'published' | 'failed' | 'archived';
+
+export type ContentVariant = {
+  id: string;
+  workspaceId: string;
+  masterContentId: string;
+  platformId: string;
+  publishFormatId: string;
+  mediaAccountId: string;
+  title: string;
+  summary: string;
+  body: string;
+  keywords: string[];
+  status: ContentVariantStatus;
+  source: string;
+  generationRequestId: string;
+  generationRunId: string;
+  provenance: Record<string, unknown>;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type ContentVariantTarget = {
+  platformId: string;
+  publishFormatId: string;
+  mediaAccountId?: string;
+};
+
+export type GenerateContentVariantsPayload = {
+  targets: ContentVariantTarget[];
+};
+
+export type ContentVariantGenerationOutcome = {
+  target: ContentVariantTarget;
+  status: 'created' | 'reused' | 'failed';
+  variant?: ContentVariant;
+  error?: string;
+};
+
+export type GenerateContentVariantsResponse = {
+  masterContentId: string;
+  outcomes: ContentVariantGenerationOutcome[];
+};
+
 export type GenerationPipelinePlan = {
   inputAnalysis: boolean;
   contentPlan: boolean;
@@ -948,6 +1096,60 @@ export type GenerationPipelineSettings = {
   vip: GenerationPipelinePlan;
 };
 
+export type PerformanceInsightTarget = {
+  platformId: string;
+  publishFormatId: string;
+  mediaAccountId: string;
+  skillPackageVersionId: string;
+  knowledgeEvidenceIds: string[];
+};
+
+export type PerformanceInsightMetrics = {
+  averageViewCount: number;
+  averageImpressionCount: number;
+  averageEngagementCount: number;
+  engagementPerView: number;
+  averageEngagementRate: number;
+};
+
+export type PerformanceInsightEvidence = {
+  publishJobIds: string[];
+  metricIds: string[];
+  contentVariantIds: string[];
+  sourceGenerationRequestIds: string[];
+  retrievedKnowledgeEvidenceIds: string[];
+};
+
+export type PerformanceInsightSignal = {
+  dimension: string;
+  key: string;
+  label: string;
+  sampleCount: number;
+  measuredCount: number;
+  missingCount: number;
+  staleCount: number;
+  freshMeasuredCount: number;
+  freshnessStatus: string;
+  confidence: string;
+  comparisonEligible: boolean;
+  latestCapturedAt?: string;
+  metrics: PerformanceInsightMetrics;
+  evidence: PerformanceInsightEvidence;
+};
+
+export type PerformanceInsightContext = {
+  requested: boolean;
+  decision: 'pending' | 'disabled' | 'no_eligible_data' | 'selected' | string;
+  reason: string;
+  contextVersion: string;
+  generatedAt: string;
+  target: PerformanceInsightTarget;
+  selectedAggregateKeys: string[];
+  signals: PerformanceInsightSignal[];
+  guidance: string[];
+  serializedBytes: number;
+};
+
 export type GenerationTraceStep = {
   id: string;
   label: string;
@@ -955,6 +1157,7 @@ export type GenerationTraceStep = {
   summary: string;
   details: string[];
   warnings: string[];
+  performanceInsights?: PerformanceInsightContext;
 };
 
 export type GenerationTrace = {
@@ -963,6 +1166,7 @@ export type GenerationTrace = {
   steps: GenerationTraceStep[];
   warnings: string[];
   retrievedKnowledgeIds: string[];
+  performanceInsights: PerformanceInsightContext;
 };
 
 export type GenerateContentResponse = {
@@ -970,7 +1174,7 @@ export type GenerateContentResponse = {
   trace: GenerationTrace;
 };
 
-export type ContentGenerationRunStatus = 'queued' | 'running' | 'succeeded' | 'failed';
+export type ContentGenerationRunStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'canceled';
 
 export type ContentGenerationRunResponse = {
   runId: string;
@@ -978,6 +1182,7 @@ export type ContentGenerationRunResponse = {
   content?: Content;
   trace: GenerationTrace;
   error?: string;
+  lastEventSequence: number;
   createdAt: string;
   updatedAt: string;
   finishedAt?: string;
@@ -986,7 +1191,8 @@ export type ContentGenerationRunResponse = {
 export type ContentGenerationRunEvent = {
   eventId: string;
   runId: string;
-  type: 'step' | 'done' | 'failed' | string;
+  type: 'step' | 'done' | 'failed' | 'canceled' | string;
+  sequence: number;
   step?: GenerationTraceStep;
   trace?: GenerationTrace;
   content?: Content;
@@ -1096,6 +1302,8 @@ export type PublishSchedule = {
   workspaceId: string;
   name: string;
   contentId: string;
+  contentVariantId: string;
+  variantPublishBatchId: string;
   mediaAccountId: string;
   frequency: PublishScheduleFrequency;
   nextRunAt: string;
@@ -1110,12 +1318,41 @@ export type PublishJob = {
   workspaceId: string;
   scheduleId: string;
   contentId: string;
+  contentVariantId: string;
+  variantPublishBatchId: string;
   mediaAccountId: string;
   status: PublishJobStatus;
   scheduledAt: string;
   externalUrl: string;
   lastMessage: string;
   attributionMetadata: Record<string, unknown>;
+};
+
+export type PublishBatchTarget = {
+  variantId: string;
+  mediaAccountId: string;
+  name?: string;
+  frequency?: PublishScheduleFrequency;
+  nextRunAt: string;
+};
+
+export type CreatePublishBatchPayload = {
+  targets: PublishBatchTarget[];
+};
+
+export type PublishBatchOutcome = {
+  target: PublishBatchTarget;
+  status: 'queued' | 'manual_pending' | 'failed';
+  schedule?: PublishSchedule;
+  job?: PublishJob;
+  code?: string;
+  error?: string;
+};
+
+export type CreatePublishBatchResponse = {
+  batchId: string;
+  outcomes: PublishBatchOutcome[];
+  idempotentReplay: boolean;
 };
 
 export type PublishJobRunStatus = 'queued' | 'running' | 'succeeded' | 'manual_required' | 'failed' | 'timeout' | 'canceled';
@@ -2036,6 +2273,7 @@ export type GenerateContentPayload = {
   publishFormatId?: string;
   mediaAccountId?: string;
   skillPackageVersionId?: string;
+  usePerformanceInsights: boolean;
 };
 
 export type CreateContentPayload = {

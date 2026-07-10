@@ -1,6 +1,7 @@
 package model
 
 import (
+	"encoding/json"
 	"time"
 
 	"geopress/backend/internal/domain"
@@ -633,30 +634,63 @@ type Content struct {
 	UpdatedAt                time.Time      `json:"updatedAt"`
 }
 
+type ContentVariantStatus string
+
+const (
+	ContentVariantDraft     ContentVariantStatus = "draft"
+	ContentVariantReview    ContentVariantStatus = "review"
+	ContentVariantReady     ContentVariantStatus = "ready"
+	ContentVariantScheduled ContentVariantStatus = "scheduled"
+	ContentVariantPublished ContentVariantStatus = "published"
+	ContentVariantFailed    ContentVariantStatus = "failed"
+	ContentVariantArchived  ContentVariantStatus = "archived"
+)
+
+type ContentVariant struct {
+	ID                  string               `json:"id"`
+	WorkspaceID         string               `json:"workspaceId"`
+	MasterContentID     string               `json:"masterContentId"`
+	PlatformID          string               `json:"platformId"`
+	PublishFormatID     string               `json:"publishFormatId"`
+	MediaAccountID      string               `json:"mediaAccountId"`
+	Title               string               `json:"title"`
+	Summary             string               `json:"summary"`
+	Body                string               `json:"body"`
+	Keywords            []string             `json:"keywords"`
+	Status              ContentVariantStatus `json:"status"`
+	Source              string               `json:"source"`
+	GenerationRequestID string               `json:"generationRequestId"`
+	GenerationRunID     string               `json:"generationRunId"`
+	Provenance          map[string]any       `json:"provenance"`
+	CreatedAt           time.Time            `json:"createdAt"`
+	UpdatedAt           time.Time            `json:"updatedAt"`
+}
+
 type GenerationRequest struct {
-	ID                    string    `json:"id"`
-	WorkspaceID           string    `json:"workspaceId"`
-	UserID                string    `json:"userId"`
-	KnowledgeBaseID       string    `json:"knowledgeBaseId"`
-	ContentID             string    `json:"contentId"`
-	SkillPackageVersionID string    `json:"skillPackageVersionId"`
-	Provider              string    `json:"provider"`
-	Model                 string    `json:"model"`
-	ContentType           string    `json:"contentType"`
-	Keywords              []string  `json:"keywords"`
-	Prompt                string    `json:"prompt"`
-	PromptVersion         string    `json:"promptVersion"`
-	SkillID               string    `json:"skillId"`
-	SkillVersion          string    `json:"skillVersion"`
-	RetrievedKnowledgeIDs []string  `json:"retrievedKnowledgeIds"`
-	RawOutput             string    `json:"rawOutput"`
-	ParsedOutput          string    `json:"parsedOutput"`
-	InputTokens           int       `json:"inputTokens"`
-	OutputTokens          int       `json:"outputTokens"`
-	TotalTokens           int       `json:"totalTokens"`
-	Status                string    `json:"status"`
-	ErrorMessage          string    `json:"errorMessage"`
-	CreatedAt             time.Time `json:"createdAt"`
+	ID                    string         `json:"id"`
+	WorkspaceID           string         `json:"workspaceId"`
+	UserID                string         `json:"userId"`
+	KnowledgeBaseID       string         `json:"knowledgeBaseId"`
+	ContentID             string         `json:"contentId"`
+	SkillPackageVersionID string         `json:"skillPackageVersionId"`
+	Provider              string         `json:"provider"`
+	Model                 string         `json:"model"`
+	ContentType           string         `json:"contentType"`
+	Keywords              []string       `json:"keywords"`
+	Prompt                string         `json:"prompt"`
+	PromptVersion         string         `json:"promptVersion"`
+	SkillID               string         `json:"skillId"`
+	SkillVersion          string         `json:"skillVersion"`
+	RetrievedKnowledgeIDs []string       `json:"retrievedKnowledgeIds"`
+	RawOutput             string         `json:"rawOutput"`
+	ParsedOutput          string         `json:"parsedOutput"`
+	InputTokens           int            `json:"inputTokens"`
+	OutputTokens          int            `json:"outputTokens"`
+	TotalTokens           int            `json:"totalTokens"`
+	Status                string         `json:"status"`
+	ErrorMessage          string         `json:"errorMessage"`
+	AttributionMetadata   map[string]any `json:"attributionMetadata"`
+	CreatedAt             time.Time      `json:"createdAt"`
 }
 
 type CampaignStatus string
@@ -1540,15 +1574,17 @@ const (
 )
 
 type PublishSchedule struct {
-	ID             string                   `json:"id"`
-	WorkspaceID    string                   `json:"workspaceId"`
-	Name           string                   `json:"name"`
-	ContentID      string                   `json:"contentId"`
-	MediaAccountID string                   `json:"mediaAccountId"`
-	Frequency      PublishScheduleFrequency `json:"frequency"`
-	NextRunAt      time.Time                `json:"nextRunAt"`
-	Enabled        bool                     `json:"enabled"`
-	CreatedAt      time.Time                `json:"createdAt"`
+	ID                    string                   `json:"id"`
+	WorkspaceID           string                   `json:"workspaceId"`
+	Name                  string                   `json:"name"`
+	ContentID             string                   `json:"contentId"`
+	ContentVariantID      string                   `json:"contentVariantId"`
+	VariantPublishBatchID string                   `json:"variantPublishBatchId"`
+	MediaAccountID        string                   `json:"mediaAccountId"`
+	Frequency             PublishScheduleFrequency `json:"frequency"`
+	NextRunAt             time.Time                `json:"nextRunAt"`
+	Enabled               bool                     `json:"enabled"`
+	CreatedAt             time.Time                `json:"createdAt"`
 }
 
 type PublishJobStatus string
@@ -1563,16 +1599,56 @@ const (
 )
 
 type PublishJob struct {
-	ID                  string           `json:"id"`
-	WorkspaceID         string           `json:"workspaceId"`
-	ScheduleID          string           `json:"scheduleId"`
-	ContentID           string           `json:"contentId"`
-	MediaAccountID      string           `json:"mediaAccountId"`
-	Status              PublishJobStatus `json:"status"`
-	ScheduledAt         time.Time        `json:"scheduledAt"`
-	ExternalURL         string           `json:"externalUrl"`
-	LastMessage         string           `json:"lastMessage"`
-	AttributionMetadata map[string]any   `json:"attributionMetadata"`
+	ID                    string           `json:"id"`
+	WorkspaceID           string           `json:"workspaceId"`
+	ScheduleID            string           `json:"scheduleId"`
+	ContentID             string           `json:"contentId"`
+	ContentVariantID      string           `json:"contentVariantId"`
+	VariantPublishBatchID string           `json:"variantPublishBatchId"`
+	MediaAccountID        string           `json:"mediaAccountId"`
+	Status                PublishJobStatus `json:"status"`
+	ScheduledAt           time.Time        `json:"scheduledAt"`
+	ExternalURL           string           `json:"externalUrl"`
+	LastMessage           string           `json:"lastMessage"`
+	AttributionMetadata   map[string]any   `json:"attributionMetadata"`
+}
+
+type VariantPublishBatchOutcomeStatus string
+
+const (
+	VariantPublishBatchQueued        VariantPublishBatchOutcomeStatus = "queued"
+	VariantPublishBatchManualPending VariantPublishBatchOutcomeStatus = "manual_pending"
+	VariantPublishBatchFailed        VariantPublishBatchOutcomeStatus = "failed"
+)
+
+type VariantPublishBatchTarget struct {
+	VariantID      string                   `json:"variantId"`
+	MediaAccountID string                   `json:"mediaAccountId"`
+	Name           string                   `json:"name"`
+	Frequency      PublishScheduleFrequency `json:"frequency"`
+	NextRunAt      time.Time                `json:"nextRunAt"`
+}
+
+type VariantPublishBatchOutcome struct {
+	Target   VariantPublishBatchTarget        `json:"target"`
+	Status   VariantPublishBatchOutcomeStatus `json:"status"`
+	Schedule *PublishSchedule                 `json:"schedule,omitempty"`
+	Job      *PublishJob                      `json:"job,omitempty"`
+	Code     string                           `json:"code,omitempty"`
+	Error    string                           `json:"error,omitempty"`
+}
+
+// VariantPublishBatch is the durable idempotency boundary for one reviewed queueing command.
+type VariantPublishBatch struct {
+	ID              string                       `json:"id"`
+	WorkspaceID     string                       `json:"workspaceId"`
+	UserID          string                       `json:"userId"`
+	IdempotencyKey  string                       `json:"idempotencyKey"`
+	RequestHash     string                       `json:"requestHash"`
+	RequestSnapshot json.RawMessage              `json:"requestSnapshot"`
+	Outcomes        []VariantPublishBatchOutcome `json:"outcomes"`
+	CreatedAt       time.Time                    `json:"createdAt"`
+	UpdatedAt       time.Time                    `json:"updatedAt"`
 }
 
 type PublishJobRunStatus string
@@ -1634,6 +1710,46 @@ type PublishJobRunEvent struct {
 	StartedAt    *time.Time               `json:"startedAt,omitempty"`
 	FinishedAt   *time.Time               `json:"finishedAt,omitempty"`
 	CreatedAt    time.Time                `json:"createdAt"`
+}
+
+type ContentGenerationRunStatus string
+
+const (
+	ContentGenerationRunQueued    ContentGenerationRunStatus = "queued"
+	ContentGenerationRunRunning   ContentGenerationRunStatus = "running"
+	ContentGenerationRunSucceeded ContentGenerationRunStatus = "succeeded"
+	ContentGenerationRunFailed    ContentGenerationRunStatus = "failed"
+	ContentGenerationRunCanceled  ContentGenerationRunStatus = "canceled"
+)
+
+// ContentGenerationRun 将接收时的不可变快照与可变生命周期状态分开保存。
+type ContentGenerationRun struct {
+	ID                    string                     `json:"id"`
+	WorkspaceID           string                     `json:"workspaceId"`
+	UserID                string                     `json:"userId"`
+	IdempotencyKey        string                     `json:"idempotencyKey"`
+	RequestHash           string                     `json:"requestHash"`
+	Status                ContentGenerationRunStatus `json:"status"`
+	RequestSnapshot       json.RawMessage            `json:"requestSnapshot"`
+	ExecutionPlanSnapshot json.RawMessage            `json:"executionPlanSnapshot"`
+	TraceSnapshot         json.RawMessage            `json:"traceSnapshot"`
+	ContentID             string                     `json:"contentId"`
+	ErrorMessage          string                     `json:"errorMessage"`
+	LastEventSequence     int                        `json:"lastEventSequence"`
+	StartedAt             *time.Time                 `json:"startedAt,omitempty"`
+	FinishedAt            *time.Time                 `json:"finishedAt,omitempty"`
+	CreatedAt             time.Time                  `json:"createdAt"`
+	UpdatedAt             time.Time                  `json:"updatedAt"`
+}
+
+type ContentGenerationRunEvent struct {
+	ID          string          `json:"id"`
+	WorkspaceID string          `json:"workspaceId"`
+	RunID       string          `json:"runId"`
+	Type        string          `json:"type"`
+	Payload     json.RawMessage `json:"payload"`
+	Sequence    int             `json:"sequence"`
+	CreatedAt   time.Time       `json:"createdAt"`
 }
 
 type BrandAssetStatus string

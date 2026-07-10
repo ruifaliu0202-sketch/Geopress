@@ -389,6 +389,9 @@ func (p *MockProvider) GenerateCampaignContentPlan(_ context.Context, req Campai
 
 func (p *MockProvider) Generate(_ context.Context, req GenerateRequest) (GenerateResponse, error) {
 	prompt := BuildPrompt(req)
+	if req.MasterContent != nil {
+		return p.generateMasterVariant(req, prompt)
+	}
 	ids := knowledgeIDs(req.KnowledgeChunks)
 	knowledgeSummary := "当前工作区尚未维护可用知识条目。"
 	if len(req.KnowledgeChunks) > 0 {
@@ -409,6 +412,14 @@ func (p *MockProvider) Generate(_ context.Context, req GenerateRequest) (Generat
 			{Heading: "先把目标读者说清楚", Body: "确认内容写给谁、解决什么问题、读者看完能做什么。"},
 			{Heading: "把知识库变成可复用素材", Body: knowledgeSummary},
 			{Heading: "发布前做最后检查", Body: "检查标题长度、事实边界、隐私信息和话题相关性。"},
+		}
+	} else if req.PublishFormat.ID == FormatXiaohongshuImageNote || req.PublishFormat.ID == FormatGenericImageNote {
+		title = truncateRunes(fmt.Sprintf("%s实用清单", req.Keywords[0]), req.PublishFormat.TitleMaxRunes)
+		body = fmt.Sprintf("做%s时，可以先从这 3 件事开始：\n\n1. 先确认目标读者和使用场景。\n2. 从知识库中核对可公开事实：%s\n3. 每张配图只承载一个重点，发布前人工确认封面、顺序、版权和隐私。\n\n你最想先解决哪一步？\n\n%s", strings.Join(req.Keywords, "、"), knowledgeSummary, strings.Join(xiaohongshuMockHashtags(req.Keywords), " "))
+		sections = []GeneratedSection{
+			{Heading: "场景与读者", Body: "先确认内容写给谁，以及希望读者看完采取什么行动。"},
+			{Heading: "图片交接", Body: "每张图片对应一个正文重点，人工确认封面、顺序、版权和隐私。"},
+			{Heading: "发布前检查", Body: "核对事实、正文、图片和话题是否一致。"},
 		}
 	}
 	draft := GeneratedDraft{
@@ -434,7 +445,85 @@ func (p *MockProvider) Generate(_ context.Context, req GenerateRequest) (Generat
 		Model:         p.Model(),
 		TokenUsage:    mockTokenUsage(prompt.User, body),
 		RetrievedIDs:  ids,
-		PromptVersion: PromptVersion,
+		PromptVersion: generationPromptVersion(req),
+		SkillID:       req.Skill.ID,
+		SkillVersion:  req.Skill.Version,
+	}, nil
+}
+
+func (p *MockProvider) generateMasterVariant(req GenerateRequest, prompt PromptTranscript) (GenerateResponse, error) {
+	master := req.MasterContent
+	targetLabel := req.PublishFormat.Name
+	if req.VariantTarget != nil && strings.TrimSpace(req.VariantTarget.PlatformName) != "" {
+		targetLabel = req.VariantTarget.PlatformName + " " + req.PublishFormat.Name
+	}
+	keywords := uniqueStrings(append([]string{}, master.Keywords...))
+	if len(keywords) == 0 {
+		keywords = []string{emptyAs(strings.TrimSpace(master.Title), "主稿")}
+	}
+	titleSuffix := "渠道版"
+	body := fmt.Sprintf("%s适配说明：以下内容根据已接受主稿重新组织。\n\n核心内容\n%s\n\n主稿摘要\n%s\n\n审阅提示\n请核对渠道表达是否准确，确认后再进入发布流程。", targetLabel, master.Body, master.Summary)
+	warnings := []string{}
+	switch req.PublishFormat.ID {
+	case FormatXiaohongshuLongArticle:
+		titleSuffix = "小红书长文版"
+		body = fmt.Sprintf("想快速理解%s，可以先从主稿里的核心信息开始。\n\n一、先看结论\n%s\n\n二、展开说明\n%s\n\n三、发布前检查\n这份长文只重组主稿已有信息，请人工确认措辞和事实边界。\n\n%s", master.Title, master.Summary, master.Body, strings.Join(xiaohongshuMockHashtags(keywords), " "))
+	case FormatXiaohongshuImageNote:
+		titleSuffix = "图文清单"
+		body = fmt.Sprintf("%s｜图文重点\n\n1. 核心结论：%s\n2. 主稿内容：%s\n3. 发布前逐张核对图片与文字。\n\n你最关注哪一点？\n\n%s", master.Title, master.Summary, master.Body, strings.Join(xiaohongshuMockHashtags(keywords), " "))
+		warnings = append(warnings, "当前格式需要人工准备并核对图片素材。")
+	case FormatGenericImageNote:
+		titleSuffix = "图文版"
+		body = fmt.Sprintf("%s｜配图文案\n\n封面重点：%s\n\n正文要点：%s\n\n配图交接：请让每张图片对应一个主稿要点，并人工核对版权、隐私与事实一致性。", targetLabel, master.Summary, master.Body)
+		warnings = append(warnings, "当前格式需要人工准备图片并完成发布交接。")
+	case FormatBrief:
+		titleSuffix = "短文版"
+		body = fmt.Sprintf("%s\n\n%s\n\n以上内容来自已接受主稿，发布前请核对渠道语气。", master.Summary, master.Body)
+	case FormatCaseStudy:
+		titleSuffix = "案例结构版"
+		body = fmt.Sprintf("背景\n%s\n\n核心信息\n%s\n\n可复用结论\n%s\n\n主稿没有提供的数据或结果不作补充。", master.Title, master.Body, master.Summary)
+	case FormatProductIntro:
+		titleSuffix = "渠道介绍版"
+		body = fmt.Sprintf("面向%s读者的内容介绍\n\n核心价值\n%s\n\n详细说明\n%s\n\n下一步请根据主稿事实人工确认行动表达。", targetLabel, master.Summary, master.Body)
+	}
+	title := truncateRunes(strings.TrimSpace(master.Title)+"｜"+titleSuffix, req.PublishFormat.TitleMaxRunes)
+	if strings.TrimSpace(master.Title) == "" {
+		title = truncateRunes(keywords[0]+"｜"+titleSuffix, req.PublishFormat.TitleMaxRunes)
+	}
+	summary := truncateRunes(emptyAs(strings.TrimSpace(master.Summary), strings.TrimSpace(master.Body))+"（已适配"+targetLabel+"）", 80)
+	body = strings.TrimSpace(body)
+	if req.PublishFormat.BodyMaxRunes > 0 {
+		body = truncateRunes(body, req.PublishFormat.BodyMaxRunes)
+	}
+	if body == strings.TrimSpace(master.Body) {
+		body = targetLabel + "渠道适配版\n\n" + body
+	}
+	draft := GeneratedDraft{
+		Title:    title,
+		Summary:  summary,
+		Body:     body,
+		Keywords: keywords,
+		Sections: []GeneratedSection{
+			{Heading: "渠道定位", Body: targetLabel + "表达结构"},
+			{Heading: "主稿事实", Body: emptyAs(strings.TrimSpace(master.Summary), strings.TrimSpace(master.Body))},
+			{Heading: "人工审阅", Body: "核对事实边界、渠道语气和素材准备状态。"},
+		},
+		UsedKnowledgeIDs: []string{},
+		Warnings:         warnings,
+	}
+	raw, err := json.Marshal(draft)
+	if err != nil {
+		return GenerateResponse{}, err
+	}
+	return GenerateResponse{
+		Draft:         draft,
+		Prompt:        prompt,
+		RawOutput:     raw,
+		Provider:      p.Name(),
+		Model:         p.Model(),
+		TokenUsage:    mockTokenUsage(prompt.User, draft.Body),
+		RetrievedIDs:  []string{},
+		PromptVersion: VariantPromptVersion,
 		SkillID:       req.Skill.ID,
 		SkillVersion:  req.Skill.Version,
 	}, nil
@@ -505,7 +594,7 @@ func (p *MockProvider) RewriteGeneratedDraft(_ context.Context, req GenerateRequ
 		Model:         p.Model(),
 		TokenUsage:    mockTokenUsage(prompt.User, draft.Body),
 		RetrievedIDs:  knowledgeIDs(req.KnowledgeChunks),
-		PromptVersion: PromptVersion,
+		PromptVersion: generationPromptVersion(req),
 		SkillID:       req.Skill.ID,
 		SkillVersion:  req.Skill.Version,
 	}, nil

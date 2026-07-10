@@ -41,6 +41,7 @@ import RestoreFromTrashOutlinedIcon from '@mui/icons-material/RestoreFromTrashOu
 import TuneOutlinedIcon from '@mui/icons-material/TuneOutlined';
 import {
   ApiRequestError,
+  cancelContentGenerationRun,
   deleteKnowledgeAssetForever,
   deleteKnowledgeBaseForever,
   fetchKnowledgeTrash,
@@ -56,6 +57,7 @@ import { AIThinkingOverlay } from './components/AIThinkingOverlay';
 import {
   failThinkingStep,
   generationThinkingSteps,
+  generationTraceSubtitle,
   initialThinkingState,
 } from './components/aiThinkingModel';
 import { FloatingWorkspaceAssistant } from './components/assistant';
@@ -64,12 +66,13 @@ import { WorkspaceShell } from './components/layout/WorkspaceShell';
 import { OnboardingTour } from './components/OnboardingTour';
 import type { OnboardingTourStep } from './components/OnboardingTour';
 import { WorkspaceDialogs } from './features/workspace/dialogs';
+import { ContentDetailDrawer } from './features/workspace/ContentDetailDrawer';
 import {
   ActiveView,
   LoginView,
   OnboardingView,
 } from './features/workspace/views';
-import type { GenerationTrace, User, WorkspaceData } from './types';
+import type { Content, GenerationTrace, User, WorkspaceData } from './types';
 import {
   themePresets,
   type ThemePreference,
@@ -545,8 +548,11 @@ function App({
   const [reloadKey, setReloadKey] = useState(0);
   const [dialog, setDialog] = useState<DialogKey>(null);
   const [selectedContentId, setSelectedContentId] = useState('');
+  const [generatedContentDetail, setGeneratedContentDetail] = useState<Content | null>(null);
   const [selectedMediaAccountId, setSelectedMediaAccountId] = useState('');
   const [thinking, setThinking] = useState(initialThinkingState);
+  const [activeGenerationRunId, setActiveGenerationRunId] = useState('');
+  const [cancelingGeneration, setCancelingGeneration] = useState(false);
   const [tourOpen, setTourOpen] = useState(false);
   const [tourStepIndex, setTourStepIndex] = useState(0);
   const [tourAutoStarted, setTourAutoStarted] = useState(false);
@@ -664,12 +670,15 @@ function App({
     setWorkspace(null);
     setActiveView('overview');
     setDialog(null);
+    setGeneratedContentDetail(null);
     setThinking(initialThinkingState);
+    setActiveGenerationRunId('');
     setTourOpen(false);
     setTourStepIndex(0);
     setTourAutoStarted(false);
   };
   const startGenerationThinking = () => {
+    setActiveGenerationRunId('');
     setThinking({
       open: true,
       blocking: true,
@@ -680,19 +689,35 @@ function App({
     });
   };
   const failThinking = (message: string) => failThinkingStep(setThinking, message);
-  const showGenerationTrace = (trace: GenerationTrace) => {
-    const running = trace.steps.some((step) => step.status === 'running' || step.status === 'pending');
+  const showGenerationTrace = (trace: GenerationTrace, status: string) => {
+    const running = status === 'queued' || status === 'running';
     setThinking({
       open: true,
       blocking: running,
       title: 'AI 生文思考过程',
-      subtitle: `${trace.subscriptionTier || 'free'} 链路 / ${trace.steps.length} 个阶段`,
+      subtitle: generationTraceSubtitle(trace),
       steps: [],
       trace,
     });
   };
   const closeThinking = () => {
     setThinking((current) => ({ ...current, open: false, blocking: false }));
+  };
+  const cancelActiveGeneration = async () => {
+    if (!activeGenerationRunId || cancelingGeneration) return;
+    setCancelingGeneration(true);
+    try {
+      const run = await cancelContentGenerationRun(token, workspaceId, activeGenerationRunId);
+      showGenerationTrace(run.trace, run.status);
+      if (run.status === 'canceled') {
+        setThinking((current) => ({ ...current, subtitle: '生成已取消', blocking: false }));
+        setActiveGenerationRunId('');
+      }
+    } catch (err) {
+      failThinking(err instanceof Error ? err.message : '取消生成失败');
+    } finally {
+      setCancelingGeneration(false);
+    }
   };
 
   if (!token) {
@@ -902,7 +927,26 @@ function App({
           }}
           onStartGenerationThinking={startGenerationThinking}
           onGeneratedTrace={showGenerationTrace}
-          onThinkingFailed={failThinking}
+          onThinkingFailed={(message) => {
+            setActiveGenerationRunId('');
+            failThinking(message);
+          }}
+          onGenerationAccepted={setActiveGenerationRunId}
+          onGenerationCanceled={(trace) => {
+            setActiveGenerationRunId('');
+            showGenerationTrace(trace, 'canceled');
+            setThinking((current) => ({ ...current, subtitle: '生成已取消', blocking: false }));
+          }}
+          onGenerationCompleted={(content) => {
+            // 生成终态只由应用协调器切换右侧面板，避免 Thinking 与草稿详情两个 Drawer 同时保持 open。
+            setThinking((current) => ({ ...current, open: false, blocking: false }));
+            setActiveGenerationRunId('');
+            setDialog(null);
+            setSelectedMediaAccountId('');
+            setActiveView('contents');
+            setGeneratedContentDetail(content);
+            refresh();
+          }}
         />
       )}
       <TrashDialog
@@ -919,7 +963,28 @@ function App({
         onThemePreferenceChange={onThemePreferenceChange}
         onClose={() => setSettingsOpen(false)}
       />
-      <AIThinkingOverlay state={thinking} onClose={closeThinking} />
+      <AIThinkingOverlay
+        state={thinking}
+        onClose={closeThinking}
+        onCancel={activeGenerationRunId && thinking.blocking ? cancelActiveGeneration : undefined}
+        canceling={cancelingGeneration}
+      />
+      {workspace && (
+        <ContentDetailDrawer
+          open={Boolean(generatedContentDetail)}
+          content={generatedContentDetail}
+          data={workspace}
+          token={token}
+          workspaceId={workspaceId}
+          onClose={() => setGeneratedContentDetail(null)}
+          onScheduled={refresh}
+          onPreparePublish={(contentId) => {
+            setGeneratedContentDetail(null);
+            setSelectedContentId(contentId);
+            setDialog('publishPrepare');
+          }}
+        />
+      )}
       {workspace && (
         <FloatingWorkspaceAssistant
           workspace={currentWorkspace}

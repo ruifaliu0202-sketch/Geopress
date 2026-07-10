@@ -13,6 +13,7 @@ import {
   DialogTitle,
   Divider,
   FormControl,
+  FormControlLabel,
   Grid,
   IconButton,
   InputLabel,
@@ -25,6 +26,7 @@ import {
   Paper,
   Select,
   Stack,
+  Switch,
   TextField,
   Tooltip,
   Typography,
@@ -62,6 +64,11 @@ import {
   streamPublishJobRunEvents,
   uploadKnowledgeAsset,
 } from '../../api';
+import {
+  normalizeGenerationTrace,
+  normalizeGenerationTraceStep,
+  normalizePerformanceInsightContext,
+} from '../../generationTrace';
 import { DialogBaseProps, FormDialog, InfoRow, SelectField, VIPFeatureButton } from '../../components/common';
 import { WorkflowDrawer } from '../../components/WorkflowDrawer';
 import type { WorkflowState, WorkflowStep, WorkflowStepStatus } from '../../components/workflowModel';
@@ -96,17 +103,13 @@ import {
   splitGenerationKeywords,
   splitKeywords,
 } from '../../utils/formatters';
+import {
+  contentPublishFormatId,
+  platformContentFormatOptions,
+  supportsAutomaticPublishFormat,
+} from './contentFormatModel';
 
 type KnowledgeScopeMode = 'auto' | 'selected' | 'none';
-
-type PlatformContentFormatOption = {
-  id: string;
-  label: string;
-  description: string;
-  publishFormatId: string;
-  capabilityFormat: string;
-  requiresImage?: boolean;
-};
 
 const publishWorkflowStageLabels: Record<string, string> = {
   prepare_post: '准备发布稿',
@@ -350,25 +353,19 @@ function ComposerMetaRow({ label, value }: { label: string; value: string }) {
   );
 }
 
-function normalizeGenerationTrace(trace?: GenerationTrace | null): GenerationTrace {
-  return {
-    subscriptionTier: trace?.subscriptionTier ?? '',
-    pipeline: trace?.pipeline ?? { inputAnalysis: false, contentPlan: false, qualityCheck: false, rewriteRounds: 0 },
-    steps: trace?.steps ?? [],
-    warnings: trace?.warnings ?? [],
-    retrievedKnowledgeIds: trace?.retrievedKnowledgeIds ?? [],
-  };
-}
-
 function upsertGenerationTraceStep(trace: GenerationTrace, step: GenerationTraceStep): GenerationTrace {
+  const normalizedStep = normalizeGenerationTraceStep(step);
   const steps = trace.steps ?? [];
-  const nextSteps = steps.some((item) => item.id === step.id)
-    ? steps.map((item) => (item.id === step.id ? step : item))
-    : [...steps, step];
+  const nextSteps = steps.some((item) => item.id === normalizedStep.id)
+    ? steps.map((item) => (item.id === normalizedStep.id ? normalizedStep : item))
+    : [...steps, normalizedStep];
   return {
     ...trace,
     steps: nextSteps,
     warnings: collectGenerationTraceWarnings(nextSteps),
+    performanceInsights: normalizedStep.performanceInsights
+      ? normalizePerformanceInsightContext(normalizedStep.performanceInsights)
+      : trace.performanceInsights,
   };
 }
 
@@ -402,72 +399,6 @@ function defaultComposerAccountId(data: WorkspaceData, platformId: string) {
   return data.mediaAccounts.find((account) => account.platformId === platformId && account.status === 'connected')?.id ?? '';
 }
 
-function platformContentFormatOptions(platform?: MediaPlatform): PlatformContentFormatOption[] {
-  if (!platform) {
-    return [];
-  }
-  const formats = platform.capabilities?.contentFormats?.length
-    ? platform.capabilities.contentFormats
-    : [platform.supportsArticle ? 'article' : '', platform.supportsImage ? 'image' : ''].filter(Boolean);
-  const options: PlatformContentFormatOption[] = [];
-  const add = (option: PlatformContentFormatOption) => {
-    if (!options.some((item) => item.id === option.id)) {
-      options.push(option);
-    }
-  };
-
-  if (platform.type === 'xiaohongshu') {
-    add({
-      id: 'xhs_long_article',
-      label: '长文',
-      description: '适合观点、教程、产品种草和清单式正文。',
-      publishFormatId: 'xiaohongshu_long_article',
-      capabilityFormat: 'article',
-    });
-    if (formats.includes('image')) {
-      add({
-        id: 'xhs_image_note',
-        label: '图文笔记',
-        description: '先生成图文笔记文案，图片素材后续进入发布包处理。',
-        publishFormatId: 'xiaohongshu_long_article',
-        capabilityFormat: 'image',
-        requiresImage: true,
-      });
-    }
-    return options;
-  }
-
-  if (formats.includes('article')) {
-    add({
-      id: `${platform.type}_article`,
-      label: '长文章',
-      description: '适合图文平台正文、资讯稿和知识型内容。',
-      publishFormatId: 'article',
-      capabilityFormat: 'article',
-    });
-  }
-  if (formats.includes('image')) {
-    add({
-      id: `${platform.type}_image`,
-      label: '图文稿',
-      description: '生成适合配图发布的标题、正文和话题。',
-      publishFormatId: 'article',
-      capabilityFormat: 'image',
-      requiresImage: true,
-    });
-  }
-  if (options.length === 0) {
-    add({
-      id: `${platform.type}_article`,
-      label: '通用长文章',
-      description: '使用通用文章结构生成草稿。',
-      publishFormatId: 'article',
-      capabilityFormat: 'article',
-    });
-  }
-  return options;
-}
-
 function summarizeKeywords(items: string[]) {
   if (items.length === 0) {
     return '等待输入关键词';
@@ -487,6 +418,9 @@ export function WorkspaceDialogs({
   onStartGenerationThinking,
   onGeneratedTrace,
   onThinkingFailed,
+  onGenerationAccepted,
+  onGenerationCanceled,
+  onGenerationCompleted,
 }: {
   dialog: DialogKey;
   token: string;
@@ -497,8 +431,11 @@ export function WorkspaceDialogs({
   onClose: () => void;
   onCreated: (nextView?: ViewKey, options?: { keepOpen?: boolean }) => void;
   onStartGenerationThinking: () => void;
-  onGeneratedTrace: (trace: GenerationTrace) => void;
+  onGeneratedTrace: (trace: GenerationTrace, status: string) => void;
   onThinkingFailed: (message: string) => void;
+  onGenerationAccepted: (runId: string) => void;
+  onGenerationCanceled: (trace: GenerationTrace) => void;
+  onGenerationCompleted: (content: Content) => void;
 }) {
   const selectedMediaAccount = data.mediaAccounts.find((account) => account.id === selectedMediaAccountId) ?? null;
 
@@ -552,10 +489,12 @@ export function WorkspaceDialogs({
         data={data}
         bases={data.knowledgeBases}
         onClose={onClose}
-        onCreated={() => onCreated('contents')}
         onStartGenerationThinking={onStartGenerationThinking}
         onGeneratedTrace={onGeneratedTrace}
         onThinkingFailed={onThinkingFailed}
+        onGenerationAccepted={onGenerationAccepted}
+        onGenerationCanceled={onGenerationCanceled}
+        onGenerationCompleted={onGenerationCompleted}
       />
       <ScheduleDialog
         open={dialog === 'schedule'}
@@ -2249,13 +2188,19 @@ function GenerateDialog({
   onStartGenerationThinking,
   onGeneratedTrace,
   onThinkingFailed,
+  onGenerationAccepted,
+  onGenerationCanceled,
+  onGenerationCompleted,
   ...props
-}: DialogBaseProps & {
+}: Omit<DialogBaseProps, 'onCreated'> & {
   data: WorkspaceData;
   bases: KnowledgeBase[];
   onStartGenerationThinking: () => void;
-  onGeneratedTrace: (trace: GenerationTrace) => void;
+  onGeneratedTrace: (trace: GenerationTrace, status: string) => void;
   onThinkingFailed: (message: string) => void;
+  onGenerationAccepted: (runId: string) => void;
+  onGenerationCanceled: (trace: GenerationTrace) => void;
+  onGenerationCompleted: (content: Content) => void;
 }) {
   const [keywords, setKeywords] = useState('内容营销, 增长');
   const [platformId, setPlatformId] = useState('');
@@ -2263,12 +2208,14 @@ function GenerateDialog({
   const [mediaAccountId, setMediaAccountId] = useState('');
   const [knowledgeScopeMode, setKnowledgeScopeMode] = useState<KnowledgeScopeMode>('auto');
   const [knowledgeBaseIds, setKnowledgeBaseIds] = useState<string[]>([]);
+  const [usePerformanceInsights, setUsePerformanceInsights] = useState(false);
   const [installedSkillPackages, setInstalledSkillPackages] = useState<InstalledSkillPackage[]>([]);
   const [skillPackageVersionId, setSkillPackageVersionId] = useState('');
   const [loadingSkillPackages, setLoadingSkillPackages] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const channelRailRef = useRef<HTMLDivElement | null>(null);
+  const generationIdempotencyRef = useRef<{ fingerprint: string; key: string } | null>(null);
   const keywordItems = useMemo(() => splitGenerationKeywords(keywords), [keywords]);
   const enabledPlatforms = useMemo(() => enabledComposerPlatforms(data), [data]);
   const selectedPlatform = data.mediaPlatforms.find((platform) => platform.id === platformId);
@@ -2287,6 +2234,7 @@ function GenerateDialog({
       setMediaAccountId(defaultComposerAccountId(data, nextPlatformID));
       setKnowledgeScopeMode('auto');
       setKnowledgeBaseIds([]);
+      setUsePerformanceInsights(false);
       setError(null);
     }
   }, [data, props.open]);
@@ -2361,41 +2309,80 @@ function GenerateDialog({
         knowledgeBaseIds: knowledgeScopeMode === 'selected' ? knowledgeBaseIds : undefined,
         publishFormatId: selectedFormat?.publishFormatId ?? 'article',
         skillPackageVersionId: skillPackageVersionId || undefined,
+        usePerformanceInsights,
       };
-      const run = await createContentGenerationRun(props.token, props.workspaceId, payload);
+      const payloadFingerprint = JSON.stringify(payload);
+      const idempotencyKey =
+        generationIdempotencyRef.current?.fingerprint === payloadFingerprint
+          ? generationIdempotencyRef.current.key
+          : newGenerationIdempotencyKey();
+      generationIdempotencyRef.current = { fingerprint: payloadFingerprint, key: idempotencyKey };
+      const run = await createContentGenerationRun(props.token, props.workspaceId, payload, idempotencyKey);
+      onGenerationAccepted(run.runId);
       let currentTrace = normalizeGenerationTrace(run.trace);
-      onGeneratedTrace(currentTrace);
+      onGeneratedTrace(currentTrace, run.status);
 
       let completed = false;
+      let generatedContent: Content | undefined;
       let streamFailure: string | null = null;
-      await streamContentGenerationRunEvents(props.token, props.workspaceId, run.runId, {
-        onEvent: (event) => {
-          currentTrace = traceFromGenerationRunEvent(currentTrace, event);
-          onGeneratedTrace(currentTrace);
-          if (event.type === 'done') {
-            completed = true;
-          }
-          if (event.type === 'failed') {
-            completed = true;
-            streamFailure = event.error || '生成失败';
-          }
-        },
-      });
+      let generationCanceled = false;
+      let streamError: unknown;
+      try {
+        await streamContentGenerationRunEvents(props.token, props.workspaceId, run.runId, {
+          onEvent: (event) => {
+            currentTrace = traceFromGenerationRunEvent(currentTrace, event);
+            const eventStatus = event.type === 'done' ? 'succeeded' : event.type === 'failed' ? 'failed' : event.type === 'canceled' ? 'canceled' : 'running';
+            onGeneratedTrace(currentTrace, eventStatus);
+            if (event.type === 'done') {
+              completed = true;
+              generatedContent = event.content;
+            }
+            if (event.type === 'failed') {
+              completed = true;
+              streamFailure = event.error || '生成失败';
+              generationIdempotencyRef.current = null;
+            }
+            if (event.type === 'canceled') {
+              completed = true;
+              generationCanceled = true;
+              generationIdempotencyRef.current = null;
+            }
+          },
+        });
+      } catch (err) {
+        streamError = err;
+      }
+      if (generationCanceled) {
+        onGenerationCanceled(currentTrace);
+        return;
+      }
       if (streamFailure) {
         throw new Error(streamFailure);
       }
-      if (!completed) {
+      if (streamError || !completed || !generatedContent) {
         const latest = await fetchContentGenerationRun(props.token, props.workspaceId, run.runId);
         currentTrace = normalizeGenerationTrace(latest.trace);
-        onGeneratedTrace(currentTrace);
+        onGeneratedTrace(currentTrace, latest.status);
         if (latest.status === 'failed') {
+          generationIdempotencyRef.current = null;
           throw new Error(latest.error || '生成失败');
         }
-        if (latest.status !== 'succeeded') {
-          throw new Error('生成事件流中断，请稍后刷新内容列表查看结果');
+        if (latest.status === 'canceled') {
+          generationIdempotencyRef.current = null;
+          onGenerationCanceled(currentTrace);
+          return;
         }
+        if (latest.status !== 'succeeded') {
+          const detail = streamError instanceof Error ? streamError.message : '连接中断';
+          throw new Error(`生成仍在服务端执行，但事件流已中断：${detail}`);
+        }
+        generatedContent = latest.content;
       }
-      props.onCreated();
+      if (!generatedContent) {
+        throw new Error('草稿已生成但服务端未返回内容，请刷新内容列表后查看');
+      }
+      generationIdempotencyRef.current = null;
+      onGenerationCompleted(generatedContent);
     } catch (err) {
       const message = err instanceof Error ? err.message : '生成失败';
       setError(message);
@@ -2509,7 +2496,7 @@ function GenerateDialog({
                     ))}
                   </Stack>
                   {selectedFormat && (
-                    <Alert severity={selectedFormat.requiresImage ? 'warning' : 'info'}>
+                    <Alert severity={selectedFormat.publishingCapability === 'manual' ? 'warning' : 'info'}>
                       {selectedFormat.description}
                     </Alert>
                   )}
@@ -2580,6 +2567,36 @@ function GenerateDialog({
                   )}
                 </ComposerSection>
 
+                <ComposerSection
+                  title="历史表现参考"
+                  helper="需要你主动启用；仅参考符合新鲜度和最小样本门槛的历史观察，不作因果判断，也不会覆盖知识、品牌或渠道约束。"
+                >
+                  <FormControlLabel
+                    control={
+                      <Switch
+                        checked={usePerformanceInsights}
+                        onChange={(event) => setUsePerformanceInsights(event.target.checked)}
+                        disabled={submitting}
+                        slotProps={{ input: { 'aria-label': '使用历史表现参考' } }}
+                      />
+                    }
+                    label={
+                      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={{ xs: 0.25, sm: 1 }} alignItems={{ xs: 'flex-start', sm: 'center' }}>
+                        <Typography variant="body2" fontWeight={700}>
+                          启用历史表现参考
+                        </Typography>
+                        <Chip
+                          label={usePerformanceInsights ? '已主动启用' : '默认关闭'}
+                          size="small"
+                          color={usePerformanceInsights ? 'success' : 'default'}
+                          variant="outlined"
+                        />
+                      </Stack>
+                    }
+                    sx={{ m: 0, alignItems: { xs: 'flex-start', sm: 'center' } }}
+                  />
+                </ComposerSection>
+
                 <ComposerSection title="关键词与素材" helper="可以输入逗号分隔关键词，也可以粘贴 Markdown 结构化提示。">
                   <TextField
                     label="关键词"
@@ -2607,9 +2624,11 @@ function GenerateDialog({
                   <Stack spacing={1.25}>
                     <ComposerMetaRow label="渠道" value={selectedPlatform?.name ?? '未选择'} />
                     <ComposerMetaRow label="内容形态" value={selectedFormat?.label ?? '未选择'} />
+                    <ComposerMetaRow label="发布方式" value={selectedFormat?.publishingCapability === 'automatic' ? '支持自动发布' : '人工发布交接'} />
                     <ComposerMetaRow label="账号语境" value={selectedAccount?.name ?? '不指定账号'} />
                     <ComposerMetaRow label="知识库" value={selectedKnowledgeLabel} />
                     <ComposerMetaRow label="技能包" value={selectedSkillPackageLabel} />
+                    <ComposerMetaRow label="历史表现" value={usePerformanceInsights ? '参考符合门槛的观察' : '本次不参考'} />
                     <ComposerMetaRow label="关键词" value={summarizeKeywords(keywordItems)} />
                   </Stack>
                 </Paper>
@@ -2633,6 +2652,16 @@ function GenerateDialog({
                     </ListItem>
                     <ListItem disableGutters>
                       <ListItemText primary="上下文卡片" secondary="生成后会在 AI 思考抽屉中展示意图、证据、约束和缺失信息。" />
+                    </ListItem>
+                    <ListItem disableGutters>
+                      <ListItemText
+                        primary="表现参考"
+                        secondary={
+                          usePerformanceInsights
+                            ? '仅选择符合新鲜度和样本门槛的历史观察；最终决策与引用依据会记录在思考链路中'
+                            : '本次生成不使用历史表现观察'
+                        }
+                      />
                     </ListItem>
                     <ListItem disableGutters>
                       <ListItemText
@@ -2663,6 +2692,19 @@ function GenerateDialog({
       </DialogActions>
     </Dialog>
   );
+}
+
+function newGenerationIdempotencyKey() {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID();
+  }
+  const values = new Uint32Array(4);
+  if (globalThis.crypto?.getRandomValues) {
+    globalThis.crypto.getRandomValues(values);
+  } else {
+    values.set([Date.now(), Math.random() * 0xffffffff, Math.random() * 0xffffffff, Math.random() * 0xffffffff]);
+  }
+  return `cgr-${Array.from(values, (value) => value.toString(16).padStart(8, '0')).join('')}`;
 }
 
 function ScheduleDialog({
@@ -2818,7 +2860,10 @@ function PublishPrepareDialog({
   const selectedAccount = connectedAccounts.find((account) => account.id === mediaAccountId);
   const selectedPlatform = selectedAccount ? data.mediaPlatforms.find((platform) => platform.id === selectedAccount.platformId) : undefined;
   const selectedPlatformType = selectedPlatform?.type ?? '';
-  const canAutoPublish = prepared ? ['xiaohongshu', 'netease', 'toutiao', 'sohu'].includes(prepared.preparedPost.platformType) : ['xiaohongshu', 'netease', 'toutiao', 'sohu'].includes(selectedPlatformType);
+  const selectedPublishFormatId = contentPublishFormatId(selectedContent, selectedPlatformType);
+  const canAutoPublish = prepared
+    ? prepared.preparedPost.mode === 'browser_automation'
+    : supportsAutomaticPublishFormat(selectedPlatformType, selectedPublishFormatId);
   const dialogTitle = canAutoPublish ? `发布${selectedPlatform?.name ?? prepared?.preparedPost.platformName ?? '媒体平台'}内容` : '准备媒体平台发布包';
 
   const handlePrepare = async () => {
@@ -2832,7 +2877,7 @@ function PublishPrepareDialog({
       const result = await preparePublish(props.token, props.workspaceId, {
         contentId,
         mediaAccountId,
-        publishFormatId: selectedPlatformType === 'xiaohongshu' ? 'xiaohongshu_long_article' : 'article',
+        publishFormatId: selectedPublishFormatId,
       });
       setPrepared(result);
       setPublishResult(result.publishResult);
@@ -2864,8 +2909,10 @@ function PublishPrepareDialog({
         title: publishTitle.trim(),
         body: publishBody.trim(),
         characterCount: publishBody.trim().length,
-        publishFormatId: prepared.preparedPost.publishFormatId || (selectedPlatformType === 'xiaohongshu' ? 'xiaohongshu_long_article' : 'article'),
-        publishMode: prepared.preparedPost.publishMode || (selectedPlatformType === 'xiaohongshu' ? 'long_article' : 'article'),
+        publishFormatId: prepared.preparedPost.publishFormatId || selectedPublishFormatId,
+        publishMode:
+          prepared.preparedPost.publishMode ||
+          (selectedPublishFormatId === 'xiaohongshu_long_article' ? 'long_article' : canAutoPublish ? 'article' : 'manual'),
       };
       const runResponse = await createPublishJobRun(props.token, props.workspaceId, prepared.job.id, {
         preparedPost,
@@ -3068,7 +3115,7 @@ function PublishPrepareDialog({
                     title="发布包编辑"
                     helper={
                       canAutoPublish
-                        ? '确认后后台会用已登录浏览器打开小红书长文编辑器并点击发布。'
+                        ? '确认后后台会用已登录浏览器打开对应平台编辑器并执行发布。'
                         : '复制发布包到目标平台发布后，填写外部链接完成任务确认。'
                     }
                   >
@@ -3130,6 +3177,7 @@ function PublishPrepareDialog({
                         <ComposerMetaRow label="内容" value={selectedContent?.title ?? '未选择'} />
                         <ComposerMetaRow label="账号" value={selectedAccount?.name ?? '未选择'} />
                         <ComposerMetaRow label="平台" value={selectedPlatform?.name ?? '未选择'} />
+                        <ComposerMetaRow label="发布方式" value={canAutoPublish ? '自动发布' : '人工发布交接'} />
                       </Stack>
                     </ComposerSection>
                   </Stack>

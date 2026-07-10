@@ -20,6 +20,22 @@ func SelectWritingSkill(contentType string) WritingSkill {
 			ContentType: FormatXiaohongshuLongArticle,
 			Contract:    "输出适合小红书“写长文”的纯文本内容：标题不超过 64 字，正文短段落、强可读性、包含可执行建议，结尾自然附 2-5 个话题标签。",
 		}
+	case FormatXiaohongshuImageNote:
+		return WritingSkill{
+			ID:          "xiaohongshu-image-note-v1",
+			Version:     "2026-07-10",
+			Name:        "小红书图文笔记创作",
+			ContentType: FormatXiaohongshuImageNote,
+			Contract:    "输出适合小红书图文笔记的短标题和短段落正文：标题不超过 20 字，正文不超过 1000 字，内容重点能与至少 1 张图片逐项对应；图片由人工准备、检查并发布。",
+		}
+	case FormatGenericImageNote:
+		return WritingSkill{
+			ID:          "image-note-structured-v1",
+			Version:     "2026-07-10",
+			Name:        "通用图文稿创作",
+			ContentType: FormatGenericImageNote,
+			Contract:    "输出适合配图发布的短标题和短段落正文，正文重点可以与图片逐项对应；系统不假设图片已经生成，素材补齐和发布由人工完成。",
+		}
 	case FormatBrief:
 		return WritingSkill{
 			ID:          "brief-actionable",

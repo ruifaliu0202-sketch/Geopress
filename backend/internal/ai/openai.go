@@ -272,7 +272,7 @@ func (p *OpenAIProvider) Generate(ctx context.Context, req GenerateRequest) (Gen
 		Model:         response.Model,
 		TokenUsage:    response.Usage.toTokenUsage(),
 		RetrievedIDs:  knowledgeIDs(req.KnowledgeChunks),
-		PromptVersion: PromptVersion,
+		PromptVersion: generationPromptVersion(req),
 		SkillID:       req.Skill.ID,
 		SkillVersion:  req.Skill.Version,
 	}, nil
@@ -333,10 +333,20 @@ func (p *OpenAIProvider) RewriteGeneratedDraft(ctx context.Context, req Generate
 		Model:         response.Model,
 		TokenUsage:    response.Usage.toTokenUsage(),
 		RetrievedIDs:  knowledgeIDs(req.KnowledgeChunks),
-		PromptVersion: PromptVersion,
+		PromptVersion: generationPromptVersion(req),
 		SkillID:       req.Skill.ID,
 		SkillVersion:  req.Skill.Version,
 	}, nil
+}
+
+func generationPromptVersion(req GenerateRequest) string {
+	if req.MasterContent != nil {
+		return VariantPromptVersion
+	}
+	if req.Performance.Decision == PerformanceInsightDecisionSelected {
+		return PerformancePromptVersion
+	}
+	return PromptVersion
 }
 
 func (p *OpenAIProvider) generateStage(ctx context.Context, prompt PromptTranscript) (GenerationStageResponse, error) {

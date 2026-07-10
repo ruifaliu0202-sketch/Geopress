@@ -8,7 +8,11 @@ import type {
   CompleteOnboardingResponse,
   ComplianceCheck,
   Content,
+  ContentVariant,
+  GenerateContentVariantsPayload,
+  GenerateContentVariantsResponse,
   ContentMetric,
+  CreationPerformanceResponse,
   CreateAgencyClientRelationPayload,
   CreateApprovalWorkflowPayload,
   CreateApprovalWorkflowResponse,
@@ -19,6 +23,8 @@ import type {
   ContentGenerationRunResponse,
   CreateKnowledgeBasePayload,
   CreateMediaAccountPayload,
+  CreatePublishBatchPayload,
+  CreatePublishBatchResponse,
   CreatePublishSchedulePayload,
   GenerateReportPackagePayload,
   GenerateContentPayload,
@@ -132,6 +138,7 @@ import type {
   Workspace,
   WorkspaceData,
 } from './types';
+import { emptyPerformanceInsightContext } from './generationTrace';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? '/api';
 
@@ -260,7 +267,7 @@ export async function registerUser(payload: RegisterPayload): Promise<LoginRespo
 
 export async function fetchSubscriptionPlans(token: string, workspaceId: string): Promise<SubscriptionPlan[]> {
   const response = await request<ListResponse<SubscriptionPlan>>('/subscription-plans', token, workspaceId);
-  return response.items;
+  return Array.isArray(response.items) ? response.items : [];
 }
 
 export async function completeOnboarding(
@@ -812,6 +819,25 @@ export async function fetchContentMetrics(
   return response.items;
 }
 
+export async function fetchCreationPerformance(
+  token: string,
+  workspaceId: string,
+  params: { variantId?: string; from?: string; to?: string } = {},
+): Promise<CreationPerformanceResponse> {
+  const query = new URLSearchParams();
+  if (params.variantId) {
+    query.set('variantId', params.variantId);
+  }
+  if (params.from) {
+    query.set('from', params.from);
+  }
+  if (params.to) {
+    query.set('to', params.to);
+  }
+  const suffix = query.toString() ? `?${query.toString()}` : '';
+  return request<CreationPerformanceResponse>(`/creation-performance${suffix}`, token, workspaceId);
+}
+
 export async function requestMediaAccountSync(
   token: string,
   workspaceId: string,
@@ -835,6 +861,44 @@ export async function createContent(
   });
 }
 
+export async function fetchContentVariants(
+  token: string,
+  workspaceId: string,
+  contentId: string,
+): Promise<ContentVariant[]> {
+  const response = await request<ListResponse<ContentVariant>>(
+    `/contents/${encodeURIComponent(contentId)}/variants`,
+    token,
+    workspaceId,
+  );
+  return response.items;
+}
+
+export async function fetchContentVariant(
+  token: string,
+  workspaceId: string,
+  variantId: string,
+): Promise<ContentVariant> {
+  return request<ContentVariant>(`/content-variants/${encodeURIComponent(variantId)}`, token, workspaceId);
+}
+
+export async function generateContentVariants(
+  token: string,
+  workspaceId: string,
+  contentId: string,
+  payload: GenerateContentVariantsPayload,
+): Promise<GenerateContentVariantsResponse> {
+  return request<GenerateContentVariantsResponse>(
+    `/contents/${encodeURIComponent(contentId)}/variant-generations`,
+    token,
+    workspaceId,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
 export async function generateContent(
   token: string,
   workspaceId: string,
@@ -855,6 +919,7 @@ export async function generateContent(
       steps: [],
       warnings: [],
       retrievedKnowledgeIds: [],
+      performanceInsights: emptyPerformanceInsightContext(),
     },
   };
 }
@@ -863,10 +928,22 @@ export async function createContentGenerationRun(
   token: string,
   workspaceId: string,
   payload: GenerateContentPayload,
+  idempotencyKey: string,
 ): Promise<ContentGenerationRunResponse> {
   return request<ContentGenerationRunResponse>('/contents/generation-runs', token, workspaceId, {
     method: 'POST',
+    headers: { 'Idempotency-Key': idempotencyKey },
     body: JSON.stringify(payload),
+  });
+}
+
+export async function cancelContentGenerationRun(
+  token: string,
+  workspaceId: string,
+  runId: string,
+): Promise<ContentGenerationRunResponse> {
+  return request<ContentGenerationRunResponse>(`/contents/generation-runs/${encodeURIComponent(runId)}/cancel`, token, workspaceId, {
+    method: 'POST',
   });
 }
 
@@ -884,42 +961,66 @@ export async function streamContentGenerationRunEvents(
   runId: string,
   handlers: {
     signal?: AbortSignal;
+    afterSequence?: number;
+    maxReconnects?: number;
     onEvent: (event: ContentGenerationRunEvent) => void;
   },
-): Promise<void> {
-  const headers = new Headers();
-  headers.set('Authorization', `Bearer ${token}`);
-  headers.set('X-Workspace-ID', workspaceId);
-
-  const response = await fetch(`${API_BASE_URL}/contents/generation-runs/${encodeURIComponent(runId)}/events`, {
-    headers,
-    signal: handlers.signal,
-  });
-  if (!response.ok) {
-    const message = await response.text();
-    throw new ApiRequestError(message || `generation event stream failed: ${response.status}`, response.status);
-  }
-  if (!response.body) {
-    return;
-  }
-
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-  try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) {
-        break;
+): Promise<number> {
+  let cursor = Math.max(0, handlers.afterSequence ?? 0);
+  const maxReconnects = Math.max(0, handlers.maxReconnects ?? 3);
+  let reconnects = 0;
+  for (;;) {
+    let terminal = false;
+    const onEvent = (event: ContentGenerationRunEvent) => {
+      cursor = Math.max(cursor, event.sequence ?? 0);
+      terminal = event.type === 'done' || event.type === 'failed' || event.type === 'canceled';
+      handlers.onEvent(event);
+    };
+    try {
+      const headers = new Headers();
+      headers.set('Authorization', `Bearer ${token}`);
+      headers.set('X-Workspace-ID', workspaceId);
+      if (cursor > 0) {
+        headers.set('Last-Event-ID', String(cursor));
       }
-      buffer += decoder.decode(value, { stream: true });
-      const nextBuffer = consumeSSEBuffer<ContentGenerationRunEvent>(buffer, handlers.onEvent);
-      buffer = nextBuffer;
+      const query = cursor > 0 ? `?afterSequence=${cursor}` : '';
+      const response = await fetch(`${API_BASE_URL}/contents/generation-runs/${encodeURIComponent(runId)}/events${query}`, {
+        headers,
+        signal: handlers.signal,
+      });
+      if (!response.ok) {
+        const message = await response.text();
+        throw new ApiRequestError(message || `generation event stream failed: ${response.status}`, response.status);
+      }
+      if (response.body) {
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        try {
+          for (;;) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            buffer = consumeSSEBuffer<ContentGenerationRunEvent>(buffer, onEvent);
+          }
+          buffer += decoder.decode();
+          consumeSSEBuffer<ContentGenerationRunEvent>(`${buffer}\n\n`, onEvent);
+        } finally {
+          reader.releaseLock();
+        }
+      }
+      if (terminal) return cursor;
+    } catch (error) {
+      if (terminal) return cursor;
+      if (handlers.signal?.aborted) throw error;
+      if (error instanceof ApiRequestError && error.status < 500) throw error;
+      if (reconnects >= maxReconnects) throw error;
     }
-    buffer += decoder.decode();
-    consumeSSEBuffer<ContentGenerationRunEvent>(`${buffer}\n\n`, handlers.onEvent);
-  } finally {
-    reader.releaseLock();
+    if (reconnects >= maxReconnects) {
+      throw new Error('generation event stream disconnected before a terminal event');
+    }
+    reconnects += 1;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(1000, reconnects * 250)));
   }
 }
 
@@ -930,6 +1031,19 @@ export async function createPublishSchedule(
 ): Promise<{ schedule: PublishSchedule; job: PublishJob }> {
   return request<{ schedule: PublishSchedule; job: PublishJob }>('/publish-schedules', token, workspaceId, {
     method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function createPublishBatch(
+  token: string,
+  workspaceId: string,
+  payload: CreatePublishBatchPayload,
+  idempotencyKey: string,
+): Promise<CreatePublishBatchResponse> {
+  return request<CreatePublishBatchResponse>('/content-variant-publish-batches', token, workspaceId, {
+    method: 'POST',
+    headers: { 'Idempotency-Key': idempotencyKey },
     body: JSON.stringify(payload),
   });
 }
