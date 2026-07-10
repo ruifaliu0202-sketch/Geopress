@@ -604,6 +604,10 @@ func (db *DB) SaveGenerationRequest(ctx context.Context, item model.GenerationRe
 	if err != nil {
 		return err
 	}
+	attributionMetadata, err := json.Marshal(nonNilAnyMap(item.AttributionMetadata))
+	if err != nil {
+		return err
+	}
 
 	_, err = db.conn.ExecContext(ctx, `
 		INSERT INTO generation_requests (
@@ -629,13 +633,14 @@ func (db *DB) SaveGenerationRequest(ctx context.Context, item model.GenerationRe
 			total_tokens,
 			status,
 			error_message,
+			attribution_metadata,
 			created_at
 		)
 		VALUES (
 			$1, $2, nullif($3, ''), nullif($4, ''), nullif($5, ''), $6,
 			$7, $8, $9, $10::text[],
 			$11::jsonb, $12, $13, $14, $15::jsonb, $16::jsonb, $17::jsonb,
-			$18, $19, $20, $21, $22, $23
+			$18, $19, $20, $21, $22, $23::jsonb, $24
 		)
 	`, item.ID,
 		item.WorkspaceID,
@@ -659,6 +664,7 @@ func (db *DB) SaveGenerationRequest(ctx context.Context, item model.GenerationRe
 		item.TotalTokens,
 		item.Status,
 		item.ErrorMessage,
+		string(attributionMetadata),
 		item.CreatedAt,
 	)
 	return err

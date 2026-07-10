@@ -505,6 +505,8 @@ export function WorkspaceDialogs({
   onStartGenerationThinking,
   onGeneratedTrace,
   onThinkingFailed,
+  onGenerationAccepted,
+  onGenerationCanceled,
   onGenerationCompleted,
 }: {
   dialog: DialogKey;
@@ -518,6 +520,8 @@ export function WorkspaceDialogs({
   onStartGenerationThinking: () => void;
   onGeneratedTrace: (trace: GenerationTrace, status: string) => void;
   onThinkingFailed: (message: string) => void;
+  onGenerationAccepted: (runId: string) => void;
+  onGenerationCanceled: (trace: GenerationTrace) => void;
   onGenerationCompleted: (content: Content) => void;
 }) {
   const selectedMediaAccount = data.mediaAccounts.find((account) => account.id === selectedMediaAccountId) ?? null;
@@ -575,6 +579,8 @@ export function WorkspaceDialogs({
         onStartGenerationThinking={onStartGenerationThinking}
         onGeneratedTrace={onGeneratedTrace}
         onThinkingFailed={onThinkingFailed}
+        onGenerationAccepted={onGenerationAccepted}
+        onGenerationCanceled={onGenerationCanceled}
         onGenerationCompleted={onGenerationCompleted}
       />
       <ScheduleDialog
@@ -2269,6 +2275,8 @@ function GenerateDialog({
   onStartGenerationThinking,
   onGeneratedTrace,
   onThinkingFailed,
+  onGenerationAccepted,
+  onGenerationCanceled,
   onGenerationCompleted,
   ...props
 }: Omit<DialogBaseProps, 'onCreated'> & {
@@ -2277,6 +2285,8 @@ function GenerateDialog({
   onStartGenerationThinking: () => void;
   onGeneratedTrace: (trace: GenerationTrace, status: string) => void;
   onThinkingFailed: (message: string) => void;
+  onGenerationAccepted: (runId: string) => void;
+  onGenerationCanceled: (trace: GenerationTrace) => void;
   onGenerationCompleted: (content: Content) => void;
 }) {
   const [keywords, setKeywords] = useState('内容营销, 增长');
@@ -2291,6 +2301,7 @@ function GenerateDialog({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const channelRailRef = useRef<HTMLDivElement | null>(null);
+  const generationIdempotencyRef = useRef<{ fingerprint: string; key: string } | null>(null);
   const keywordItems = useMemo(() => splitGenerationKeywords(keywords), [keywords]);
   const enabledPlatforms = useMemo(() => enabledComposerPlatforms(data), [data]);
   const selectedPlatform = data.mediaPlatforms.find((platform) => platform.id === platformId);
@@ -2384,46 +2395,77 @@ function GenerateDialog({
         publishFormatId: selectedFormat?.publishFormatId ?? 'article',
         skillPackageVersionId: skillPackageVersionId || undefined,
       };
-      const run = await createContentGenerationRun(props.token, props.workspaceId, payload);
+      const payloadFingerprint = JSON.stringify(payload);
+      const idempotencyKey =
+        generationIdempotencyRef.current?.fingerprint === payloadFingerprint
+          ? generationIdempotencyRef.current.key
+          : newGenerationIdempotencyKey();
+      generationIdempotencyRef.current = { fingerprint: payloadFingerprint, key: idempotencyKey };
+      const run = await createContentGenerationRun(props.token, props.workspaceId, payload, idempotencyKey);
+      onGenerationAccepted(run.runId);
       let currentTrace = normalizeGenerationTrace(run.trace);
       onGeneratedTrace(currentTrace, run.status);
 
       let completed = false;
       let generatedContent: Content | undefined;
       let streamFailure: string | null = null;
-      await streamContentGenerationRunEvents(props.token, props.workspaceId, run.runId, {
-        onEvent: (event) => {
-          currentTrace = traceFromGenerationRunEvent(currentTrace, event);
-          const eventStatus = event.type === 'done' ? 'succeeded' : event.type === 'failed' ? 'failed' : 'running';
-          onGeneratedTrace(currentTrace, eventStatus);
-          if (event.type === 'done') {
-            completed = true;
-            generatedContent = event.content;
-          }
-          if (event.type === 'failed') {
-            completed = true;
-            streamFailure = event.error || '生成失败';
-          }
-        },
-      });
+      let generationCanceled = false;
+      let streamError: unknown;
+      try {
+        await streamContentGenerationRunEvents(props.token, props.workspaceId, run.runId, {
+          onEvent: (event) => {
+            currentTrace = traceFromGenerationRunEvent(currentTrace, event);
+            const eventStatus = event.type === 'done' ? 'succeeded' : event.type === 'failed' ? 'failed' : event.type === 'canceled' ? 'canceled' : 'running';
+            onGeneratedTrace(currentTrace, eventStatus);
+            if (event.type === 'done') {
+              completed = true;
+              generatedContent = event.content;
+            }
+            if (event.type === 'failed') {
+              completed = true;
+              streamFailure = event.error || '生成失败';
+              generationIdempotencyRef.current = null;
+            }
+            if (event.type === 'canceled') {
+              completed = true;
+              generationCanceled = true;
+              generationIdempotencyRef.current = null;
+            }
+          },
+        });
+      } catch (err) {
+        streamError = err;
+      }
+      if (generationCanceled) {
+        onGenerationCanceled(currentTrace);
+        return;
+      }
       if (streamFailure) {
         throw new Error(streamFailure);
       }
-      if (!completed || !generatedContent) {
+      if (streamError || !completed || !generatedContent) {
         const latest = await fetchContentGenerationRun(props.token, props.workspaceId, run.runId);
         currentTrace = normalizeGenerationTrace(latest.trace);
         onGeneratedTrace(currentTrace, latest.status);
         if (latest.status === 'failed') {
+          generationIdempotencyRef.current = null;
           throw new Error(latest.error || '生成失败');
         }
+        if (latest.status === 'canceled') {
+          generationIdempotencyRef.current = null;
+          onGenerationCanceled(currentTrace);
+          return;
+        }
         if (latest.status !== 'succeeded') {
-          throw new Error('生成事件流中断，请稍后刷新内容列表查看结果');
+          const detail = streamError instanceof Error ? streamError.message : '连接中断';
+          throw new Error(`生成仍在服务端执行，但事件流已中断：${detail}`);
         }
         generatedContent = latest.content;
       }
       if (!generatedContent) {
         throw new Error('草稿已生成但服务端未返回内容，请刷新内容列表后查看');
       }
+      generationIdempotencyRef.current = null;
       onGenerationCompleted(generatedContent);
     } catch (err) {
       const message = err instanceof Error ? err.message : '生成失败';
@@ -2693,6 +2735,19 @@ function GenerateDialog({
       </DialogActions>
     </Dialog>
   );
+}
+
+function newGenerationIdempotencyKey() {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID();
+  }
+  const values = new Uint32Array(4);
+  if (globalThis.crypto?.getRandomValues) {
+    globalThis.crypto.getRandomValues(values);
+  } else {
+    values.set([Date.now(), Math.random() * 0xffffffff, Math.random() * 0xffffffff, Math.random() * 0xffffffff]);
+  }
+  return `cgr-${Array.from(values, (value) => value.toString(16).padStart(8, '0')).join('')}`;
 }
 
 function ScheduleDialog({

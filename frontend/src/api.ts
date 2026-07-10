@@ -863,10 +863,22 @@ export async function createContentGenerationRun(
   token: string,
   workspaceId: string,
   payload: GenerateContentPayload,
+  idempotencyKey: string,
 ): Promise<ContentGenerationRunResponse> {
   return request<ContentGenerationRunResponse>('/contents/generation-runs', token, workspaceId, {
     method: 'POST',
+    headers: { 'Idempotency-Key': idempotencyKey },
     body: JSON.stringify(payload),
+  });
+}
+
+export async function cancelContentGenerationRun(
+  token: string,
+  workspaceId: string,
+  runId: string,
+): Promise<ContentGenerationRunResponse> {
+  return request<ContentGenerationRunResponse>(`/contents/generation-runs/${encodeURIComponent(runId)}/cancel`, token, workspaceId, {
+    method: 'POST',
   });
 }
 
@@ -884,42 +896,66 @@ export async function streamContentGenerationRunEvents(
   runId: string,
   handlers: {
     signal?: AbortSignal;
+    afterSequence?: number;
+    maxReconnects?: number;
     onEvent: (event: ContentGenerationRunEvent) => void;
   },
-): Promise<void> {
-  const headers = new Headers();
-  headers.set('Authorization', `Bearer ${token}`);
-  headers.set('X-Workspace-ID', workspaceId);
-
-  const response = await fetch(`${API_BASE_URL}/contents/generation-runs/${encodeURIComponent(runId)}/events`, {
-    headers,
-    signal: handlers.signal,
-  });
-  if (!response.ok) {
-    const message = await response.text();
-    throw new ApiRequestError(message || `generation event stream failed: ${response.status}`, response.status);
-  }
-  if (!response.body) {
-    return;
-  }
-
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-  try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) {
-        break;
+): Promise<number> {
+  let cursor = Math.max(0, handlers.afterSequence ?? 0);
+  const maxReconnects = Math.max(0, handlers.maxReconnects ?? 3);
+  let reconnects = 0;
+  for (;;) {
+    let terminal = false;
+    const onEvent = (event: ContentGenerationRunEvent) => {
+      cursor = Math.max(cursor, event.sequence ?? 0);
+      terminal = event.type === 'done' || event.type === 'failed' || event.type === 'canceled';
+      handlers.onEvent(event);
+    };
+    try {
+      const headers = new Headers();
+      headers.set('Authorization', `Bearer ${token}`);
+      headers.set('X-Workspace-ID', workspaceId);
+      if (cursor > 0) {
+        headers.set('Last-Event-ID', String(cursor));
       }
-      buffer += decoder.decode(value, { stream: true });
-      const nextBuffer = consumeSSEBuffer<ContentGenerationRunEvent>(buffer, handlers.onEvent);
-      buffer = nextBuffer;
+      const query = cursor > 0 ? `?afterSequence=${cursor}` : '';
+      const response = await fetch(`${API_BASE_URL}/contents/generation-runs/${encodeURIComponent(runId)}/events${query}`, {
+        headers,
+        signal: handlers.signal,
+      });
+      if (!response.ok) {
+        const message = await response.text();
+        throw new ApiRequestError(message || `generation event stream failed: ${response.status}`, response.status);
+      }
+      if (response.body) {
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        try {
+          for (;;) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            buffer = consumeSSEBuffer<ContentGenerationRunEvent>(buffer, onEvent);
+          }
+          buffer += decoder.decode();
+          consumeSSEBuffer<ContentGenerationRunEvent>(`${buffer}\n\n`, onEvent);
+        } finally {
+          reader.releaseLock();
+        }
+      }
+      if (terminal) return cursor;
+    } catch (error) {
+      if (terminal) return cursor;
+      if (handlers.signal?.aborted) throw error;
+      if (error instanceof ApiRequestError && error.status < 500) throw error;
+      if (reconnects >= maxReconnects) throw error;
     }
-    buffer += decoder.decode();
-    consumeSSEBuffer<ContentGenerationRunEvent>(`${buffer}\n\n`, handlers.onEvent);
-  } finally {
-    reader.releaseLock();
+    if (reconnects >= maxReconnects) {
+      throw new Error('generation event stream disconnected before a terminal event');
+    }
+    reconnects += 1;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(1000, reconnects * 250)));
   }
 }
 

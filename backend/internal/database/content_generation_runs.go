@@ -30,15 +30,76 @@ func (db *DB) CreateContentGenerationRun(ctx context.Context, run model.ContentG
 	}
 	_, err := db.conn.ExecContext(ctx, `
 		INSERT INTO content_generation_runs (
-			id, workspace_id, user_id, status, request_snapshot, execution_plan_snapshot,
+			id, workspace_id, user_id, idempotency_key, request_hash, status, request_snapshot, execution_plan_snapshot,
 			trace_snapshot, content_id, error_message, last_event_sequence,
 			started_at, finished_at, created_at, updated_at
 		)
-		VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, nullif($8, ''), $9, $10, $11, $12, $13, $14)
-	`, run.ID, run.WorkspaceID, run.UserID, run.Status,
+		VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9::jsonb, nullif($10, ''), $11, $12, $13, $14, $15, $16)
+	`, run.ID, run.WorkspaceID, run.UserID, run.IdempotencyKey, run.RequestHash, run.Status,
 		normalizeJSONSnapshot(run.RequestSnapshot), normalizeJSONSnapshot(run.ExecutionPlanSnapshot), normalizeJSONSnapshot(run.TraceSnapshot),
 		run.ContentID, run.ErrorMessage, run.LastEventSequence, run.StartedAt, run.FinishedAt, run.CreatedAt, run.UpdatedAt)
 	return err
+}
+
+// 同一用户在同一工作区内重试相同请求时复用原任务；唯一索引负责串行化并发接收。
+func (db *DB) CreateOrGetContentGenerationRun(ctx context.Context, run model.ContentGenerationRun) (model.ContentGenerationRun, bool, bool, error) {
+	if db == nil || db.conn == nil {
+		return run, false, false, nil
+	}
+	if run.IdempotencyKey == "" {
+		return model.ContentGenerationRun{}, false, false, errors.New("content generation idempotency key is required")
+	}
+	now := time.Now().UTC()
+	if run.CreatedAt.IsZero() {
+		run.CreatedAt = now
+	}
+	if run.UpdatedAt.IsZero() {
+		run.UpdatedAt = run.CreatedAt
+	}
+	tx, err := db.conn.BeginTx(ctx, nil)
+	if err != nil {
+		return model.ContentGenerationRun{}, false, false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	result, err := tx.ExecContext(ctx, `
+		INSERT INTO content_generation_runs (
+			id, workspace_id, user_id, idempotency_key, request_hash, status,
+			request_snapshot, execution_plan_snapshot, trace_snapshot, content_id,
+			error_message, last_event_sequence, started_at, finished_at, created_at, updated_at
+		)
+		VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9::jsonb, nullif($10, ''), $11, $12, $13, $14, $15, $16)
+		ON CONFLICT (workspace_id, user_id, idempotency_key) WHERE idempotency_key <> '' DO NOTHING
+	`, run.ID, run.WorkspaceID, run.UserID, run.IdempotencyKey, run.RequestHash, run.Status,
+		normalizeJSONSnapshot(run.RequestSnapshot), normalizeJSONSnapshot(run.ExecutionPlanSnapshot), normalizeJSONSnapshot(run.TraceSnapshot),
+		run.ContentID, run.ErrorMessage, run.LastEventSequence, run.StartedAt, run.FinishedAt, run.CreatedAt, run.UpdatedAt)
+	if err != nil {
+		return model.ContentGenerationRun{}, false, false, err
+	}
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return model.ContentGenerationRun{}, false, false, err
+	}
+	if rowsAffected == 1 {
+		if err := tx.Commit(); err != nil {
+			return model.ContentGenerationRun{}, false, false, err
+		}
+		return run, true, false, nil
+	}
+	existing, err := scanContentGenerationRun(tx.QueryRowContext(ctx, `
+		SELECT id, workspace_id, user_id, idempotency_key, request_hash, status,
+		       request_snapshot::text, execution_plan_snapshot::text, trace_snapshot::text,
+		       COALESCE(content_id, ''), error_message, last_event_sequence,
+		       started_at, finished_at, created_at, updated_at
+		FROM content_generation_runs
+		WHERE workspace_id = $1 AND user_id = $2 AND idempotency_key = $3
+	`, run.WorkspaceID, run.UserID, run.IdempotencyKey))
+	if err != nil {
+		return model.ContentGenerationRun{}, false, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return model.ContentGenerationRun{}, false, false, err
+	}
+	return existing, false, existing.RequestHash != run.RequestHash, nil
 }
 
 func (db *DB) ContentGenerationRunByID(ctx context.Context, workspaceID string, runID string) (model.ContentGenerationRun, bool, error) {
@@ -46,8 +107,9 @@ func (db *DB) ContentGenerationRunByID(ctx context.Context, workspaceID string, 
 		return model.ContentGenerationRun{}, false, nil
 	}
 	row := db.conn.QueryRowContext(ctx, `
-		SELECT id, workspace_id, user_id, status, request_snapshot::text, execution_plan_snapshot::text,
-		       trace_snapshot::text, COALESCE(content_id, ''), error_message, last_event_sequence,
+		SELECT id, workspace_id, user_id, idempotency_key, request_hash, status,
+		       request_snapshot::text, execution_plan_snapshot::text, trace_snapshot::text,
+		       COALESCE(content_id, ''), error_message, last_event_sequence,
 		       started_at, finished_at, created_at, updated_at
 		FROM content_generation_runs
 		WHERE workspace_id = $1 AND id = $2
@@ -70,8 +132,9 @@ func (db *DB) StartContentGenerationRun(ctx context.Context, workspaceID string,
 		UPDATE content_generation_runs
 		SET status = 'running', started_at = $3, updated_at = $3
 		WHERE workspace_id = $1 AND id = $2 AND status = 'queued'
-		RETURNING id, workspace_id, user_id, status, request_snapshot::text, execution_plan_snapshot::text,
-		          trace_snapshot::text, COALESCE(content_id, ''), error_message, last_event_sequence,
+		RETURNING id, workspace_id, user_id, idempotency_key, request_hash, status,
+		          request_snapshot::text, execution_plan_snapshot::text, trace_snapshot::text,
+		          COALESCE(content_id, ''), error_message, last_event_sequence,
 		          started_at, finished_at, created_at, updated_at
 	`, workspaceID, runID, startedAt)
 	run, err := scanContentGenerationRun(row)
@@ -174,16 +237,81 @@ func (db *DB) FinishContentGenerationRun(ctx context.Context, run model.ContentG
 	return event, true, nil
 }
 
-func (db *DB) ContentGenerationRunEvents(ctx context.Context, workspaceID string, runID string) ([]model.ContentGenerationRunEvent, error) {
+// 取消只允许 active -> canceled；终态重复取消返回原快照且不追加重复事件。
+func (db *DB) CancelContentGenerationRun(ctx context.Context, workspaceID string, runID string, canceledAt time.Time, event model.ContentGenerationRunEvent) (model.ContentGenerationRun, model.ContentGenerationRunEvent, bool, bool, error) {
+	if db == nil || db.conn == nil {
+		return model.ContentGenerationRun{}, model.ContentGenerationRunEvent{}, false, false, nil
+	}
+	tx, err := db.conn.BeginTx(ctx, nil)
+	if err != nil {
+		return model.ContentGenerationRun{}, model.ContentGenerationRunEvent{}, false, false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	run, err := scanContentGenerationRun(tx.QueryRowContext(ctx, `
+		SELECT id, workspace_id, user_id, idempotency_key, request_hash, status,
+		       request_snapshot::text, execution_plan_snapshot::text, trace_snapshot::text,
+		       COALESCE(content_id, ''), error_message, last_event_sequence,
+		       started_at, finished_at, created_at, updated_at
+		FROM content_generation_runs
+		WHERE workspace_id = $1 AND id = $2
+		FOR UPDATE
+	`, workspaceID, runID))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return model.ContentGenerationRun{}, model.ContentGenerationRunEvent{}, false, false, nil
+		}
+		return model.ContentGenerationRun{}, model.ContentGenerationRunEvent{}, false, false, err
+	}
+	if run.Status != model.ContentGenerationRunQueued && run.Status != model.ContentGenerationRunRunning {
+		if err := tx.Commit(); err != nil {
+			return model.ContentGenerationRun{}, model.ContentGenerationRunEvent{}, false, false, err
+		}
+		return run, model.ContentGenerationRunEvent{}, false, true, nil
+	}
+	message := "generation canceled by user"
+	event.WorkspaceID = workspaceID
+	event.RunID = runID
+	event.Type = "canceled"
+	event.Sequence = run.LastEventSequence + 1
+	if event.CreatedAt.IsZero() {
+		event.CreatedAt = canceledAt
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE content_generation_runs
+		SET status = 'canceled', error_message = $3, finished_at = $4,
+		    updated_at = $4, last_event_sequence = $5
+		WHERE workspace_id = $1 AND id = $2 AND status IN ('queued', 'running')
+	`, workspaceID, runID, message, canceledAt, event.Sequence); err != nil {
+		return model.ContentGenerationRun{}, model.ContentGenerationRunEvent{}, false, false, err
+	}
+	if err := insertContentGenerationRunEvent(ctx, tx, event); err != nil {
+		return model.ContentGenerationRun{}, model.ContentGenerationRunEvent{}, false, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return model.ContentGenerationRun{}, model.ContentGenerationRunEvent{}, false, false, err
+	}
+	run.Status = model.ContentGenerationRunCanceled
+	run.ErrorMessage = message
+	run.FinishedAt = &canceledAt
+	run.UpdatedAt = canceledAt
+	run.LastEventSequence = event.Sequence
+	return run, event, true, true, nil
+}
+
+func (db *DB) ContentGenerationRunEvents(ctx context.Context, workspaceID string, runID string, afterSequence ...int) ([]model.ContentGenerationRunEvent, error) {
 	if db == nil || db.conn == nil {
 		return []model.ContentGenerationRunEvent{}, nil
+	}
+	cursor := 0
+	if len(afterSequence) > 0 && afterSequence[0] > 0 {
+		cursor = afterSequence[0]
 	}
 	rows, err := db.conn.QueryContext(ctx, `
 		SELECT id, workspace_id, run_id, type, payload::text, sequence, created_at
 		FROM content_generation_run_events
-		WHERE workspace_id = $1 AND run_id = $2
+		WHERE workspace_id = $1 AND run_id = $2 AND sequence > $3
 		ORDER BY sequence ASC
-	`, workspaceID, runID)
+	`, workspaceID, runID, cursor)
 	if err != nil {
 		return nil, err
 	}
@@ -294,7 +422,7 @@ func scanContentGenerationRun(row contentGenerationRunRowScanner) (model.Content
 	var startedAt sql.NullTime
 	var finishedAt sql.NullTime
 	if err := row.Scan(
-		&run.ID, &run.WorkspaceID, &run.UserID, &status,
+		&run.ID, &run.WorkspaceID, &run.UserID, &run.IdempotencyKey, &run.RequestHash, &status,
 		&requestSnapshot, &executionPlanSnapshot, &traceSnapshot,
 		&run.ContentID, &run.ErrorMessage, &run.LastEventSequence,
 		&startedAt, &finishedAt, &run.CreatedAt, &run.UpdatedAt,

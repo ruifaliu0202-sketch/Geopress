@@ -970,7 +970,7 @@ export type GenerateContentResponse = {
   trace: GenerationTrace;
 };
 
-export type ContentGenerationRunStatus = 'queued' | 'running' | 'succeeded' | 'failed';
+export type ContentGenerationRunStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'canceled';
 
 export type ContentGenerationRunResponse = {
   runId: string;
@@ -978,6 +978,7 @@ export type ContentGenerationRunResponse = {
   content?: Content;
   trace: GenerationTrace;
   error?: string;
+  lastEventSequence: number;
   createdAt: string;
   updatedAt: string;
   finishedAt?: string;
@@ -986,7 +987,7 @@ export type ContentGenerationRunResponse = {
 export type ContentGenerationRunEvent = {
   eventId: string;
   runId: string;
-  type: 'step' | 'done' | 'failed' | string;
+  type: 'step' | 'done' | 'failed' | 'canceled' | string;
   sequence: number;
   step?: GenerationTraceStep;
   trace?: GenerationTrace;

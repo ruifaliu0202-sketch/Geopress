@@ -1,8 +1,20 @@
 import type { AIThinkingState } from './aiThinkingModel';
 import { generationTraceSubtitle, traceStepsToThinkingSteps } from './aiThinkingModel';
 import { WorkflowDrawer } from './WorkflowDrawer';
+import { Button } from '@mui/material';
+import StopCircleOutlinedIcon from '@mui/icons-material/StopCircleOutlined';
 
-export function AIThinkingOverlay({ state, onClose }: { state: AIThinkingState; onClose: () => void }) {
+export function AIThinkingOverlay({
+  state,
+  onClose,
+  onCancel,
+  canceling = false,
+}: {
+  state: AIThinkingState;
+  onClose: () => void;
+  onCancel?: () => void;
+  canceling?: boolean;
+}) {
   const steps = state.trace ? traceStepsToThinkingSteps(state.trace.steps) : state.steps;
   const warnings = state.trace?.warnings ?? [];
   return (
@@ -17,6 +29,12 @@ export function AIThinkingOverlay({ state, onClose }: { state: AIThinkingState; 
       }}
       onClose={onClose}
       emptyText="AI 执行时会显示当前链路、阶段状态和边界提示。"
-    />
+    >
+      {onCancel && (
+        <Button color="error" variant="outlined" startIcon={<StopCircleOutlinedIcon />} onClick={onCancel} disabled={canceling}>
+          {canceling ? '正在取消' : '取消生成'}
+        </Button>
+      )}
+    </WorkflowDrawer>
   );
 }

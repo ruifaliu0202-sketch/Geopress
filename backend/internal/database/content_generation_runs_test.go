@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 
@@ -130,6 +131,109 @@ func TestContentGenerationRunPersistenceAndRecovery(t *testing.T) {
 	}
 	if crossWorkspaceEvents, err := db.ContentGenerationRunEvents(ctx, otherWorkspaceID, run.ID); err != nil || len(crossWorkspaceEvents) != 0 {
 		t.Fatalf("cross-workspace events err=%v events=%#v", err, crossWorkspaceEvents)
+	}
+	resumedEvents, err := db.ContentGenerationRunEvents(ctx, workspaceID, run.ID, 1)
+	if err != nil || len(resumedEvents) != 1 || resumedEvents[0].Sequence != 2 {
+		t.Fatalf("cursor replay err=%v events=%#v", err, resumedEvents)
+	}
+
+	const concurrentRequests = 8
+	idempotencyKey := "idem_" + suffix
+	requestHash := "hash-same"
+	type acceptResult struct {
+		run      model.ContentGenerationRun
+		created  bool
+		conflict bool
+		err      error
+	}
+	accepted := make(chan acceptResult, concurrentRequests)
+	var acceptWG sync.WaitGroup
+	for index := 0; index < concurrentRequests; index++ {
+		acceptWG.Add(1)
+		go func(index int) {
+			defer acceptWG.Done()
+			candidate := model.ContentGenerationRun{
+				ID: "cgr_idempotent_" + suffix + "_" + string(rune('a'+index)), WorkspaceID: workspaceID, UserID: userID,
+				IdempotencyKey: idempotencyKey, RequestHash: requestHash, Status: model.ContentGenerationRunQueued,
+				RequestSnapshot: requestSnapshot, ExecutionPlanSnapshot: planSnapshot, TraceSnapshot: traceSnapshot,
+				CreatedAt: now, UpdatedAt: now,
+			}
+			got, created, conflict, err := db.CreateOrGetContentGenerationRun(ctx, candidate)
+			accepted <- acceptResult{run: got, created: created, conflict: conflict, err: err}
+		}(index)
+	}
+	acceptWG.Wait()
+	close(accepted)
+	createdCount := 0
+	acceptedRunID := ""
+	for item := range accepted {
+		if item.err != nil || item.conflict || item.run.ID == "" {
+			t.Fatalf("concurrent idempotency result: %#v", item)
+		}
+		if item.created {
+			createdCount++
+		}
+		if acceptedRunID == "" {
+			acceptedRunID = item.run.ID
+		} else if acceptedRunID != item.run.ID {
+			t.Fatalf("concurrent idempotency returned %q and %q", acceptedRunID, item.run.ID)
+		}
+	}
+	if createdCount != 1 {
+		t.Fatalf("created run count = %d, want 1", createdCount)
+	}
+	_, created, conflict, err := db.CreateOrGetContentGenerationRun(ctx, model.ContentGenerationRun{
+		ID: "cgr_conflict_" + suffix, WorkspaceID: workspaceID, UserID: userID,
+		IdempotencyKey: idempotencyKey, RequestHash: "different-hash", Status: model.ContentGenerationRunQueued,
+		RequestSnapshot: json.RawMessage(`{"keywords":["different"]}`), ExecutionPlanSnapshot: planSnapshot, TraceSnapshot: traceSnapshot,
+		CreatedAt: now, UpdatedAt: now,
+	})
+	if err != nil || created || !conflict {
+		t.Fatalf("idempotency conflict created=%v conflict=%v err=%v", created, conflict, err)
+	}
+
+	cancelRunID := "cgr_cancel_" + suffix
+	if err := db.CreateContentGenerationRun(ctx, model.ContentGenerationRun{
+		ID: cancelRunID, WorkspaceID: workspaceID, UserID: userID, Status: model.ContentGenerationRunQueued,
+		RequestSnapshot: requestSnapshot, ExecutionPlanSnapshot: planSnapshot, TraceSnapshot: traceSnapshot,
+		CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("create cancel run: %v", err)
+	}
+	if _, transitioned, err := db.StartContentGenerationRun(ctx, workspaceID, cancelRunID, now.Add(time.Second)); err != nil || !transitioned {
+		t.Fatalf("start cancel run transitioned=%v err=%v", transitioned, err)
+	}
+	cancelPayload := json.RawMessage(`{"error":"generation canceled by user"}`)
+	canceledRun, canceledEvent, transitioned, found, err := db.CancelContentGenerationRun(ctx, workspaceID, cancelRunID, now.Add(2*time.Second), model.ContentGenerationRunEvent{
+		ID: "cge_cancel_" + suffix, Type: "canceled", Payload: cancelPayload,
+	})
+	if err != nil || !found || !transitioned || canceledRun.Status != model.ContentGenerationRunCanceled || canceledEvent.Sequence != 1 {
+		t.Fatalf("cancel run found=%v transitioned=%v err=%v run=%#v event=%#v", found, transitioned, err, canceledRun, canceledEvent)
+	}
+	_, _, transitioned, found, err = db.CancelContentGenerationRun(ctx, workspaceID, cancelRunID, now.Add(3*time.Second), model.ContentGenerationRunEvent{
+		ID: "cge_cancel_again_" + suffix, Type: "canceled", Payload: cancelPayload,
+	})
+	if err != nil || !found || transitioned {
+		t.Fatalf("repeat cancel found=%v transitioned=%v err=%v", found, transitioned, err)
+	}
+	_, transitioned, err = db.FinishContentGenerationRun(ctx, model.ContentGenerationRun{
+		ID: cancelRunID, WorkspaceID: workspaceID, Status: model.ContentGenerationRunSucceeded,
+		TraceSnapshot: traceSnapshot, ContentID: contentID, UpdatedAt: now.Add(4 * time.Second),
+	}, model.ContentGenerationRunEvent{ID: "cge_late_done_" + suffix, Type: "done", Payload: json.RawMessage(`{}`)})
+	if err != nil || transitioned {
+		t.Fatalf("late finish transitioned=%v err=%v", transitioned, err)
+	}
+	cancelEvents, err := db.ContentGenerationRunEvents(ctx, workspaceID, cancelRunID)
+	if err != nil || len(cancelEvents) != 1 || cancelEvents[0].Type != "canceled" {
+		t.Fatalf("cancel events err=%v events=%#v", err, cancelEvents)
+	}
+
+	// 幂等并发测试留下的 active run 不属于恢复用例，先显式取消，避免影响恢复计数。
+	_, _, _, _, err = db.CancelContentGenerationRun(ctx, workspaceID, acceptedRunID, now.Add(3*time.Second), model.ContentGenerationRunEvent{
+		ID: "cge_idem_cleanup_" + suffix, Type: "canceled", Payload: cancelPayload,
+	})
+	if err != nil {
+		t.Fatalf("cancel idempotent fixture run: %v", err)
 	}
 
 	interruptedIDs := []string{"cgr_queued_" + suffix, "cgr_running_" + suffix}

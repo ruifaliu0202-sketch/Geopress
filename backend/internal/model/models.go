@@ -635,29 +635,30 @@ type Content struct {
 }
 
 type GenerationRequest struct {
-	ID                    string    `json:"id"`
-	WorkspaceID           string    `json:"workspaceId"`
-	UserID                string    `json:"userId"`
-	KnowledgeBaseID       string    `json:"knowledgeBaseId"`
-	ContentID             string    `json:"contentId"`
-	SkillPackageVersionID string    `json:"skillPackageVersionId"`
-	Provider              string    `json:"provider"`
-	Model                 string    `json:"model"`
-	ContentType           string    `json:"contentType"`
-	Keywords              []string  `json:"keywords"`
-	Prompt                string    `json:"prompt"`
-	PromptVersion         string    `json:"promptVersion"`
-	SkillID               string    `json:"skillId"`
-	SkillVersion          string    `json:"skillVersion"`
-	RetrievedKnowledgeIDs []string  `json:"retrievedKnowledgeIds"`
-	RawOutput             string    `json:"rawOutput"`
-	ParsedOutput          string    `json:"parsedOutput"`
-	InputTokens           int       `json:"inputTokens"`
-	OutputTokens          int       `json:"outputTokens"`
-	TotalTokens           int       `json:"totalTokens"`
-	Status                string    `json:"status"`
-	ErrorMessage          string    `json:"errorMessage"`
-	CreatedAt             time.Time `json:"createdAt"`
+	ID                    string         `json:"id"`
+	WorkspaceID           string         `json:"workspaceId"`
+	UserID                string         `json:"userId"`
+	KnowledgeBaseID       string         `json:"knowledgeBaseId"`
+	ContentID             string         `json:"contentId"`
+	SkillPackageVersionID string         `json:"skillPackageVersionId"`
+	Provider              string         `json:"provider"`
+	Model                 string         `json:"model"`
+	ContentType           string         `json:"contentType"`
+	Keywords              []string       `json:"keywords"`
+	Prompt                string         `json:"prompt"`
+	PromptVersion         string         `json:"promptVersion"`
+	SkillID               string         `json:"skillId"`
+	SkillVersion          string         `json:"skillVersion"`
+	RetrievedKnowledgeIDs []string       `json:"retrievedKnowledgeIds"`
+	RawOutput             string         `json:"rawOutput"`
+	ParsedOutput          string         `json:"parsedOutput"`
+	InputTokens           int            `json:"inputTokens"`
+	OutputTokens          int            `json:"outputTokens"`
+	TotalTokens           int            `json:"totalTokens"`
+	Status                string         `json:"status"`
+	ErrorMessage          string         `json:"errorMessage"`
+	AttributionMetadata   map[string]any `json:"attributionMetadata"`
+	CreatedAt             time.Time      `json:"createdAt"`
 }
 
 type CampaignStatus string
@@ -1644,6 +1645,7 @@ const (
 	ContentGenerationRunRunning   ContentGenerationRunStatus = "running"
 	ContentGenerationRunSucceeded ContentGenerationRunStatus = "succeeded"
 	ContentGenerationRunFailed    ContentGenerationRunStatus = "failed"
+	ContentGenerationRunCanceled  ContentGenerationRunStatus = "canceled"
 )
 
 // ContentGenerationRun 将接收时的不可变快照与可变生命周期状态分开保存。
@@ -1651,6 +1653,8 @@ type ContentGenerationRun struct {
 	ID                    string                     `json:"id"`
 	WorkspaceID           string                     `json:"workspaceId"`
 	UserID                string                     `json:"userId"`
+	IdempotencyKey        string                     `json:"idempotencyKey"`
+	RequestHash           string                     `json:"requestHash"`
 	Status                ContentGenerationRunStatus `json:"status"`
 	RequestSnapshot       json.RawMessage            `json:"requestSnapshot"`
 	ExecutionPlanSnapshot json.RawMessage            `json:"executionPlanSnapshot"`

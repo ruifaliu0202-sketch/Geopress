@@ -1108,6 +1108,7 @@ func (db *DB) loadGenerationRequests(ctx context.Context) ([]model.GenerationReq
 			total_tokens,
 			status,
 			error_message,
+			attribution_metadata::text,
 			created_at
 		FROM generation_requests
 		ORDER BY created_at DESC, id ASC
@@ -1122,6 +1123,7 @@ func (db *DB) loadGenerationRequests(ctx context.Context) ([]model.GenerationReq
 		var item model.GenerationRequest
 		var keywords string
 		var retrievedKnowledgeIDs string
+		var attributionMetadata string
 		if err := rows.Scan(
 			&item.ID,
 			&item.WorkspaceID,
@@ -1145,12 +1147,14 @@ func (db *DB) loadGenerationRequests(ctx context.Context) ([]model.GenerationReq
 			&item.TotalTokens,
 			&item.Status,
 			&item.ErrorMessage,
+			&attributionMetadata,
 			&item.CreatedAt,
 		); err != nil {
 			return nil, err
 		}
 		item.Keywords = decodeStringSlice(keywords)
 		item.RetrievedKnowledgeIDs = decodeStringSlice(retrievedKnowledgeIDs)
+		item.AttributionMetadata = decodeAnyMap(attributionMetadata)
 		items = append(items, item)
 	}
 	return items, rows.Err()

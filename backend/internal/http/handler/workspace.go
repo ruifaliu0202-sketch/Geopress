@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -37,6 +39,7 @@ type WorkspaceHandler struct {
 	mu                           sync.RWMutex
 	db                           *database.DB
 	aiConfig                     *ai.RuntimeConfig
+	generationProvider           func() ai.Provider
 	users                        []model.User
 	subscriptionPlans            []model.SubscriptionPlan
 	workspaces                   []model.Workspace
@@ -101,6 +104,7 @@ type WorkspaceHandler struct {
 	campaignPublishLinkLocks     map[string]*sync.Mutex
 	contentGenerationRunMu       sync.RWMutex
 	contentGenerationRuns        map[string]*contentGenerationRunState
+	contentGenerationRunCancels  map[string]context.CancelFunc
 	publishRunMu                 sync.RWMutex
 	publishRuns                  map[string]*publishJobRunState
 	knowledgeAssetAIQueue        chan knowledgeAssetAIEnhancementJob
@@ -208,14 +212,15 @@ type generateContentResponse struct {
 }
 
 type contentGenerationRunResponse struct {
-	RunID      string             `json:"runId"`
-	Status     string             `json:"status"`
-	Content    *model.Content     `json:"content,omitempty"`
-	Trace      ai.GenerationTrace `json:"trace"`
-	Error      string             `json:"error,omitempty"`
-	CreatedAt  time.Time          `json:"createdAt"`
-	UpdatedAt  time.Time          `json:"updatedAt"`
-	FinishedAt *time.Time         `json:"finishedAt,omitempty"`
+	RunID             string             `json:"runId"`
+	Status            string             `json:"status"`
+	Content           *model.Content     `json:"content,omitempty"`
+	Trace             ai.GenerationTrace `json:"trace"`
+	Error             string             `json:"error,omitempty"`
+	LastEventSequence int                `json:"lastEventSequence"`
+	CreatedAt         time.Time          `json:"createdAt"`
+	UpdatedAt         time.Time          `json:"updatedAt"`
+	FinishedAt        *time.Time         `json:"finishedAt,omitempty"`
 }
 
 type contentGenerationRunEvent struct {
@@ -231,13 +236,15 @@ type contentGenerationRunEvent struct {
 }
 
 type contentGenerationRunState struct {
-	workspaceID   string
-	userID        string
-	request       generateContentRequest
-	executionPlan ai.GenerationExecutionPlan
-	response      contentGenerationRunResponse
-	events        []contentGenerationRunEvent
-	subscribers   map[chan contentGenerationRunEvent]struct{}
+	workspaceID    string
+	userID         string
+	idempotencyKey string
+	requestHash    string
+	request        generateContentRequest
+	executionPlan  ai.GenerationExecutionPlan
+	response       contentGenerationRunResponse
+	events         []contentGenerationRunEvent
+	subscribers    map[chan contentGenerationRunEvent]struct{}
 }
 
 type publishJobRunResponse struct {
@@ -267,13 +274,15 @@ type publishJobRunState struct {
 }
 
 const (
-	contentGenerationRunQueued    = "queued"
-	contentGenerationRunRunning   = "running"
-	contentGenerationRunSucceeded = "succeeded"
-	contentGenerationRunFailed    = "failed"
-	contentGenerationEventStep    = "step"
-	contentGenerationEventDone    = "done"
-	contentGenerationEventFailed  = "failed"
+	contentGenerationRunQueued     = "queued"
+	contentGenerationRunRunning    = "running"
+	contentGenerationRunSucceeded  = "succeeded"
+	contentGenerationRunFailed     = "failed"
+	contentGenerationRunCanceled   = "canceled"
+	contentGenerationEventStep     = "step"
+	contentGenerationEventDone     = "done"
+	contentGenerationEventFailed   = "failed"
+	contentGenerationEventCanceled = "canceled"
 )
 
 const (
@@ -432,6 +441,7 @@ func NewWorkspaceHandlerWithError(db *database.DB, aiConfig *ai.RuntimeConfig) (
 	h := &WorkspaceHandler{
 		db:                          db,
 		aiConfig:                    aiConfig,
+		generationProvider:          aiConfig.Provider,
 		userSessions:                map[string]string{},
 		browserLogin:                xiaohongshu.NewPlaywrightBrowserLoginService(),
 		interactiveLoginForPlatform: nil,
@@ -439,6 +449,7 @@ func NewWorkspaceHandlerWithError(db *database.DB, aiConfig *ai.RuntimeConfig) (
 		campaignGenerationLocks:     map[string]*sync.Mutex{},
 		campaignPublishLinkLocks:    map[string]*sync.Mutex{},
 		contentGenerationRuns:       map[string]*contentGenerationRunState{},
+		contentGenerationRunCancels: map[string]context.CancelFunc{},
 		publishRuns:                 map[string]*publishJobRunState{},
 		knowledgeAssetAIQueue:       make(chan knowledgeAssetAIEnhancementJob, knowledgeAssetAIEnhancementQueueSize),
 		subscriptionPlans: []model.SubscriptionPlan{
@@ -1011,6 +1022,7 @@ func (h *WorkspaceHandler) Register(router gin.IRouter, auth gin.HandlerFunc) {
 	protected.POST("/contents/generation-runs", h.CreateContentGenerationRun)
 	protected.GET("/contents/generation-runs/:runId", h.GetContentGenerationRun)
 	protected.GET("/contents/generation-runs/:runId/events", h.StreamContentGenerationRunEvents)
+	protected.POST("/contents/generation-runs/:runId/cancel", h.CancelContentGenerationRun)
 	protected.POST("/contents/generate", h.GenerateContent)
 	protected.GET("/publish-schedules", h.ListPublishSchedules)
 	protected.POST("/publish-schedules", h.CreatePublishSchedule)
@@ -2328,6 +2340,15 @@ func (h *WorkspaceHandler) CreateContentGenerationRun(c *gin.Context) {
 		return
 	}
 	userID := middleware.CurrentUserID(c)
+	idempotencyKey := strings.TrimSpace(c.GetHeader("Idempotency-Key"))
+	if idempotencyKey == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Idempotency-Key header is required"})
+		return
+	}
+	if len(idempotencyKey) > 200 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Idempotency-Key header is too long"})
+		return
+	}
 
 	var req generateContentRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -2338,6 +2359,12 @@ func (h *WorkspaceHandler) CreateContentGenerationRun(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "at least one keyword is required"})
 		return
 	}
+	requestSnapshot, err := json.Marshal(req)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "generation request snapshot could not be created"})
+		return
+	}
+	requestHash := fmt.Sprintf("%x", sha256.Sum256(requestSnapshot))
 
 	now := time.Now().UTC()
 	h.mu.RLock()
@@ -2362,11 +2389,6 @@ func (h *WorkspaceHandler) CreateContentGenerationRun(c *gin.Context) {
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
-	requestSnapshot, err := json.Marshal(req)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "generation request snapshot could not be created"})
-		return
-	}
 	planSnapshot, err := json.Marshal(executionPlan)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "generation plan snapshot could not be created"})
@@ -2381,6 +2403,8 @@ func (h *WorkspaceHandler) CreateContentGenerationRun(c *gin.Context) {
 		ID:                    runID,
 		WorkspaceID:           workspaceID,
 		UserID:                userID,
+		IdempotencyKey:        idempotencyKey,
+		RequestHash:           requestHash,
 		Status:                model.ContentGenerationRunQueued,
 		RequestSnapshot:       requestSnapshot,
 		ExecutionPlanSnapshot: planSnapshot,
@@ -2388,28 +2412,59 @@ func (h *WorkspaceHandler) CreateContentGenerationRun(c *gin.Context) {
 		CreatedAt:             now,
 		UpdatedAt:             now,
 	}
+	state := &contentGenerationRunState{
+		workspaceID:    workspaceID,
+		userID:         userID,
+		idempotencyKey: idempotencyKey,
+		requestHash:    requestHash,
+		request:        req,
+		executionPlan:  executionPlan,
+		response:       accepted,
+		events:         []contentGenerationRunEvent{},
+		subscribers:    map[chan contentGenerationRunEvent]struct{}{},
+	}
 	if h.db != nil && h.db.SQL() != nil {
 		dbCtx, cancel := context.WithTimeout(c.Request.Context(), 3*time.Second)
 		defer cancel()
-		if err := h.db.CreateContentGenerationRun(dbCtx, persistedRun); err != nil {
+		existing, created, conflict, err := h.db.CreateOrGetContentGenerationRun(dbCtx, persistedRun)
+		if err != nil {
 			log.Printf("create content generation run %s: %v", runID, err)
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "generation run could not be persisted"})
 			return
 		}
+		if conflict {
+			c.JSON(http.StatusConflict, gin.H{"error": "Idempotency-Key was already used with a different request"})
+			return
+		}
+		if !created {
+			c.Header("Idempotent-Replayed", "true")
+			c.JSON(http.StatusAccepted, h.contentGenerationRunResponseFromModel(existing))
+			return
+		}
+		h.contentGenerationRunMu.Lock()
+		h.contentGenerationRuns[runID] = state
+		h.contentGenerationRunMu.Unlock()
+	} else {
+		// 内存模式也在同一临界区完成查重和写入，测试并发语义与数据库唯一约束保持一致。
+		h.contentGenerationRunMu.Lock()
+		for _, existing := range h.contentGenerationRuns {
+			if existing.workspaceID != workspaceID || existing.userID != userID || existing.idempotencyKey != idempotencyKey {
+				continue
+			}
+			if existing.requestHash != requestHash {
+				h.contentGenerationRunMu.Unlock()
+				c.JSON(http.StatusConflict, gin.H{"error": "Idempotency-Key was already used with a different request"})
+				return
+			}
+			response := existing.response
+			h.contentGenerationRunMu.Unlock()
+			c.Header("Idempotent-Replayed", "true")
+			c.JSON(http.StatusAccepted, response)
+			return
+		}
+		h.contentGenerationRuns[runID] = state
+		h.contentGenerationRunMu.Unlock()
 	}
-	state := &contentGenerationRunState{
-		workspaceID:   workspaceID,
-		userID:        userID,
-		request:       req,
-		executionPlan: executionPlan,
-		response:      accepted,
-		events:        []contentGenerationRunEvent{},
-		subscribers:   map[chan contentGenerationRunEvent]struct{}{},
-	}
-
-	h.contentGenerationRunMu.Lock()
-	h.contentGenerationRuns[runID] = state
-	h.contentGenerationRunMu.Unlock()
 
 	go h.executeContentGenerationRun(workspaceID, runID)
 
@@ -2442,9 +2497,14 @@ func (h *WorkspaceHandler) StreamContentGenerationRunEvents(c *gin.Context) {
 		return
 	}
 	runID := strings.TrimSpace(c.Param("runId"))
+	afterSequence, err := contentGenerationRunEventCursor(c)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
 	subscriber := make(chan contentGenerationRunEvent, 16)
 
-	events, response, unsubscribe, found, err := h.subscribeContentGenerationRun(c.Request.Context(), runID, workspaceID, subscriber)
+	events, response, unsubscribe, found, err := h.subscribeContentGenerationRun(c.Request.Context(), runID, workspaceID, afterSequence, subscriber)
 	if err != nil {
 		log.Printf("subscribe content generation run %s: %v", runID, err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "generation run events could not be loaded"})
@@ -2471,7 +2531,7 @@ func (h *WorkspaceHandler) StreamContentGenerationRunEvents(c *gin.Context) {
 		}
 	}
 	if isTerminalContentGenerationRunStatus(response.Status) {
-		if len(events) == 0 || !isTerminalContentGenerationEventType(events[len(events)-1].Type) {
+		if response.LastEventSequence > afterSequence && (len(events) == 0 || !isTerminalContentGenerationEventType(events[len(events)-1].Type)) {
 			writeContentGenerationSSE(w, terminalContentGenerationEvent(response))
 		}
 		if flusher != nil {
@@ -2496,16 +2556,123 @@ func (h *WorkspaceHandler) StreamContentGenerationRunEvents(c *gin.Context) {
 			if flusher != nil {
 				flusher.Flush()
 			}
-			if event.Type == contentGenerationEventDone || event.Type == contentGenerationEventFailed {
+			if isTerminalContentGenerationEventType(event.Type) {
 				return
 			}
 		}
 	}
 }
 
+func (h *WorkspaceHandler) CancelContentGenerationRun(c *gin.Context) {
+	workspaceID, ok := h.authorizedWorkspaceID(c)
+	if !ok {
+		return
+	}
+	runID := strings.TrimSpace(c.Param("runId"))
+	now := time.Now().UTC()
+	event := contentGenerationRunEvent{
+		EventID:   newContentGenerationEventID(),
+		RunID:     runID,
+		Type:      contentGenerationEventCanceled,
+		Error:     "generation canceled by user",
+		CreatedAt: now,
+	}
+
+	if h.db != nil && h.db.SQL() != nil {
+		payload, err := json.Marshal(event)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "generation cancellation could not be created"})
+			return
+		}
+		run, persistedEvent, transitioned, found, err := h.db.CancelContentGenerationRun(c.Request.Context(), workspaceID, runID, now, model.ContentGenerationRunEvent{
+			ID:          event.EventID,
+			WorkspaceID: workspaceID,
+			RunID:       runID,
+			Type:        event.Type,
+			Payload:     payload,
+			CreatedAt:   now,
+		})
+		if err != nil {
+			log.Printf("cancel content generation run %s: %v", runID, err)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "generation run could not be canceled"})
+			return
+		}
+		if !found {
+			c.JSON(http.StatusNotFound, gin.H{"error": "generation run not found"})
+			return
+		}
+		response := h.contentGenerationRunResponseFromModel(run)
+		var subscribers []chan contentGenerationRunEvent
+		var cancel context.CancelFunc
+		h.contentGenerationRunMu.Lock()
+		if state, exists := h.contentGenerationRuns[runID]; exists && state.workspaceID == workspaceID {
+			state.response = response
+			if transitioned {
+				event = contentGenerationRunEventFromModel(persistedEvent)
+				state.events = append(state.events, event)
+				subscribers = contentGenerationSubscribers(state.subscribers)
+				cancel = h.contentGenerationRunCancels[runID]
+			}
+		}
+		h.contentGenerationRunMu.Unlock()
+		if transitioned {
+			if cancel != nil {
+				cancel()
+			}
+			notifyContentGenerationSubscribers(subscribers, event)
+		}
+		c.JSON(http.StatusOK, response)
+		return
+	}
+
+	h.contentGenerationRunMu.Lock()
+	state, found := h.contentGenerationRuns[runID]
+	if !found || state.workspaceID != workspaceID {
+		h.contentGenerationRunMu.Unlock()
+		c.JSON(http.StatusNotFound, gin.H{"error": "generation run not found"})
+		return
+	}
+	if isTerminalContentGenerationRunStatus(state.response.Status) {
+		response := state.response
+		h.contentGenerationRunMu.Unlock()
+		c.JSON(http.StatusOK, response)
+		return
+	}
+	event.Sequence = nextContentGenerationEventSequence(state.events)
+	state.response.Status = contentGenerationRunCanceled
+	state.response.Error = event.Error
+	state.response.LastEventSequence = event.Sequence
+	state.response.UpdatedAt = now
+	state.response.FinishedAt = &now
+	state.events = append(state.events, event)
+	response := state.response
+	subscribers := contentGenerationSubscribers(state.subscribers)
+	cancel := h.contentGenerationRunCancels[runID]
+	h.contentGenerationRunMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	notifyContentGenerationSubscribers(subscribers, event)
+	c.JSON(http.StatusOK, response)
+}
+
 func (h *WorkspaceHandler) executeContentGenerationRun(workspaceID string, runID string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
+	h.contentGenerationRunMu.Lock()
+	state, exists := h.contentGenerationRuns[runID]
+	if !exists || state.workspaceID != workspaceID || isTerminalContentGenerationRunStatus(state.response.Status) {
+		h.contentGenerationRunMu.Unlock()
+		cancel()
+		return
+	}
+	h.contentGenerationRunCancels[runID] = cancel
+	h.contentGenerationRunMu.Unlock()
+	defer func() {
+		cancel()
+		h.contentGenerationRunMu.Lock()
+		delete(h.contentGenerationRunCancels, runID)
+		h.contentGenerationRunMu.Unlock()
+	}()
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			message := fmt.Sprintf("generation run panicked: %v", recovered)
@@ -2535,6 +2702,7 @@ func (h *WorkspaceHandler) executeContentGenerationRun(workspaceID string, runID
 		MediaAccountID:        req.MediaAccountID,
 		SkillPackageVersionID: req.SkillPackageVersionID,
 		KnowledgeScopeMode:    req.KnowledgeScope.Mode,
+		AttributionMetadata:   map[string]any{"generationRunId": runID},
 		ExecutionPlan:         &state.executionPlan,
 		TraceObserver: func(step ai.GenerationTraceStep) {
 			if err := h.appendContentGenerationRunEvent(ctx, workspaceID, runID, contentGenerationRunEvent{
@@ -2549,6 +2717,9 @@ func (h *WorkspaceHandler) executeContentGenerationRun(workspaceID string, runID
 		},
 	})
 	if generationErr != nil {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return
+		}
 		h.failContentGenerationRun(context.Background(), workspaceID, runID, generationErr.message, nil)
 		return
 	}
@@ -2622,12 +2793,13 @@ func (h *WorkspaceHandler) completeContentGenerationRun(ctx context.Context, wor
 			Payload:     payload,
 			CreatedAt:   now,
 		})
-		if err != nil || !transitioned {
+		if err != nil {
 			h.contentGenerationRunMu.Unlock()
-			if err == nil {
-				return errors.New("content generation run is no longer active")
-			}
 			return err
+		}
+		if !transitioned {
+			h.contentGenerationRunMu.Unlock()
+			return nil
 		}
 		event.Sequence = persistedEvent.Sequence
 	} else {
@@ -2636,6 +2808,7 @@ func (h *WorkspaceHandler) completeContentGenerationRun(ctx context.Context, wor
 	state.response.Status = contentGenerationRunSucceeded
 	state.response.Content = &result.Content
 	state.response.Trace = result.Trace
+	state.response.LastEventSequence = event.Sequence
 	state.response.UpdatedAt = now
 	state.response.FinishedAt = &now
 	state.events = append(state.events, event)
@@ -2708,6 +2881,7 @@ func (h *WorkspaceHandler) failContentGenerationRun(ctx context.Context, workspa
 	state.response.Status = contentGenerationRunFailed
 	state.response.Error = message
 	state.response.Trace = nextTrace
+	state.response.LastEventSequence = event.Sequence
 	state.response.UpdatedAt = now
 	state.response.FinishedAt = &now
 	state.events = append(state.events, event)
@@ -2768,6 +2942,7 @@ func (h *WorkspaceHandler) appendContentGenerationRunEvent(ctx context.Context, 
 		event.Sequence = nextContentGenerationEventSequence(state.events)
 	}
 	state.response.Trace = nextTrace
+	state.response.LastEventSequence = event.Sequence
 	state.response.UpdatedAt = event.CreatedAt
 	state.events = append(state.events, event)
 	subscribers := contentGenerationSubscribers(state.subscribers)
@@ -2793,7 +2968,7 @@ func (h *WorkspaceHandler) contentGenerationRunSnapshot(ctx context.Context, run
 	return state.response, true, nil
 }
 
-func (h *WorkspaceHandler) subscribeContentGenerationRun(ctx context.Context, runID string, workspaceID string, subscriber chan contentGenerationRunEvent) ([]contentGenerationRunEvent, contentGenerationRunResponse, func(), bool, error) {
+func (h *WorkspaceHandler) subscribeContentGenerationRun(ctx context.Context, runID string, workspaceID string, afterSequence int, subscriber chan contentGenerationRunEvent) ([]contentGenerationRunEvent, contentGenerationRunResponse, func(), bool, error) {
 	h.contentGenerationRunMu.Lock()
 	defer h.contentGenerationRunMu.Unlock()
 	state, ok := h.contentGenerationRuns[runID]
@@ -2802,7 +2977,7 @@ func (h *WorkspaceHandler) subscribeContentGenerationRun(ctx context.Context, ru
 		if err != nil || !found {
 			return nil, contentGenerationRunResponse{}, func() {}, found, err
 		}
-		persistedEvents, err := h.db.ContentGenerationRunEvents(ctx, workspaceID, runID)
+		persistedEvents, err := h.db.ContentGenerationRunEvents(ctx, workspaceID, runID, afterSequence)
 		if err != nil {
 			return nil, contentGenerationRunResponse{}, func() {}, false, err
 		}
@@ -2817,13 +2992,15 @@ func (h *WorkspaceHandler) subscribeContentGenerationRun(ctx context.Context, ru
 			_ = json.Unmarshal(run.RequestSnapshot, &req)
 			_ = json.Unmarshal(run.ExecutionPlanSnapshot, &plan)
 			state = &contentGenerationRunState{
-				workspaceID:   workspaceID,
-				userID:        run.UserID,
-				request:       req,
-				executionPlan: plan,
-				response:      response,
-				events:        events,
-				subscribers:   map[chan contentGenerationRunEvent]struct{}{},
+				workspaceID:    workspaceID,
+				userID:         run.UserID,
+				idempotencyKey: run.IdempotencyKey,
+				requestHash:    run.RequestHash,
+				request:        req,
+				executionPlan:  plan,
+				response:       response,
+				events:         events,
+				subscribers:    map[chan contentGenerationRunEvent]struct{}{},
 			}
 			h.contentGenerationRuns[runID] = state
 			ok = true
@@ -2836,7 +3013,12 @@ func (h *WorkspaceHandler) subscribeContentGenerationRun(ctx context.Context, ru
 		return nil, contentGenerationRunResponse{}, func() {}, false, nil
 	}
 	state.subscribers[subscriber] = struct{}{}
-	events := append([]contentGenerationRunEvent{}, state.events...)
+	events := make([]contentGenerationRunEvent, 0, len(state.events))
+	for _, event := range state.events {
+		if event.Sequence > afterSequence {
+			events = append(events, event)
+		}
+	}
 	response := state.response
 	unsubscribe := func() {
 		h.contentGenerationRunMu.Lock()
@@ -2971,7 +3153,7 @@ func (h *WorkspaceHandler) generateContentFromInput(ctx context.Context, workspa
 		Campaign:        input.CampaignContext,
 	}
 
-	provider := h.aiConfig.Provider()
+	provider := h.generationProvider()
 	executionPlan := h.aiConfig.GenerationPlanForUser(user, now)
 	if input.ExecutionPlan != nil {
 		executionPlan = *input.ExecutionPlan
@@ -2982,6 +3164,14 @@ func (h *WorkspaceHandler) generateContentFromInput(ctx context.Context, workspa
 		Pipeline:         pipeline,
 		Steps:            []ai.GenerationTraceStep{},
 		RetrievedIDs:     knowledgeChunkIDs(chunks),
+	}
+	recordFailedGeneration := func(generationError error) {
+		item := failedGenerationLog(now, workspaceID, userID, primaryKnowledgeBaseID, skillPackageVersionID, provider, skill, keywords, chunks, trace, generationError)
+		item.AttributionMetadata = nonNilMap(input.AttributionMetadata)
+		if errors.Is(ctx.Err(), context.Canceled) {
+			item.Status = "canceled"
+		}
+		h.recordGeneration(context.WithoutCancel(ctx), item)
 	}
 	emitRuntimeStep := func(id, label, status, summary string, details []string, warnings []string) {
 		if input.TraceObserver == nil {
@@ -3009,7 +3199,7 @@ func (h *WorkspaceHandler) generateContentFromInput(ctx context.Context, workspa
 		stage, err := provider.AnalyzeGenerationInput(ctx, aiReq)
 		if err != nil {
 			addStep(ai.GenerationStageInputAnalysis, "输入分析", "failed", "输入分析失败", nil, []string{err.Error()})
-			h.recordGeneration(ctx, failedGenerationLog(now, workspaceID, userID, primaryKnowledgeBaseID, skillPackageVersionID, provider, skill, keywords, chunks, trace, err))
+			recordFailedGeneration(err)
 			return contentGenerationResult{}, &contentGenerationError{status: http.StatusBadGateway, message: "content generation input analysis failed"}
 		}
 		analysis = stage
@@ -3026,7 +3216,7 @@ func (h *WorkspaceHandler) generateContentFromInput(ctx context.Context, workspa
 		stage, err := provider.PlanGeneration(ctx, aiReq, analysis)
 		if err != nil {
 			addStep(ai.GenerationStagePlan, "创作计划", "failed", "创作计划失败", nil, []string{err.Error()})
-			h.recordGeneration(ctx, failedGenerationLog(now, workspaceID, userID, primaryKnowledgeBaseID, skillPackageVersionID, provider, skill, keywords, chunks, trace, err))
+			recordFailedGeneration(err)
 			return contentGenerationResult{}, &contentGenerationError{status: http.StatusBadGateway, message: "content generation planning failed"}
 		}
 		generationUsage = addTokenUsage(generationUsage, stage.TokenUsage)
@@ -3039,7 +3229,7 @@ func (h *WorkspaceHandler) generateContentFromInput(ctx context.Context, workspa
 	response, err := provider.Generate(ctx, aiReq)
 	if err != nil {
 		addStep(ai.GenerationStageDraft, "草稿生成", "failed", "草稿生成失败", nil, []string{err.Error()})
-		h.recordGeneration(ctx, failedGenerationLog(now, workspaceID, userID, primaryKnowledgeBaseID, skillPackageVersionID, provider, skill, keywords, chunks, trace, err))
+		recordFailedGeneration(err)
 		return contentGenerationResult{}, &contentGenerationError{status: http.StatusBadGateway, message: "content generation failed"}
 	}
 	generationUsage = addTokenUsage(generationUsage, response.TokenUsage)
@@ -3051,7 +3241,7 @@ func (h *WorkspaceHandler) generateContentFromInput(ctx context.Context, workspa
 
 	if err := publishFormat.ValidateDraft(response.Draft); err != nil {
 		addStep(ai.GenerationStageDraft, "草稿结构校验", "failed", "生成结果未通过结构校验。", nil, []string{err.Error()})
-		h.recordGeneration(ctx, failedGenerationLog(now, workspaceID, userID, primaryKnowledgeBaseID, skillPackageVersionID, provider, skill, keywords, chunks, trace, err))
+		recordFailedGeneration(err)
 		return contentGenerationResult{}, &contentGenerationError{status: http.StatusBadGateway, message: "generated content is invalid"}
 	}
 
@@ -3061,7 +3251,7 @@ func (h *WorkspaceHandler) generateContentFromInput(ctx context.Context, workspa
 		stage, err := provider.CheckGeneratedDraft(ctx, aiReq, response.Draft)
 		if err != nil {
 			addStep(ai.GenerationStageQualityCheck, "质量检查", "failed", "质量检查失败", nil, []string{err.Error()})
-			h.recordGeneration(ctx, failedGenerationLog(now, workspaceID, userID, primaryKnowledgeBaseID, skillPackageVersionID, provider, skill, keywords, chunks, trace, err))
+			recordFailedGeneration(err)
 			return contentGenerationResult{}, &contentGenerationError{status: http.StatusBadGateway, message: "content quality check failed"}
 		}
 		quality = stage
@@ -3080,13 +3270,13 @@ func (h *WorkspaceHandler) generateContentFromInput(ctx context.Context, workspa
 		rewritten, err := provider.RewriteGeneratedDraft(ctx, aiReq, response.Draft, quality)
 		if err != nil {
 			addStep(ai.GenerationStageRewrite, "草稿重写", "failed", fmt.Sprintf("第 %d 轮重写失败。", round+1), nil, []string{err.Error()})
-			h.recordGeneration(ctx, failedGenerationLog(now, workspaceID, userID, primaryKnowledgeBaseID, skillPackageVersionID, provider, skill, keywords, chunks, trace, err))
+			recordFailedGeneration(err)
 			return contentGenerationResult{}, &contentGenerationError{status: http.StatusBadGateway, message: "content rewrite failed"}
 		}
 		response = mergeGenerateResponses(response, rewritten)
 		if err := publishFormat.ValidateDraft(response.Draft); err != nil {
 			addStep(ai.GenerationStageRewrite, "草稿重写", "failed", fmt.Sprintf("第 %d 轮重写结果未通过发布格式校验。", round+1), nil, []string{err.Error()})
-			h.recordGeneration(ctx, failedGenerationLog(now, workspaceID, userID, primaryKnowledgeBaseID, skillPackageVersionID, provider, skill, keywords, chunks, trace, err))
+			recordFailedGeneration(err)
 			return contentGenerationResult{}, &contentGenerationError{status: http.StatusBadGateway, message: "rewritten content is invalid"}
 		}
 		generationUsage = addTokenUsage(generationUsage, rewritten.TokenUsage)
@@ -3123,9 +3313,13 @@ func (h *WorkspaceHandler) generateContentFromInput(ctx context.Context, workspa
 	}
 
 	emitRunningStep(ai.GenerationStagePersist, "保存草稿", "正在写入内容库，生成结果不会自动发布。")
+	// 取消信号必须在产生持久副作用前再次确认，缩小“已取消但仍保存草稿”的竞态窗口。
+	if err := ctx.Err(); err != nil {
+		return contentGenerationResult{}, &contentGenerationError{status: http.StatusConflict, message: "content generation was canceled before persistence"}
+	}
 	if err := h.saveContent(ctx, content); err != nil {
 		addStep(ai.GenerationStagePersist, "保存草稿", "failed", "AI 输出保存数据库失败。", nil, []string{err.Error()})
-		h.recordGeneration(ctx, failedGenerationLog(now, workspaceID, userID, primaryKnowledgeBaseID, skillPackageVersionID, provider, skill, keywords, chunks, trace, err))
+		recordFailedGeneration(err)
 		return contentGenerationResult{}, &contentGenerationError{status: http.StatusInternalServerError, message: "generated content was not persisted"}
 	}
 
@@ -3137,7 +3331,8 @@ func (h *WorkspaceHandler) generateContentFromInput(ctx context.Context, workspa
 	addStep(ai.GenerationStagePersist, "保存草稿", "succeeded", "AI 输出已保存为草稿，未自动发布。", []string{"内容 ID：" + content.ID}, nil)
 	trace.Warnings = collectTraceWarnings(trace)
 
-	h.recordGeneration(ctx, model.GenerationRequest{
+	persistenceCtx := context.WithoutCancel(ctx)
+	h.recordGeneration(persistenceCtx, model.GenerationRequest{
 		ID:                    generationID,
 		WorkspaceID:           workspaceID,
 		UserID:                userID,
@@ -3159,14 +3354,15 @@ func (h *WorkspaceHandler) generateContentFromInput(ctx context.Context, workspa
 		OutputTokens:          generationUsage.OutputTokens,
 		TotalTokens:           generationUsage.TotalTokens,
 		Status:                "succeeded",
+		AttributionMetadata:   nonNilMap(input.AttributionMetadata),
 		CreatedAt:             now,
 	})
 	if generationUsage.TotalTokens > 0 {
 		response.TokenUsage = generationUsage
-		h.recordAITokenUsage(ctx, h.buildAITokenUsageEvent(generationID, workspaceID, userID, response, now))
+		h.recordAITokenUsage(persistenceCtx, h.buildAITokenUsageEvent(generationID, workspaceID, userID, response, now))
 	}
 	if skillPackageVersionID != "" {
-		h.recordSkillPackageUsage(ctx, model.SkillPackageUsageMetric{
+		h.recordSkillPackageUsage(persistenceCtx, model.SkillPackageUsageMetric{
 			ID:                  fmt.Sprintf("spu_%d", now.UnixNano()),
 			WorkspaceID:         workspaceID,
 			PackageID:           selectedSkillPackage.ID,
@@ -6807,13 +7003,14 @@ func (h *WorkspaceHandler) contentGenerationRunResponseFromModel(run model.Conte
 		_ = json.Unmarshal(run.TraceSnapshot, &trace)
 	}
 	response := contentGenerationRunResponse{
-		RunID:      run.ID,
-		Status:     string(run.Status),
-		Trace:      trace,
-		Error:      run.ErrorMessage,
-		CreatedAt:  run.CreatedAt,
-		UpdatedAt:  run.UpdatedAt,
-		FinishedAt: run.FinishedAt,
+		RunID:             run.ID,
+		Status:            string(run.Status),
+		Trace:             trace,
+		Error:             run.ErrorMessage,
+		LastEventSequence: run.LastEventSequence,
+		CreatedAt:         run.CreatedAt,
+		UpdatedAt:         run.UpdatedAt,
+		FinishedAt:        run.FinishedAt,
 	}
 	if run.ContentID != "" {
 		h.mu.RLock()
@@ -6895,23 +7092,51 @@ func notifyContentGenerationSubscribers(subscribers []chan contentGenerationRunE
 	}
 }
 
+func contentGenerationRunEventCursor(c *gin.Context) (int, error) {
+	cursor := 0
+	parse := func(raw string, source string) error {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return nil
+		}
+		value, err := strconv.Atoi(raw)
+		if err != nil || value < 0 {
+			return fmt.Errorf("%s must be a non-negative event sequence", source)
+		}
+		if value > cursor {
+			cursor = value
+		}
+		return nil
+	}
+	if err := parse(c.Query("afterSequence"), "afterSequence"); err != nil {
+		return 0, err
+	}
+	if err := parse(c.GetHeader("Last-Event-ID"), "Last-Event-ID"); err != nil {
+		return 0, err
+	}
+	return cursor, nil
+}
+
 func isTerminalContentGenerationRunStatus(status string) bool {
-	return status == contentGenerationRunSucceeded || status == contentGenerationRunFailed
+	return status == contentGenerationRunSucceeded || status == contentGenerationRunFailed || status == contentGenerationRunCanceled
 }
 
 func isTerminalContentGenerationEventType(eventType string) bool {
-	return eventType == contentGenerationEventDone || eventType == contentGenerationEventFailed
+	return eventType == contentGenerationEventDone || eventType == contentGenerationEventFailed || eventType == contentGenerationEventCanceled
 }
 
 func terminalContentGenerationEvent(response contentGenerationRunResponse) contentGenerationRunEvent {
 	eventType := contentGenerationEventDone
 	if response.Status == contentGenerationRunFailed {
 		eventType = contentGenerationEventFailed
+	} else if response.Status == contentGenerationRunCanceled {
+		eventType = contentGenerationEventCanceled
 	}
 	event := contentGenerationRunEvent{
 		EventID:   newContentGenerationEventID(),
 		RunID:     response.RunID,
 		Type:      eventType,
+		Sequence:  response.LastEventSequence,
 		Trace:     &response.Trace,
 		Content:   response.Content,
 		Error:     response.Error,
@@ -6937,7 +7162,7 @@ func writeContentGenerationSSE(w http.ResponseWriter, event contentGenerationRun
 		eventName = "message"
 	}
 	_, _ = fmt.Fprintf(w, "event: %s\n", eventName)
-	_, _ = fmt.Fprintf(w, "id: %s\n", event.EventID)
+	_, _ = fmt.Fprintf(w, "id: %d\n", event.Sequence)
 	_, _ = fmt.Fprintf(w, "data: %s\n\n", payload)
 }
 

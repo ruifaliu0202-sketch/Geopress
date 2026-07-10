@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -5101,6 +5102,7 @@ func TestContentGenerationRunAcceptanceUsesEffectiveSubscriptionPlan(t *testing.
 			req.Header.Set("Authorization", "Bearer "+test.token)
 			req.Header.Set("X-Workspace-ID", test.workspaceID)
 			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Idempotency-Key", "generation-plan-"+strings.ReplaceAll(test.name, " ", "-"))
 			rec := httptest.NewRecorder()
 			router.ServeHTTP(rec, req)
 			if rec.Code != http.StatusAccepted {
@@ -5138,6 +5140,7 @@ func TestContentGenerationRunStreamsStepEvents(t *testing.T) {
 	}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/contents/generation-runs", body)
 	setWorkspaceJSONHeaders(req)
+	req.Header.Set("Idempotency-Key", "stream-content-generation")
 
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
@@ -5176,6 +5179,21 @@ func TestContentGenerationRunStreamsStepEvents(t *testing.T) {
 	if finished.Status != contentGenerationRunSucceeded || finished.Content == nil {
 		t.Fatalf("run did not finish successfully: %#v", finished)
 	}
+	if got := stringFromAny(finished.Content.AttributionMetadata["generationRunId"]); got != created.RunID {
+		t.Fatalf("content generationRunId = %q, want %q", got, created.RunID)
+	}
+	handler.mu.RLock()
+	generationAttributed := false
+	for _, generation := range handler.generations {
+		if generation.ContentID == finished.Content.ID && stringFromAny(generation.AttributionMetadata["generationRunId"]) == created.RunID {
+			generationAttributed = true
+			break
+		}
+	}
+	handler.mu.RUnlock()
+	if !generationAttributed {
+		t.Fatalf("generation request was not attributed to run %q", created.RunID)
+	}
 	if !traceHasStep(finished.Trace, ai.GenerationStageDraft, "succeeded") || !traceHasStep(finished.Trace, ai.GenerationStagePersist, "succeeded") {
 		t.Fatalf("run trace missing expected steps: %#v", finished.Trace.Steps)
 	}
@@ -5211,6 +5229,34 @@ func TestContentGenerationRunStreamsStepEvents(t *testing.T) {
 	if events[len(events)-1].Type != contentGenerationEventDone {
 		t.Fatalf("last event type = %q, want done", events[len(events)-1].Type)
 	}
+	cursor := events[len(events)/2].Sequence
+	resumeReq := httptest.NewRequest(http.MethodGet, "/api/contents/generation-runs/"+created.RunID+"/events", nil)
+	setWorkspaceHeaders(resumeReq)
+	resumeReq.Header.Set("Last-Event-ID", strconv.Itoa(cursor))
+	resumeRec := httptest.NewRecorder()
+	router.ServeHTTP(resumeRec, resumeReq)
+	if resumeRec.Code != http.StatusOK {
+		t.Fatalf("resume stream status = %d, want %d, body = %s", resumeRec.Code, http.StatusOK, resumeRec.Body.String())
+	}
+	resumedEvents := contentGenerationEventsFromSSEBody(t, resumeRec.Body.String())
+	if len(resumedEvents) == 0 {
+		t.Fatalf("resume stream after %d returned no events", cursor)
+	}
+	for _, event := range resumedEvents {
+		if event.Sequence <= cursor {
+			t.Fatalf("resumed event sequence = %d, want > %d", event.Sequence, cursor)
+		}
+		if !strings.Contains(resumeRec.Body.String(), "id: "+strconv.Itoa(event.Sequence)+"\n") {
+			t.Fatalf("stream did not use sequence %d as SSE id: %s", event.Sequence, resumeRec.Body.String())
+		}
+	}
+	afterTerminalReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/contents/generation-runs/%s/events?afterSequence=%d", created.RunID, events[len(events)-1].Sequence), nil)
+	setWorkspaceHeaders(afterTerminalReq)
+	afterTerminalRec := httptest.NewRecorder()
+	router.ServeHTTP(afterTerminalRec, afterTerminalReq)
+	if afterTerminalRec.Code != http.StatusOK || strings.Contains(afterTerminalRec.Body.String(), "data:") {
+		t.Fatalf("terminal cursor should return an empty stream: status=%d body=%s", afterTerminalRec.Code, afterTerminalRec.Body.String())
+	}
 
 	crossWorkspaceReq := httptest.NewRequest(http.MethodGet, "/api/contents/generation-runs/"+created.RunID, nil)
 	crossWorkspaceReq.Header.Set("Authorization", "Bearer demo-token")
@@ -5229,6 +5275,210 @@ func TestContentGenerationRunStreamsStepEvents(t *testing.T) {
 	if crossWorkspaceStreamRec.Code != http.StatusNotFound {
 		t.Fatalf("cross-workspace stream status = %d, want %d, body = %s", crossWorkspaceStreamRec.Code, http.StatusNotFound, crossWorkspaceStreamRec.Body.String())
 	}
+}
+
+func TestContentGenerationRunIdempotencyInMemory(t *testing.T) {
+	router, handler := testWorkspaceRouterWithHandler()
+	body := `{"keywords":["幂等生成"],"knowledgeScope":{"mode":"none"}}`
+	create := func(key string, requestBody string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/contents/generation-runs", bytes.NewBufferString(requestBody))
+		setWorkspaceJSONHeaders(req)
+		if key != "" {
+			req.Header.Set("Idempotency-Key", key)
+		}
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	missing := create("", body)
+	if missing.Code != http.StatusBadRequest {
+		t.Fatalf("missing idempotency status = %d, want %d", missing.Code, http.StatusBadRequest)
+	}
+	firstRec := create("same-generation", body)
+	if firstRec.Code != http.StatusAccepted {
+		t.Fatalf("first status = %d, body = %s", firstRec.Code, firstRec.Body.String())
+	}
+	var first contentGenerationRunResponse
+	if err := json.Unmarshal(firstRec.Body.Bytes(), &first); err != nil {
+		t.Fatalf("unmarshal first run: %v", err)
+	}
+	finished := waitForContentGenerationRun(t, handler, first.RunID, "wks_personal")
+	contentsAfterFirst := len(handler.contents)
+	replayRec := create("same-generation", body)
+	if replayRec.Code != http.StatusAccepted || replayRec.Header().Get("Idempotent-Replayed") != "true" {
+		t.Fatalf("replay status=%d header=%q body=%s", replayRec.Code, replayRec.Header().Get("Idempotent-Replayed"), replayRec.Body.String())
+	}
+	var replay contentGenerationRunResponse
+	if err := json.Unmarshal(replayRec.Body.Bytes(), &replay); err != nil {
+		t.Fatalf("unmarshal replay: %v", err)
+	}
+	if replay.RunID != first.RunID || replay.Status != contentGenerationRunSucceeded || replay.Content == nil || replay.Content.ID != finished.Content.ID {
+		t.Fatalf("replay did not return terminal original: first=%#v replay=%#v", first, replay)
+	}
+	if len(handler.contents) != contentsAfterFirst {
+		t.Fatalf("idempotent replay created another content: before=%d after=%d", contentsAfterFirst, len(handler.contents))
+	}
+	conflict := create("same-generation", `{"keywords":["不同请求"],"knowledgeScope":{"mode":"none"}}`)
+	if conflict.Code != http.StatusConflict {
+		t.Fatalf("idempotency conflict status = %d, want %d, body=%s", conflict.Code, http.StatusConflict, conflict.Body.String())
+	}
+}
+
+func TestContentGenerationRunConcurrentIdempotencyInMemory(t *testing.T) {
+	router, handler := testWorkspaceRouterWithHandler()
+	const concurrency = 8
+	type result struct {
+		status int
+		runID  string
+		err    error
+	}
+	results := make(chan result, concurrency)
+	for index := 0; index < concurrency; index++ {
+		go func() {
+			req := httptest.NewRequest(http.MethodPost, "/api/contents/generation-runs", bytes.NewBufferString(`{"keywords":["并发幂等"],"knowledgeScope":{"mode":"none"}}`))
+			setWorkspaceJSONHeaders(req)
+			req.Header.Set("Idempotency-Key", "concurrent-generation")
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			var response contentGenerationRunResponse
+			err := json.Unmarshal(rec.Body.Bytes(), &response)
+			results <- result{status: rec.Code, runID: response.RunID, err: err}
+		}()
+	}
+	var runID string
+	for index := 0; index < concurrency; index++ {
+		item := <-results
+		if item.status != http.StatusAccepted || item.err != nil || item.runID == "" {
+			t.Fatalf("concurrent result = %#v", item)
+		}
+		if runID == "" {
+			runID = item.runID
+		} else if item.runID != runID {
+			t.Fatalf("concurrent idempotency returned run %q and %q", runID, item.runID)
+		}
+	}
+	waitForContentGenerationRun(t, handler, runID, "wks_personal")
+	handler.contentGenerationRunMu.RLock()
+	runCount := len(handler.contentGenerationRuns)
+	handler.contentGenerationRunMu.RUnlock()
+	if runCount != 1 {
+		t.Fatalf("generation run count = %d, want 1", runCount)
+	}
+}
+
+func TestCancelContentGenerationRunStopsExecutionAndIsIdempotent(t *testing.T) {
+	providerStarted := make(chan struct{}, 1)
+	providerCanceled := make(chan struct{}, 1)
+	handler := NewWorkspaceHandler(nil, ai.NewRuntimeConfig(ai.Config{Provider: ai.ProviderMock}))
+	handler.generationProvider = func() ai.Provider {
+		return blockingGenerationProvider{started: providerStarted, canceled: providerCanceled}
+	}
+	router := testRouterForHandler(handler)
+	beforeContents := len(handler.contents)
+	createReq := httptest.NewRequest(http.MethodPost, "/api/contents/generation-runs", bytes.NewBufferString(`{"keywords":["取消生成"],"knowledgeScope":{"mode":"none"}}`))
+	createReq.Header.Set("Authorization", "Bearer growth-token")
+	createReq.Header.Set("X-Workspace-ID", "wks_acme")
+	createReq.Header.Set("Content-Type", "application/json")
+	createReq.Header.Set("Idempotency-Key", "cancel-running-generation")
+	createRec := httptest.NewRecorder()
+	router.ServeHTTP(createRec, createReq)
+	if createRec.Code != http.StatusAccepted {
+		t.Fatalf("create status = %d, body = %s", createRec.Code, createRec.Body.String())
+	}
+	var created contentGenerationRunResponse
+	if err := json.Unmarshal(createRec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("unmarshal created run: %v", err)
+	}
+	select {
+	case <-providerStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("provider request did not start")
+	}
+	cancelRequest := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/contents/generation-runs/"+created.RunID+"/cancel", nil)
+		req.Header.Set("Authorization", "Bearer growth-token")
+		req.Header.Set("X-Workspace-ID", "wks_acme")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+	cancelRec := cancelRequest()
+	if cancelRec.Code != http.StatusOK {
+		t.Fatalf("cancel status = %d, body = %s", cancelRec.Code, cancelRec.Body.String())
+	}
+	var canceled contentGenerationRunResponse
+	if err := json.Unmarshal(cancelRec.Body.Bytes(), &canceled); err != nil {
+		t.Fatalf("unmarshal canceled run: %v", err)
+	}
+	if canceled.Status != contentGenerationRunCanceled {
+		t.Fatalf("cancel status = %q, want canceled", canceled.Status)
+	}
+	select {
+	case <-providerCanceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("generation provider did not observe cancellation")
+	}
+	secondCancel := cancelRequest()
+	if secondCancel.Code != http.StatusOK {
+		t.Fatalf("second cancel status = %d, body = %s", secondCancel.Code, secondCancel.Body.String())
+	}
+	time.Sleep(50 * time.Millisecond)
+	snapshot, found, err := handler.contentGenerationRunSnapshot(context.Background(), created.RunID, "wks_acme")
+	if err != nil || !found || snapshot.Status != contentGenerationRunCanceled {
+		t.Fatalf("canceled run was overwritten: found=%v err=%v run=%#v", found, err, snapshot)
+	}
+	handler.contentGenerationRunMu.RLock()
+	events := append([]contentGenerationRunEvent{}, handler.contentGenerationRuns[created.RunID].events...)
+	handler.contentGenerationRunMu.RUnlock()
+	canceledEvents := 0
+	for _, event := range events {
+		if event.Type == contentGenerationEventCanceled {
+			canceledEvents++
+		}
+	}
+	if canceledEvents != 1 || events[len(events)-1].Type != contentGenerationEventCanceled {
+		t.Fatalf("cancel events = %#v", events)
+	}
+	if len(handler.contents) != beforeContents {
+		t.Fatalf("canceled generation persisted content: before=%d after=%d", beforeContents, len(handler.contents))
+	}
+}
+
+type blockingGenerationProvider struct {
+	ai.Provider
+	started  chan<- struct{}
+	canceled chan<- struct{}
+}
+
+func (provider blockingGenerationProvider) Name() string  { return "blocking-test" }
+func (provider blockingGenerationProvider) Model() string { return "blocking-test" }
+func (provider blockingGenerationProvider) Generate(ctx context.Context, _ ai.GenerateRequest) (ai.GenerateResponse, error) {
+	return ai.GenerateResponse{}, provider.block(ctx)
+}
+func (provider blockingGenerationProvider) AnalyzeGenerationInput(ctx context.Context, _ ai.GenerateRequest) (ai.GenerationStageResponse, error) {
+	return ai.GenerationStageResponse{}, provider.block(ctx)
+}
+func (provider blockingGenerationProvider) PlanGeneration(ctx context.Context, _ ai.GenerateRequest, _ ai.GenerationStageResponse) (ai.GenerationStageResponse, error) {
+	return ai.GenerationStageResponse{}, provider.block(ctx)
+}
+func (provider blockingGenerationProvider) CheckGeneratedDraft(ctx context.Context, _ ai.GenerateRequest, _ ai.GeneratedDraft) (ai.GenerationStageResponse, error) {
+	return ai.GenerationStageResponse{}, provider.block(ctx)
+}
+func (provider blockingGenerationProvider) RewriteGeneratedDraft(ctx context.Context, _ ai.GenerateRequest, _ ai.GeneratedDraft, _ ai.GenerationStageResponse) (ai.GenerateResponse, error) {
+	return ai.GenerateResponse{}, provider.block(ctx)
+}
+func (provider blockingGenerationProvider) block(ctx context.Context) error {
+	select {
+	case provider.started <- struct{}{}:
+	default:
+	}
+	<-ctx.Done()
+	select {
+	case provider.canceled <- struct{}{}:
+	default:
+	}
+	return ctx.Err()
 }
 
 func TestXiaohongshuImageNoteGenerationAndPublishPreparationStayManual(t *testing.T) {
@@ -6553,6 +6803,24 @@ func waitForContentGenerationRun(t *testing.T, handler *WorkspaceHandler, runID 
 	}
 	t.Fatalf("generation run %q did not finish", runID)
 	return contentGenerationRunResponse{}
+}
+
+func contentGenerationEventsFromSSEBody(t *testing.T, body string) []contentGenerationRunEvent {
+	t.Helper()
+	events := []contentGenerationRunEvent{}
+	for _, frame := range strings.Split(body, "\n\n") {
+		for _, line := range strings.Split(frame, "\n") {
+			if !strings.HasPrefix(line, "data: ") {
+				continue
+			}
+			var event contentGenerationRunEvent
+			if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &event); err != nil {
+				t.Fatalf("unmarshal SSE event: %v", err)
+			}
+			events = append(events, event)
+		}
+	}
+	return events
 }
 
 type campaignPlanDraftSideEffects struct {

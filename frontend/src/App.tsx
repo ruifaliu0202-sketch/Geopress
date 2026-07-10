@@ -41,6 +41,7 @@ import RestoreFromTrashOutlinedIcon from '@mui/icons-material/RestoreFromTrashOu
 import TuneOutlinedIcon from '@mui/icons-material/TuneOutlined';
 import {
   ApiRequestError,
+  cancelContentGenerationRun,
   deleteKnowledgeAssetForever,
   deleteKnowledgeBaseForever,
   fetchKnowledgeTrash,
@@ -550,6 +551,8 @@ function App({
   const [generatedContentDetail, setGeneratedContentDetail] = useState<Content | null>(null);
   const [selectedMediaAccountId, setSelectedMediaAccountId] = useState('');
   const [thinking, setThinking] = useState(initialThinkingState);
+  const [activeGenerationRunId, setActiveGenerationRunId] = useState('');
+  const [cancelingGeneration, setCancelingGeneration] = useState(false);
   const [tourOpen, setTourOpen] = useState(false);
   const [tourStepIndex, setTourStepIndex] = useState(0);
   const [tourAutoStarted, setTourAutoStarted] = useState(false);
@@ -669,11 +672,13 @@ function App({
     setDialog(null);
     setGeneratedContentDetail(null);
     setThinking(initialThinkingState);
+    setActiveGenerationRunId('');
     setTourOpen(false);
     setTourStepIndex(0);
     setTourAutoStarted(false);
   };
   const startGenerationThinking = () => {
+    setActiveGenerationRunId('');
     setThinking({
       open: true,
       blocking: true,
@@ -697,6 +702,22 @@ function App({
   };
   const closeThinking = () => {
     setThinking((current) => ({ ...current, open: false, blocking: false }));
+  };
+  const cancelActiveGeneration = async () => {
+    if (!activeGenerationRunId || cancelingGeneration) return;
+    setCancelingGeneration(true);
+    try {
+      const run = await cancelContentGenerationRun(token, workspaceId, activeGenerationRunId);
+      showGenerationTrace(run.trace, run.status);
+      if (run.status === 'canceled') {
+        setThinking((current) => ({ ...current, subtitle: '生成已取消', blocking: false }));
+        setActiveGenerationRunId('');
+      }
+    } catch (err) {
+      failThinking(err instanceof Error ? err.message : '取消生成失败');
+    } finally {
+      setCancelingGeneration(false);
+    }
   };
 
   if (!token) {
@@ -906,10 +927,20 @@ function App({
           }}
           onStartGenerationThinking={startGenerationThinking}
           onGeneratedTrace={showGenerationTrace}
-          onThinkingFailed={failThinking}
+          onThinkingFailed={(message) => {
+            setActiveGenerationRunId('');
+            failThinking(message);
+          }}
+          onGenerationAccepted={setActiveGenerationRunId}
+          onGenerationCanceled={(trace) => {
+            setActiveGenerationRunId('');
+            showGenerationTrace(trace, 'canceled');
+            setThinking((current) => ({ ...current, subtitle: '生成已取消', blocking: false }));
+          }}
           onGenerationCompleted={(content) => {
             // 生成终态只由应用协调器切换右侧面板，避免 Thinking 与草稿详情两个 Drawer 同时保持 open。
             setThinking((current) => ({ ...current, open: false, blocking: false }));
+            setActiveGenerationRunId('');
             setDialog(null);
             setSelectedMediaAccountId('');
             setActiveView('contents');
@@ -932,7 +963,12 @@ function App({
         onThemePreferenceChange={onThemePreferenceChange}
         onClose={() => setSettingsOpen(false)}
       />
-      <AIThinkingOverlay state={thinking} onClose={closeThinking} />
+      <AIThinkingOverlay
+        state={thinking}
+        onClose={closeThinking}
+        onCancel={activeGenerationRunId && thinking.blocking ? cancelActiveGeneration : undefined}
+        canceling={cancelingGeneration}
+      />
       {workspace && (
         <ContentDetailDrawer
           open={Boolean(generatedContentDetail)}
