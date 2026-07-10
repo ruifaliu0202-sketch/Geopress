@@ -38,12 +38,21 @@ backend/
                                       PostgreSQL-backed agent session/message persistence helpers
   internal/database/campaign_workflows.go
                                       PostgreSQL-backed campaign Agent workflow persistence helpers
+  internal/database/content_generation_runs.go
+                                      Durable content generation runs and ordered event persistence
+  internal/database/content_variants.go
+                                      Canonical content channel variant persistence
+  internal/database/variant_publish_batches.go
+                                      Idempotent multi-account variant scheduling persistence
+  internal/database/creation_performance.go
+                                      Tenant-scoped creation performance evidence query
   internal/http/handler/           HTTP handlers
   internal/http/middleware/        Auth, tenant, CORS middleware
   internal/integration/browserplatform/
                                       Shared browser login/publish adapters for article platforms
   internal/knowledge/              Knowledge asset extraction, chunking, and OCR boundary
   internal/model/models.go         Domain models
+  internal/service/               Content variant, batch scheduling, and performance selection services
   internal/systemconfig/           System configuration loaders/persistence adapters
   internal/web/                    Embedded frontend static asset server and build output
   migrations/                      PostgreSQL schema migrations
@@ -80,6 +89,10 @@ docs/
 
 work/
   buffer-inspired-ui-tasks.md      Commit-level Buffer-inspired workspace UI refactor task plan
+  content-creation-run-matrix-tasks.md
+                                      Content creation run/matrix delivery plan
+  content-creation-run-matrix-tasks-progress.md
+                                      Completed node, commit, verification, and residual-risk ledger
 
 scripts/
   build-native.sh                  Builds frontend assets into backend/internal/web/dist and emits dist/geopress-api
@@ -152,6 +165,21 @@ deploy/
 - Keyword-based draft generation through an `AIProvider` interface with mock and OpenAI-compatible providers.
 - `internal/ai` now separates generation/OCR providers from `EmbeddingProvider`. OpenAI-compatible embeddings and Gemini embeddings are supported behind the same embedding interface.
 - Workspace knowledge chunk retrieval from ready, enabled, non-trashed assets, writing skill selection, structured draft validation, and generation request logging.
+- Content generation freezes the effective subscription tier and generation pipeline when a run is accepted. The workflow trace therefore reflects the actual `free` or `vip` execution plan instead of recomputing the label from mutable user/config state while the task is running.
+- Long-article and image-note creation use explicit publish-format contracts. Supported article formats can continue into browser automation; image-note or unsupported formats are preserved as drafts/channel variants with manual publish handoff instead of being sent through an incompatible article publisher.
+- Content generation has durable PostgreSQL run tracking through `content_generation_runs` and ordered `content_generation_run_events`. Request, effective execution plan, trace, terminal content linkage, error, and event sequence snapshots survive API process restarts; non-terminal runs recovered without an executor owner fail closed instead of remaining permanently running.
+- Generation run creation requires a workspace/user-scoped `Idempotency-Key`. Reusing a key with a different bound-request snapshot hash returns a conflict, while exact retries replay the existing run and cannot create duplicate drafts.
+- Generation run SSE supports sequence-based resume through `afterSequence` or `Last-Event-ID`, ordered durable replay, bounded frontend reconnect, and terminal event reconstruction. Runs can be canceled through the run cancel API; cancellation propagates to provider work and terminal states are immutable.
+- The generation Composer streams run nodes into `WorkflowDrawer`, closes the thinking surface at success, and automatically opens the generated draft in the shared `ContentDetailDrawer`. The same drawer reviews the canonical master draft and its channel variants without overlapping drawers.
+- `contents` remains the canonical/master draft entity. `content_variants` stores tenant-scoped channel adaptations with platform, publish format, optional account target, generation request/run linkage, and source provenance; one master can have multiple variants while legacy contents remain valid with none.
+- Multi-target channel variant generation uses the master draft as the only expandable fact source. Platform/account context may change structure, length, tone, and presentation but cannot introduce facts outside the master and its recorded knowledge evidence; target uniqueness and transactional persistence prevent duplicate variant records.
+- Channel variants can be scheduled to multiple accounts through durable `variant_publish_batches`. Batch commands are workspace/user scoped and idempotent, return per-target outcomes, create schedule/job pairs transactionally, preserve automatic versus manual handoff semantics, and recover cross-process target uniqueness conflicts as explicit target failures.
+- Publish schedules and jobs carry optional `contentVariantId` and `variantPublishBatchId`. Publish preparation resolves variant copy before canonical content copy, and variant lifecycle state advances through scheduled and published outcomes without breaking the existing single-content APIs.
+- Automatic publish success and manual confirmation atomically upsert one durable `publish_results` record per job together with job/content/variant state. Repeated confirmation is idempotent, so downstream metric reconciliation has a stable final-result anchor.
+- Creation performance attribution connects source and variant generation requests, generation runs, retrieved knowledge evidence IDs, skill package versions, master contents, channel variants, media accounts/platforms, publish jobs/results, and the latest metric snapshot per publish job. The tenant-scoped `GET /api/creation-performance` read model exposes summary and dimension aggregates plus full evidence lineage.
+- Creation performance excludes missing and stale metrics from averages, reports those gaps separately, and requires at least three fresh measured samples before a group is comparison-eligible. Knowledge identifiers are lineage evidence only and are never presented as causal attribution.
+- Subsequent keyword generation can explicitly opt in with `usePerformanceInsights`. The backend ignores client-supplied metric payloads, selects only tenant-owned, target-relevant, comparison-eligible observations, caps context at four groups, twelve evidence IDs, and 4 KiB, and labels all guidance as non-causal and subordinate to knowledge, brand, channel, and publish-format constraints.
+- The selected performance decision, aggregate keys, evidence IDs, freshness/sample snapshot, fallback reason, and context version are persisted in generation provenance and run trace. Insufficient data or lookup failure leaves the generation prompt unchanged; the visible node order is `input_analysis -> knowledge_retrieval -> performance_feedback`.
 - VIP-only AI formatting remains available for generation keywords. Knowledge entry formatting has moved to the knowledge asset AI enhancement flow instead of the removed workspace `knowledge-items/format` endpoint.
 - Shared workflow drawer/overlay for long-running server steps remains available. `AIThinkingOverlay` is an adapter over `WorkflowDrawer`; AI generation/formatting traces and existing-account reconnect flows can keep using the right-side drawer pattern, while new media-account binding now uses the Composer-style two-column connection panel.
 - Publish schedule create.
@@ -169,7 +197,7 @@ deploy/
 - Platform admin AI configuration includes generation provider/model/key, generation pipeline settings, embedding provider/model/dimensions, and a separate embedding API key. OpenAI-compatible generation keys and Gemini embedding keys are stored in `system_secrets` and only masked previews are returned.
 - PostgreSQL health check via `DATABASE_URL`.
 - PostgreSQL seed/save/read paths for demo workspace metadata and core business resources.
-- PostgreSQL migrations for users, sessions, subscription plans, AI token usage, system settings/secrets, workspaces, knowledge bases, legacy knowledge items, knowledge assets/chunks/tasks, chunk embeddings, platform knowledge resources, media platforms/accounts, media account login sessions, agent sessions/messages, campaign workflows/nodes/actions/artifacts, contents/versions, generation requests, publish schedules/jobs/runs/events/results, and audit logs.
+- PostgreSQL migrations for users, sessions, subscription plans, AI token usage, system settings/secrets, workspaces, knowledge bases, legacy knowledge items, knowledge assets/chunks/tasks, chunk embeddings, platform knowledge resources, media platforms/accounts, media account login sessions, agent sessions/messages, campaign workflows/nodes/actions/artifacts, contents/versions, generation requests/runs/events, content variants, variant publish batches, publish schedules/jobs/runs/events/results, creation performance indexes, and audit logs.
 - Tenant workspace frontend is split into app shell, workspace views, workflow dialogs, common components, data tables, and utility formatters instead of keeping all workflow code in `App.tsx`.
 - Tenant workspace shell now uses a Buffer-inspired product layout: a collapsible desktop side menu, mobile drawer menu, center workspace content, right-side context rail, and a top shortcut area for workspace selection, refresh, guide restart, platform-admin entry, user identity, and logout.
 - The workspace console has a preference-driven MUI product theme with neutral SaaS surface tokens, subtle dimensional backgrounds, shadows, compact card/paper treatments, and selectable `sage`, `ocean`, and `plum` palettes persisted in localStorage.
@@ -259,6 +287,15 @@ Main workspace APIs:
 - `POST /api/media-accounts/:accountId/auth/actions`
 - `GET|POST /api/contents`
 - `POST /api/contents/generate`
+- `POST /api/contents/generation-runs`
+- `GET /api/contents/generation-runs/:runId`
+- `GET /api/contents/generation-runs/:runId/events`
+- `POST /api/contents/generation-runs/:runId/cancel`
+- `GET|POST /api/contents/:contentId/variants`
+- `POST /api/contents/:contentId/variant-generations`
+- `GET /api/content-variants/:variantId`
+- `POST /api/content-variant-publish-batches`
+- `GET /api/creation-performance`
 - `GET|POST /api/publish-schedules`
 - `GET /api/publish-jobs`
 - `POST /api/publish/prepare`
