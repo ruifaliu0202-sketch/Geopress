@@ -410,6 +410,14 @@ func (p *MockProvider) Generate(_ context.Context, req GenerateRequest) (Generat
 			{Heading: "把知识库变成可复用素材", Body: knowledgeSummary},
 			{Heading: "发布前做最后检查", Body: "检查标题长度、事实边界、隐私信息和话题相关性。"},
 		}
+	} else if req.PublishFormat.ID == FormatXiaohongshuImageNote || req.PublishFormat.ID == FormatGenericImageNote {
+		title = truncateRunes(fmt.Sprintf("%s实用清单", req.Keywords[0]), req.PublishFormat.TitleMaxRunes)
+		body = fmt.Sprintf("做%s时，可以先从这 3 件事开始：\n\n1. 先确认目标读者和使用场景。\n2. 从知识库中核对可公开事实：%s\n3. 每张配图只承载一个重点，发布前人工确认封面、顺序、版权和隐私。\n\n你最想先解决哪一步？\n\n%s", strings.Join(req.Keywords, "、"), knowledgeSummary, strings.Join(xiaohongshuMockHashtags(req.Keywords), " "))
+		sections = []GeneratedSection{
+			{Heading: "场景与读者", Body: "先确认内容写给谁，以及希望读者看完采取什么行动。"},
+			{Heading: "图片交接", Body: "每张图片对应一个正文重点，人工确认封面、顺序、版权和隐私。"},
+			{Heading: "发布前检查", Body: "核对事实、正文、图片和话题是否一致。"},
+		}
 	}
 	draft := GeneratedDraft{
 		Title:            title,

@@ -105,7 +105,7 @@ type PlatformContentFormatOption = {
   description: string;
   publishFormatId: string;
   capabilityFormat: string;
-  requiresImage?: boolean;
+  publishingCapability: 'automatic' | 'manual';
 };
 
 const publishWorkflowStageLabels: Record<string, string> = {
@@ -423,15 +423,16 @@ function platformContentFormatOptions(platform?: MediaPlatform): PlatformContent
       description: '适合观点、教程、产品种草和清单式正文。',
       publishFormatId: 'xiaohongshu_long_article',
       capabilityFormat: 'article',
+      publishingCapability: 'automatic',
     });
     if (formats.includes('image')) {
       add({
         id: 'xhs_image_note',
         label: '图文笔记',
-        description: '先生成图文笔记文案，图片素材后续进入发布包处理。',
-        publishFormatId: 'xiaohongshu_long_article',
+        description: '生成短标题、图文笔记文案和图片交接要求；当前浏览器只支持长文，图文笔记需补齐图片后人工发布。',
+        publishFormatId: 'xiaohongshu_image_note',
         capabilityFormat: 'image',
-        requiresImage: true,
+        publishingCapability: 'manual',
       });
     }
     return options;
@@ -444,16 +445,17 @@ function platformContentFormatOptions(platform?: MediaPlatform): PlatformContent
       description: '适合图文平台正文、资讯稿和知识型内容。',
       publishFormatId: 'article',
       capabilityFormat: 'article',
+      publishingCapability: supportsAutomaticPublishFormat(platform.type, 'article') ? 'automatic' : 'manual',
     });
   }
   if (formats.includes('image')) {
     add({
       id: `${platform.type}_image`,
       label: '图文稿',
-      description: '生成适合配图发布的标题、正文和话题。',
-      publishFormatId: 'article',
+      description: '生成适合配图发布的标题、正文和话题；图片补齐与发布由运营人员人工完成。',
+      publishFormatId: 'image_note',
       capabilityFormat: 'image',
-      requiresImage: true,
+      publishingCapability: 'manual',
     });
   }
   if (options.length === 0) {
@@ -463,6 +465,7 @@ function platformContentFormatOptions(platform?: MediaPlatform): PlatformContent
       description: '使用通用文章结构生成草稿。',
       publishFormatId: 'article',
       capabilityFormat: 'article',
+      publishingCapability: supportsAutomaticPublishFormat(platform.type, 'article') ? 'automatic' : 'manual',
     });
   }
   return options;
@@ -473,6 +476,21 @@ function summarizeKeywords(items: string[]) {
     return '等待输入关键词';
   }
   return items.slice(0, 4).join('、') + (items.length > 4 ? ` 等 ${items.length} 项` : '');
+}
+
+function contentPublishFormatId(content: Content | undefined, platformType: string) {
+  const attributed = content?.attributionMetadata?.publishFormatId;
+  if (typeof attributed === 'string' && attributed.trim()) {
+    return attributed.trim();
+  }
+  return platformType === 'xiaohongshu' ? 'xiaohongshu_long_article' : 'article';
+}
+
+function supportsAutomaticPublishFormat(platformType: string, publishFormatId: string) {
+  if (platformType === 'xiaohongshu') {
+    return publishFormatId === 'xiaohongshu_long_article';
+  }
+  return publishFormatId === 'article' && ['netease', 'toutiao', 'sohu'].includes(platformType);
 }
 
 export function WorkspaceDialogs({
@@ -487,6 +505,7 @@ export function WorkspaceDialogs({
   onStartGenerationThinking,
   onGeneratedTrace,
   onThinkingFailed,
+  onGenerationCompleted,
 }: {
   dialog: DialogKey;
   token: string;
@@ -497,8 +516,9 @@ export function WorkspaceDialogs({
   onClose: () => void;
   onCreated: (nextView?: ViewKey, options?: { keepOpen?: boolean }) => void;
   onStartGenerationThinking: () => void;
-  onGeneratedTrace: (trace: GenerationTrace) => void;
+  onGeneratedTrace: (trace: GenerationTrace, status: string) => void;
   onThinkingFailed: (message: string) => void;
+  onGenerationCompleted: (content: Content) => void;
 }) {
   const selectedMediaAccount = data.mediaAccounts.find((account) => account.id === selectedMediaAccountId) ?? null;
 
@@ -552,10 +572,10 @@ export function WorkspaceDialogs({
         data={data}
         bases={data.knowledgeBases}
         onClose={onClose}
-        onCreated={() => onCreated('contents')}
         onStartGenerationThinking={onStartGenerationThinking}
         onGeneratedTrace={onGeneratedTrace}
         onThinkingFailed={onThinkingFailed}
+        onGenerationCompleted={onGenerationCompleted}
       />
       <ScheduleDialog
         open={dialog === 'schedule'}
@@ -2249,13 +2269,15 @@ function GenerateDialog({
   onStartGenerationThinking,
   onGeneratedTrace,
   onThinkingFailed,
+  onGenerationCompleted,
   ...props
-}: DialogBaseProps & {
+}: Omit<DialogBaseProps, 'onCreated'> & {
   data: WorkspaceData;
   bases: KnowledgeBase[];
   onStartGenerationThinking: () => void;
-  onGeneratedTrace: (trace: GenerationTrace) => void;
+  onGeneratedTrace: (trace: GenerationTrace, status: string) => void;
   onThinkingFailed: (message: string) => void;
+  onGenerationCompleted: (content: Content) => void;
 }) {
   const [keywords, setKeywords] = useState('内容营销, 增长');
   const [platformId, setPlatformId] = useState('');
@@ -2364,16 +2386,19 @@ function GenerateDialog({
       };
       const run = await createContentGenerationRun(props.token, props.workspaceId, payload);
       let currentTrace = normalizeGenerationTrace(run.trace);
-      onGeneratedTrace(currentTrace);
+      onGeneratedTrace(currentTrace, run.status);
 
       let completed = false;
+      let generatedContent: Content | undefined;
       let streamFailure: string | null = null;
       await streamContentGenerationRunEvents(props.token, props.workspaceId, run.runId, {
         onEvent: (event) => {
           currentTrace = traceFromGenerationRunEvent(currentTrace, event);
-          onGeneratedTrace(currentTrace);
+          const eventStatus = event.type === 'done' ? 'succeeded' : event.type === 'failed' ? 'failed' : 'running';
+          onGeneratedTrace(currentTrace, eventStatus);
           if (event.type === 'done') {
             completed = true;
+            generatedContent = event.content;
           }
           if (event.type === 'failed') {
             completed = true;
@@ -2384,18 +2409,22 @@ function GenerateDialog({
       if (streamFailure) {
         throw new Error(streamFailure);
       }
-      if (!completed) {
+      if (!completed || !generatedContent) {
         const latest = await fetchContentGenerationRun(props.token, props.workspaceId, run.runId);
         currentTrace = normalizeGenerationTrace(latest.trace);
-        onGeneratedTrace(currentTrace);
+        onGeneratedTrace(currentTrace, latest.status);
         if (latest.status === 'failed') {
           throw new Error(latest.error || '生成失败');
         }
         if (latest.status !== 'succeeded') {
           throw new Error('生成事件流中断，请稍后刷新内容列表查看结果');
         }
+        generatedContent = latest.content;
       }
-      props.onCreated();
+      if (!generatedContent) {
+        throw new Error('草稿已生成但服务端未返回内容，请刷新内容列表后查看');
+      }
+      onGenerationCompleted(generatedContent);
     } catch (err) {
       const message = err instanceof Error ? err.message : '生成失败';
       setError(message);
@@ -2509,7 +2538,7 @@ function GenerateDialog({
                     ))}
                   </Stack>
                   {selectedFormat && (
-                    <Alert severity={selectedFormat.requiresImage ? 'warning' : 'info'}>
+                    <Alert severity={selectedFormat.publishingCapability === 'manual' ? 'warning' : 'info'}>
                       {selectedFormat.description}
                     </Alert>
                   )}
@@ -2607,6 +2636,7 @@ function GenerateDialog({
                   <Stack spacing={1.25}>
                     <ComposerMetaRow label="渠道" value={selectedPlatform?.name ?? '未选择'} />
                     <ComposerMetaRow label="内容形态" value={selectedFormat?.label ?? '未选择'} />
+                    <ComposerMetaRow label="发布方式" value={selectedFormat?.publishingCapability === 'automatic' ? '支持自动发布' : '人工发布交接'} />
                     <ComposerMetaRow label="账号语境" value={selectedAccount?.name ?? '不指定账号'} />
                     <ComposerMetaRow label="知识库" value={selectedKnowledgeLabel} />
                     <ComposerMetaRow label="技能包" value={selectedSkillPackageLabel} />
@@ -2818,7 +2848,10 @@ function PublishPrepareDialog({
   const selectedAccount = connectedAccounts.find((account) => account.id === mediaAccountId);
   const selectedPlatform = selectedAccount ? data.mediaPlatforms.find((platform) => platform.id === selectedAccount.platformId) : undefined;
   const selectedPlatformType = selectedPlatform?.type ?? '';
-  const canAutoPublish = prepared ? ['xiaohongshu', 'netease', 'toutiao', 'sohu'].includes(prepared.preparedPost.platformType) : ['xiaohongshu', 'netease', 'toutiao', 'sohu'].includes(selectedPlatformType);
+  const selectedPublishFormatId = contentPublishFormatId(selectedContent, selectedPlatformType);
+  const canAutoPublish = prepared
+    ? prepared.preparedPost.mode === 'browser_automation'
+    : supportsAutomaticPublishFormat(selectedPlatformType, selectedPublishFormatId);
   const dialogTitle = canAutoPublish ? `发布${selectedPlatform?.name ?? prepared?.preparedPost.platformName ?? '媒体平台'}内容` : '准备媒体平台发布包';
 
   const handlePrepare = async () => {
@@ -2832,7 +2865,7 @@ function PublishPrepareDialog({
       const result = await preparePublish(props.token, props.workspaceId, {
         contentId,
         mediaAccountId,
-        publishFormatId: selectedPlatformType === 'xiaohongshu' ? 'xiaohongshu_long_article' : 'article',
+        publishFormatId: selectedPublishFormatId,
       });
       setPrepared(result);
       setPublishResult(result.publishResult);
@@ -2864,8 +2897,10 @@ function PublishPrepareDialog({
         title: publishTitle.trim(),
         body: publishBody.trim(),
         characterCount: publishBody.trim().length,
-        publishFormatId: prepared.preparedPost.publishFormatId || (selectedPlatformType === 'xiaohongshu' ? 'xiaohongshu_long_article' : 'article'),
-        publishMode: prepared.preparedPost.publishMode || (selectedPlatformType === 'xiaohongshu' ? 'long_article' : 'article'),
+        publishFormatId: prepared.preparedPost.publishFormatId || selectedPublishFormatId,
+        publishMode:
+          prepared.preparedPost.publishMode ||
+          (selectedPublishFormatId === 'xiaohongshu_long_article' ? 'long_article' : canAutoPublish ? 'article' : 'manual'),
       };
       const runResponse = await createPublishJobRun(props.token, props.workspaceId, prepared.job.id, {
         preparedPost,
@@ -3068,7 +3103,7 @@ function PublishPrepareDialog({
                     title="发布包编辑"
                     helper={
                       canAutoPublish
-                        ? '确认后后台会用已登录浏览器打开小红书长文编辑器并点击发布。'
+                        ? '确认后后台会用已登录浏览器打开对应平台编辑器并执行发布。'
                         : '复制发布包到目标平台发布后，填写外部链接完成任务确认。'
                     }
                   >
@@ -3130,6 +3165,7 @@ function PublishPrepareDialog({
                         <ComposerMetaRow label="内容" value={selectedContent?.title ?? '未选择'} />
                         <ComposerMetaRow label="账号" value={selectedAccount?.name ?? '未选择'} />
                         <ComposerMetaRow label="平台" value={selectedPlatform?.name ?? '未选择'} />
+                        <ComposerMetaRow label="发布方式" value={canAutoPublish ? '自动发布' : '人工发布交接'} />
                       </Stack>
                     </ComposerSection>
                   </Stack>

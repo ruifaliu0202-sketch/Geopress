@@ -129,6 +129,12 @@ type GenerationPipelinePlan struct {
 	RewriteRounds int  `json:"rewriteRounds"`
 }
 
+// GenerationExecutionPlan 是生成任务接收时冻结的订阅执行计划，避免排队期间订阅或系统配置变化造成展示与实际执行不一致。
+type GenerationExecutionPlan struct {
+	SubscriptionTier model.SubscriptionTier `json:"subscriptionTier"`
+	Pipeline         GenerationPipelinePlan `json:"pipeline"`
+}
+
 type GenerateRequest struct {
 	WorkspaceID      string
 	UserID           string
@@ -590,19 +596,21 @@ type GeneratedSection struct {
 }
 
 type PublishFormat struct {
-	ID                string   `json:"id"`
-	PlatformType      string   `json:"platformType"`
-	PlatformName      string   `json:"platformName"`
-	Mode              string   `json:"mode"`
-	Name              string   `json:"name"`
-	Description       string   `json:"description"`
-	TitleMaxRunes     int      `json:"titleMaxRunes"`
-	BodyMaxRunes      int      `json:"bodyMaxRunes"`
-	RequiredFields    []string `json:"requiredFields"`
-	Structure         []string `json:"structure"`
-	StyleGuidelines   []string `json:"styleGuidelines"`
-	ValidationRules   []string `json:"validationRules"`
-	AutomationChannel string   `json:"automationChannel"`
+	ID                   string   `json:"id"`
+	PlatformType         string   `json:"platformType"`
+	PlatformName         string   `json:"platformName"`
+	Mode                 string   `json:"mode"`
+	Name                 string   `json:"name"`
+	Description          string   `json:"description"`
+	TitleMaxRunes        int      `json:"titleMaxRunes"`
+	BodyMaxRunes         int      `json:"bodyMaxRunes"`
+	RequiredFields       []string `json:"requiredFields"`
+	Structure            []string `json:"structure"`
+	StyleGuidelines      []string `json:"styleGuidelines"`
+	ValidationRules      []string `json:"validationRules"`
+	MediaRequirements    []string `json:"mediaRequirements"`
+	PublishingCapability string   `json:"publishingCapability"`
+	AutomationChannel    string   `json:"automationChannel"`
 }
 
 func (draft GeneratedDraft) Validate() error {
@@ -762,11 +770,21 @@ func (c *RuntimeConfig) CampaignContentPlanProvider() CampaignContentPlanProvide
 }
 
 func (c *RuntimeConfig) GenerationPipelineForUser(user model.User) GenerationPipelinePlan {
+	return c.GenerationPlanForUser(user, time.Now()).Pipeline
+}
+
+func (c *RuntimeConfig) GenerationPlanForUser(user model.User, now time.Time) GenerationExecutionPlan {
 	cfg := c.Snapshot()
-	if user.HasActiveVIP(time.Now()) {
-		return cfg.GenerationPipeline.VIP
+	if user.HasActiveVIP(now) {
+		return GenerationExecutionPlan{
+			SubscriptionTier: model.SubscriptionTierVIP,
+			Pipeline:         cfg.GenerationPipeline.VIP,
+		}
 	}
-	return cfg.GenerationPipeline.Free
+	return GenerationExecutionPlan{
+		SubscriptionTier: model.SubscriptionTierFree,
+		Pipeline:         cfg.GenerationPipeline.Free,
+	}
 }
 
 func normalizeConfig(cfg Config) Config {

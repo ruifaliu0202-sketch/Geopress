@@ -61,6 +61,12 @@ export function generationThinkingSteps(): AIThinkingStep[] {
   ]);
 }
 
+export function generationTraceSubtitle(trace: GenerationTrace, stepCount = trace.steps.length) {
+  const tier = trace.subscriptionTier.trim();
+  const planLabel = tier ? `${tier.toUpperCase()} 链路` : '订阅链路确认中';
+  return `${planLabel} / ${stepCount} 个阶段`;
+}
+
 export function createFormattingThinkingRunner(setThinking: Dispatch<SetStateAction<AIThinkingState>>): RunFormattingThinking {
   return async ({
     subtitle = '正在格式化输入内容',

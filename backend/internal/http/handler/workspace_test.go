@@ -5066,6 +5066,69 @@ func TestGenerateContentTraceUsesVIPPipeline(t *testing.T) {
 	}
 }
 
+func TestContentGenerationRunAcceptanceUsesEffectiveSubscriptionPlan(t *testing.T) {
+	tests := []struct {
+		name        string
+		token       string
+		workspaceID string
+		expireVIP   bool
+		wantTier    model.SubscriptionTier
+		wantVIP     bool
+	}{
+		{name: "active vip", token: "demo-token", workspaceID: "wks_personal", wantTier: model.SubscriptionTierVIP, wantVIP: true},
+		{name: "free", token: "growth-token", workspaceID: "wks_acme", wantTier: model.SubscriptionTierFree},
+		{name: "expired vip", token: "demo-token", workspaceID: "wks_personal", expireVIP: true, wantTier: model.SubscriptionTierFree},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			router, handler := testWorkspaceRouterWithHandler()
+			if test.expireVIP {
+				expiredAt := time.Now().UTC().Add(-time.Minute)
+				handler.mu.Lock()
+				for index := range handler.users {
+					if handler.users[index].ID == "usr_demo" {
+						handler.users[index].SubscriptionExpiresAt = &expiredAt
+					}
+				}
+				handler.mu.Unlock()
+			}
+
+			req := httptest.NewRequest(http.MethodPost, "/api/contents/generation-runs", bytes.NewBufferString(`{
+				"keywords": ["订阅执行计划"],
+				"knowledgeScope": {"mode": "none"}
+			}`))
+			req.Header.Set("Authorization", "Bearer "+test.token)
+			req.Header.Set("X-Workspace-ID", test.workspaceID)
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != http.StatusAccepted {
+				t.Fatalf("run create status = %d, want %d, body = %s", rec.Code, http.StatusAccepted, rec.Body.String())
+			}
+
+			var accepted contentGenerationRunResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &accepted); err != nil {
+				t.Fatalf("unmarshal accepted run: %v", err)
+			}
+			if accepted.Status != contentGenerationRunQueued {
+				t.Fatalf("accepted status = %q, want queued", accepted.Status)
+			}
+			if accepted.Trace.SubscriptionTier != string(test.wantTier) {
+				t.Fatalf("accepted tier = %q, want %q", accepted.Trace.SubscriptionTier, test.wantTier)
+			}
+			if accepted.Trace.Pipeline.QualityCheck != test.wantVIP || (accepted.Trace.Pipeline.RewriteRounds > 0) != test.wantVIP {
+				t.Fatalf("accepted pipeline does not match effective tier: %#v", accepted.Trace.Pipeline)
+			}
+
+			finished := waitForContentGenerationRun(t, handler, accepted.RunID, test.workspaceID)
+			if finished.Trace.SubscriptionTier != accepted.Trace.SubscriptionTier || finished.Trace.Pipeline != accepted.Trace.Pipeline {
+				t.Fatalf("execution plan changed after acceptance: accepted=%#v finished=%#v", accepted.Trace, finished.Trace)
+			}
+		})
+	}
+}
+
 func TestContentGenerationRunStreamsStepEvents(t *testing.T) {
 	router := testWorkspaceRouter()
 	body := bytes.NewBufferString(`{
@@ -5088,6 +5151,9 @@ func TestContentGenerationRunStreamsStepEvents(t *testing.T) {
 	}
 	if created.RunID == "" || created.Status != contentGenerationRunQueued {
 		t.Fatalf("unexpected created run response: %#v", created)
+	}
+	if created.Trace.SubscriptionTier != string(model.SubscriptionTierVIP) || !created.Trace.Pipeline.QualityCheck {
+		t.Fatalf("queued run should expose effective vip plan: %#v", created.Trace)
 	}
 
 	var finished contentGenerationRunResponse
@@ -5124,6 +5190,80 @@ func TestContentGenerationRunStreamsStepEvents(t *testing.T) {
 	bodyText := streamRec.Body.String()
 	if !strings.Contains(bodyText, "event: step") || !strings.Contains(bodyText, `"status":"running"`) || !strings.Contains(bodyText, "event: done") {
 		t.Fatalf("stream should replay running step events and done event, body = %s", bodyText)
+	}
+}
+
+func TestXiaohongshuImageNoteGenerationAndPublishPreparationStayManual(t *testing.T) {
+	router := testWorkspaceRouter()
+	generateReq := httptest.NewRequest(http.MethodPost, "/api/contents/generate", bytes.NewBufferString(`{
+		"keywords": ["图文运营"],
+		"publishFormatId": "xiaohongshu_image_note",
+		"platformId": "plt_xiaohongshu",
+		"mediaAccountId": "acc_xhs_personal",
+		"knowledgeScope": {"mode": "none"}
+	}`))
+	setWorkspaceJSONHeaders(generateReq)
+	generateRec := httptest.NewRecorder()
+	router.ServeHTTP(generateRec, generateReq)
+	if generateRec.Code != http.StatusCreated {
+		t.Fatalf("generate image note status = %d, want %d, body = %s", generateRec.Code, http.StatusCreated, generateRec.Body.String())
+	}
+	var generated generateContentResponse
+	if err := json.Unmarshal(generateRec.Body.Bytes(), &generated); err != nil {
+		t.Fatalf("unmarshal generated image note: %v", err)
+	}
+	if got := stringFromAny(generated.Content.AttributionMetadata["publishFormatId"]); got != ai.FormatXiaohongshuImageNote {
+		t.Fatalf("generated publish format = %q, want %q", got, ai.FormatXiaohongshuImageNote)
+	}
+	if !strings.Contains(generated.Content.Source, ai.FormatXiaohongshuImageNote) {
+		t.Fatalf("generated source should preserve image note format: %q", generated.Content.Source)
+	}
+
+	// 即使客户端尝试覆盖成长文，生成归因中的图文笔记合同仍是发布准备的事实来源。
+	prepareReq := httptest.NewRequest(http.MethodPost, "/api/publish/prepare", bytes.NewBufferString(fmt.Sprintf(`{
+		"contentId": %q,
+		"mediaAccountId": "acc_xhs_personal",
+		"publishFormatId": "xiaohongshu_long_article"
+	}`, generated.Content.ID)))
+	setWorkspaceJSONHeaders(prepareReq)
+	prepareRec := httptest.NewRecorder()
+	router.ServeHTTP(prepareRec, prepareReq)
+	if prepareRec.Code != http.StatusCreated {
+		t.Fatalf("prepare image note status = %d, want %d, body = %s", prepareRec.Code, http.StatusCreated, prepareRec.Body.String())
+	}
+	var prepared struct {
+		Job          model.PublishJob        `json:"job"`
+		PreparedPost publishing.PreparedPost `json:"preparedPost"`
+	}
+	if err := json.Unmarshal(prepareRec.Body.Bytes(), &prepared); err != nil {
+		t.Fatalf("unmarshal image note preparation: %v", err)
+	}
+	if prepared.PreparedPost.PublishFormatID != ai.FormatXiaohongshuImageNote || prepared.PreparedPost.Mode != "manual_publish" || prepared.PreparedPost.PublishMode != "manual" {
+		t.Fatalf("image note should remain a manual publish package: %#v", prepared.PreparedPost)
+	}
+
+	runBody, err := json.Marshal(map[string]any{"preparedPost": prepared.PreparedPost})
+	if err != nil {
+		t.Fatalf("marshal image note run request: %v", err)
+	}
+	runReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/publish-jobs/%s/runs", prepared.Job.ID), bytes.NewReader(runBody))
+	setWorkspaceJSONHeaders(runReq)
+	runRec := httptest.NewRecorder()
+	router.ServeHTTP(runRec, runReq)
+	if runRec.Code != http.StatusBadRequest || !strings.Contains(runRec.Body.String(), "manual publish confirmation") {
+		t.Fatalf("image note automatic run status = %d, want 400 manual-only error, body = %s", runRec.Code, runRec.Body.String())
+	}
+}
+
+func TestBrowserPublishCapabilityMatchesPlatformFormat(t *testing.T) {
+	if !supportsAutomatedPublishFormat(platformTypeNetease, ai.FormatGenericArticle) ||
+		!supportsAutomatedPublishFormat(platformTypeToutiao, ai.FormatGenericArticle) ||
+		!supportsAutomatedPublishFormat(platformTypeSohu, ai.FormatGenericArticle) {
+		t.Fatal("NetEase, Toutiao, and Sohu article formats should keep browser automation")
+	}
+	if supportsAutomatedPublishFormat(platformTypeNetease, ai.FormatGenericImageNote) ||
+		supportsAutomatedPublishFormat(xiaohongshu.PlatformType, ai.FormatXiaohongshuImageNote) {
+		t.Fatal("image note formats should stay on manual publish handoff")
 	}
 }
 
@@ -6352,6 +6492,26 @@ func setWorkspaceHeaders(req *http.Request) {
 func setWorkspaceJSONHeaders(req *http.Request) {
 	setWorkspaceHeaders(req)
 	req.Header.Set("Content-Type", "application/json")
+}
+
+func waitForContentGenerationRun(t *testing.T, handler *WorkspaceHandler, runID string, workspaceID string) contentGenerationRunResponse {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		response, found := handler.contentGenerationRunSnapshot(runID, workspaceID)
+		if !found {
+			t.Fatalf("generation run %q was not found", runID)
+		}
+		if isTerminalContentGenerationRunStatus(response.Status) {
+			if response.Status != contentGenerationRunSucceeded {
+				t.Fatalf("generation run failed: %#v", response)
+			}
+			return response
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("generation run %q did not finish", runID)
+	return contentGenerationRunResponse{}
 }
 
 type campaignPlanDraftSideEffects struct {

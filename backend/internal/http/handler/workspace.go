@@ -23,6 +23,7 @@ import (
 	"geopress/backend/internal/domain"
 	"geopress/backend/internal/http/middleware"
 	"geopress/backend/internal/integration/browserplatform"
+	"geopress/backend/internal/integration/manual"
 	publishing "geopress/backend/internal/integration/publisher"
 	"geopress/backend/internal/integration/xiaohongshu"
 	"geopress/backend/internal/model"
@@ -229,12 +230,13 @@ type contentGenerationRunEvent struct {
 }
 
 type contentGenerationRunState struct {
-	workspaceID string
-	userID      string
-	request     generateContentRequest
-	response    contentGenerationRunResponse
-	events      []contentGenerationRunEvent
-	subscribers map[chan contentGenerationRunEvent]struct{}
+	workspaceID   string
+	userID        string
+	request       generateContentRequest
+	executionPlan ai.GenerationExecutionPlan
+	response      contentGenerationRunResponse
+	events        []contentGenerationRunEvent
+	subscribers   map[chan contentGenerationRunEvent]struct{}
 }
 
 type publishJobRunResponse struct {
@@ -292,6 +294,7 @@ type contentGenerationInput struct {
 	KnowledgeScopeMode    string
 	AttributionMetadata   map[string]any
 	CampaignContext       *ai.CampaignGenerationContext
+	ExecutionPlan         *ai.GenerationExecutionPlan
 	TraceObserver         func(ai.GenerationTraceStep)
 }
 
@@ -2324,25 +2327,37 @@ func (h *WorkspaceHandler) CreateContentGenerationRun(c *gin.Context) {
 		return
 	}
 
+	now := time.Now().UTC()
+	h.mu.RLock()
+	user, userOK := h.userByID(userID)
+	h.mu.RUnlock()
+	if !userOK {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "user not found"})
+		return
+	}
+	// 接收任务时冻结有效订阅等级和流水线，排队期间的订阅过期或后台配置变更不再改变本次执行语义。
+	executionPlan := h.aiConfig.GenerationPlanForUser(user, now)
+
 	runID, err := secureRandomID("cgr")
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "generation run could not be created"})
 		return
 	}
-	now := time.Now().UTC()
+	accepted := contentGenerationRunResponse{
+		RunID:     runID,
+		Status:    contentGenerationRunQueued,
+		Trace:     generationTraceForPlan(executionPlan),
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
 	state := &contentGenerationRunState{
-		workspaceID: workspaceID,
-		userID:      userID,
-		request:     req,
-		response: contentGenerationRunResponse{
-			RunID:     runID,
-			Status:    contentGenerationRunQueued,
-			Trace:     emptyGenerationTrace(),
-			CreatedAt: now,
-			UpdatedAt: now,
-		},
-		events:      []contentGenerationRunEvent{},
-		subscribers: map[chan contentGenerationRunEvent]struct{}{},
+		workspaceID:   workspaceID,
+		userID:        userID,
+		request:       req,
+		executionPlan: executionPlan,
+		response:      accepted,
+		events:        []contentGenerationRunEvent{},
+		subscribers:   map[chan contentGenerationRunEvent]struct{}{},
 	}
 
 	h.contentGenerationRunMu.Lock()
@@ -2351,7 +2366,7 @@ func (h *WorkspaceHandler) CreateContentGenerationRun(c *gin.Context) {
 
 	go h.executeContentGenerationRun(runID)
 
-	c.JSON(http.StatusAccepted, state.response)
+	c.JSON(http.StatusAccepted, accepted)
 }
 
 func (h *WorkspaceHandler) GetContentGenerationRun(c *gin.Context) {
@@ -2458,6 +2473,7 @@ func (h *WorkspaceHandler) executeContentGenerationRun(runID string) {
 		MediaAccountID:        req.MediaAccountID,
 		SkillPackageVersionID: req.SkillPackageVersionID,
 		KnowledgeScopeMode:    req.KnowledgeScope.Mode,
+		ExecutionPlan:         &state.executionPlan,
 		TraceObserver: func(step ai.GenerationTraceStep) {
 			h.appendContentGenerationRunEvent(runID, contentGenerationRunEvent{
 				EventID:   newContentGenerationEventID(),
@@ -2728,9 +2744,13 @@ func (h *WorkspaceHandler) generateContentFromInput(ctx context.Context, workspa
 	}
 
 	provider := h.aiConfig.Provider()
-	pipeline := h.aiConfig.GenerationPipelineForUser(user)
+	executionPlan := h.aiConfig.GenerationPlanForUser(user, now)
+	if input.ExecutionPlan != nil {
+		executionPlan = *input.ExecutionPlan
+	}
+	pipeline := executionPlan.Pipeline
 	trace := ai.GenerationTrace{
-		SubscriptionTier: string(defaultUserSubscriptionTier(user.SubscriptionTier)),
+		SubscriptionTier: string(executionPlan.SubscriptionTier),
 		Pipeline:         pipeline,
 		Steps:            []ai.GenerationTraceStep{},
 		RetrievedIDs:     knowledgeChunkIDs(chunks),
@@ -2801,7 +2821,7 @@ func (h *WorkspaceHandler) generateContentFromInput(ctx context.Context, workspa
 		fmt.Sprintf("使用知识条目：%d 个", len(response.Draft.UsedKnowledgeIDs)),
 	}, response.Draft.Warnings)
 
-	if err := response.Draft.Validate(); err != nil {
+	if err := publishFormat.ValidateDraft(response.Draft); err != nil {
 		addStep(ai.GenerationStageDraft, "草稿结构校验", "failed", "生成结果未通过结构校验。", nil, []string{err.Error()})
 		h.recordGeneration(ctx, failedGenerationLog(now, workspaceID, userID, primaryKnowledgeBaseID, skillPackageVersionID, provider, skill, keywords, chunks, trace, err))
 		return contentGenerationResult{}, &contentGenerationError{status: http.StatusBadGateway, message: "generated content is invalid"}
@@ -2836,6 +2856,11 @@ func (h *WorkspaceHandler) generateContentFromInput(ctx context.Context, workspa
 			return contentGenerationResult{}, &contentGenerationError{status: http.StatusBadGateway, message: "content rewrite failed"}
 		}
 		response = mergeGenerateResponses(response, rewritten)
+		if err := publishFormat.ValidateDraft(response.Draft); err != nil {
+			addStep(ai.GenerationStageRewrite, "草稿重写", "failed", fmt.Sprintf("第 %d 轮重写结果未通过发布格式校验。", round+1), nil, []string{err.Error()})
+			h.recordGeneration(ctx, failedGenerationLog(now, workspaceID, userID, primaryKnowledgeBaseID, skillPackageVersionID, provider, skill, keywords, chunks, trace, err))
+			return contentGenerationResult{}, &contentGenerationError{status: http.StatusBadGateway, message: "rewritten content is invalid"}
+		}
 		generationUsage = addTokenUsage(generationUsage, rewritten.TokenUsage)
 		addStep(ai.GenerationStageRewrite, "草稿重写", "succeeded", fmt.Sprintf("已完成第 %d 轮草稿重写。", round+1), []string{
 			"基于质量检查结果修正草稿。",
@@ -3078,13 +3103,13 @@ func (h *WorkspaceHandler) PreparePublish(c *gin.Context) {
 		return
 	}
 
-	publisher, supported := publishPrepareForPlatform(platform.Type)
+	publishFormatID := publishFormatForContent(content, req.PublishFormatID, defaultPublishFormatForPlatform(platform.Type))
+	publisher, supported := publishPrepareForFormat(platform.Type, publishFormatID)
 	if !supported {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "media platform does not support publish preparation"})
 		return
 	}
 
-	publishFormatID := publishFormatOrContentType(req.PublishFormatID, defaultPublishFormatForPlatform(platform.Type))
 	prepared, err := publisher.Prepare(c.Request.Context(), publishing.PrepareRequest{
 		Workspace:       workspace,
 		Content:         content,
@@ -3097,20 +3122,23 @@ func (h *WorkspaceHandler) PreparePublish(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	if req.RunNow && !supportsAutomatedPublish(platform.Type) {
+	if req.RunNow && !supportsAutomatedPublishFormat(platform.Type, publishFormatID) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "media platform only supports manual publish confirmation", "preparedPost": prepared})
 		return
 	}
 
 	job := model.PublishJob{
-		ID:                  fmt.Sprintf("job_%d", now.UnixNano()),
-		WorkspaceID:         workspaceID,
-		ContentID:           content.ID,
-		MediaAccountID:      account.ID,
-		Status:              model.PublishJobManual,
-		ScheduledAt:         now,
-		LastMessage:         publishPreparationMessage(platform),
-		AttributionMetadata: publishAttributionMetadata(content.ID, account.ID, platform.ID, "", "publish_prepare", now),
+		ID:             fmt.Sprintf("job_%d", now.UnixNano()),
+		WorkspaceID:    workspaceID,
+		ContentID:      content.ID,
+		MediaAccountID: account.ID,
+		Status:         model.PublishJobManual,
+		ScheduledAt:    now,
+		LastMessage:    publishPreparationMessage(platform, publishFormatID),
+		AttributionMetadata: mergeAnyMaps(
+			publishAttributionMetadata(content.ID, account.ID, platform.ID, "", "publish_prepare", now),
+			map[string]any{"publishFormatId": publishFormatID},
+		),
 	}
 	scheduledContent := content
 	scheduledContent.Status = model.ContentScheduled
@@ -3421,11 +3449,15 @@ func (h *WorkspaceHandler) preparePublishRunInput(
 	if !contentOK || !accountOK || !platformOK || !workspaceOK {
 		return publishing.PreparedPost{}, model.PublishJob{}, model.Workspace{}, model.MediaAccount{}, model.MediaPlatform{}, &publishRunInputError{status: http.StatusBadRequest, message: "publish job references missing content or account"}
 	}
-	if !supportsAutomatedPublish(platform.Type) {
-		return publishing.PreparedPost{}, model.PublishJob{}, model.Workspace{}, model.MediaAccount{}, model.MediaPlatform{}, &publishRunInputError{status: http.StatusBadRequest, message: "media platform only supports manual publish confirmation"}
+	effectivePublishFormatID := publishFormatForContent(content, req.PreparedPost.PublishFormatID, defaultPublishFormatForPlatform(platform.Type))
+	if req.PreparedPost.PublishFormatID != "" && req.PreparedPost.PublishFormatID != effectivePublishFormatID {
+		return publishing.PreparedPost{}, model.PublishJob{}, model.Workspace{}, model.MediaAccount{}, model.MediaPlatform{}, &publishRunInputError{status: http.StatusBadRequest, message: "prepared publish format does not match content format"}
+	}
+	if !supportsAutomatedPublishFormat(platform.Type, effectivePublishFormatID) {
+		return publishing.PreparedPost{}, model.PublishJob{}, model.Workspace{}, model.MediaAccount{}, model.MediaPlatform{}, &publishRunInputError{status: http.StatusBadRequest, message: "publish format only supports manual publish confirmation"}
 	}
 
-	publisher, supported := publishPrepareForPlatform(platform.Type)
+	publisher, supported := publishPrepareForFormat(platform.Type, effectivePublishFormatID)
 	if !supported {
 		return publishing.PreparedPost{}, model.PublishJob{}, model.Workspace{}, model.MediaAccount{}, model.MediaPlatform{}, &publishRunInputError{status: http.StatusBadRequest, message: "media platform does not support publish preparation"}
 	}
@@ -3438,7 +3470,7 @@ func (h *WorkspaceHandler) preparePublishRunInput(
 			Content:         content,
 			Account:         account,
 			Platform:        platform,
-			PublishFormatID: defaultPublishFormatForPlatform(platform.Type),
+			PublishFormatID: effectivePublishFormatID,
 			RequestedAt:     time.Now().UTC(),
 		})
 		if err != nil {
@@ -3451,9 +3483,7 @@ func (h *WorkspaceHandler) preparePublishRunInput(
 	if prepared.PlatformName == "" {
 		prepared.PlatformName = platform.Name
 	}
-	if prepared.PublishFormatID == "" {
-		prepared.PublishFormatID = defaultPublishFormatForPlatform(platform.Type)
-	}
+	prepared.PublishFormatID = effectivePublishFormatID
 	if prepared.PublishMode == "" {
 		prepared.PublishMode = defaultPublishModeForPlatform(platform.Type)
 	}
@@ -6192,7 +6222,10 @@ func publishFormatOrContentType(values ...string) string {
 	return ai.FormatGenericArticle
 }
 
-func publishPreparationMessage(platform model.MediaPlatform) string {
+func publishPreparationMessage(platform model.MediaPlatform, publishFormatID string) string {
+	if publishFormatID == ai.FormatXiaohongshuImageNote {
+		return "小红书图文笔记发布包已生成，等待补齐并核对图片后人工发布。"
+	}
 	if platform.Type == xiaohongshu.PlatformType {
 		return "小红书长文发布内容已生成，等待确认后通过浏览器发布。"
 	}
@@ -6231,7 +6264,34 @@ func supportsAutomatedPublish(platformType string) bool {
 	}
 }
 
-func publishPrepareForPlatform(platformType string) (publishing.Publisher, bool) {
+func supportsAutomatedPublishFormat(platformType string, publishFormatID string) bool {
+	if !supportsAutomatedPublish(platformType) {
+		return false
+	}
+	switch platformType {
+	case xiaohongshu.PlatformType:
+		return publishFormatID == ai.FormatXiaohongshuLongArticle
+	case platformTypeNetease, platformTypeToutiao, platformTypeSohu:
+		return publishFormatID == ai.FormatGenericArticle
+	default:
+		return false
+	}
+}
+
+func publishPrepareForFormat(platformType string, publishFormatID string) (publishing.Publisher, bool) {
+	if !supportedMediaPlatformType(platformType) {
+		return nil, false
+	}
+	if !supportsAutomatedPublishFormat(platformType, publishFormatID) {
+		// 浏览器适配器只执行已声明支持的格式；图文稿等其他格式统一降为人工交接，不能静默改写成 article/long_article。
+		format := ai.SelectPublishFormat(publishFormatID)
+		return manual.NewPublisher(manual.PlatformConfig{
+			Type:            platformType,
+			DefaultName:     defaultPlatformName(platformType),
+			TitleMaxRunes:   format.TitleMaxRunes,
+			HashtagMaxCount: 5,
+		}), true
+	}
 	switch platformType {
 	case xiaohongshu.PlatformType:
 		return xiaohongshu.NewBrowserLongArticlePublisher(), true
@@ -6244,6 +6304,26 @@ func publishPrepareForPlatform(platformType string) (publishing.Publisher, bool)
 	default:
 		return nil, false
 	}
+}
+
+func defaultPlatformName(platformType string) string {
+	switch platformType {
+	case xiaohongshu.PlatformType:
+		return "小红书"
+	case platformTypeNetease:
+		return "网易号"
+	case platformTypeToutiao:
+		return "头条号"
+	case platformTypeSohu:
+		return "搜狐号"
+	default:
+		return "媒体平台"
+	}
+}
+
+func publishFormatForContent(content model.Content, requested string, fallback string) string {
+	attributed := stringFromAny(content.AttributionMetadata["publishFormatId"])
+	return publishFormatOrContentType(attributed, requested, fallback)
 }
 
 func browserPublisherConfig(platformType string) browserplatform.Config {
@@ -6406,13 +6486,6 @@ func defaultChromePathForBrowserPlatform() string {
 	return ""
 }
 
-func defaultUserSubscriptionTier(value model.SubscriptionTier) model.SubscriptionTier {
-	if value == "" {
-		return model.SubscriptionTierFree
-	}
-	return value
-}
-
 func billableTokenCostCents(tokens int, pricePer1K int) int {
 	if tokens <= 0 || pricePer1K <= 0 {
 		return 0
@@ -6490,12 +6563,13 @@ func collectTraceWarnings(trace ai.GenerationTrace) []string {
 	return uniqueStrings(cleanKeywords(warnings))
 }
 
-func emptyGenerationTrace() ai.GenerationTrace {
+func generationTraceForPlan(plan ai.GenerationExecutionPlan) ai.GenerationTrace {
 	return ai.GenerationTrace{
-		Steps:        []ai.GenerationTraceStep{},
-		Warnings:     []string{},
-		RetrievedIDs: []string{},
-		Pipeline:     ai.GenerationPipelinePlan{},
+		SubscriptionTier: string(plan.SubscriptionTier),
+		Steps:            []ai.GenerationTraceStep{},
+		Warnings:         []string{},
+		RetrievedIDs:     []string{},
+		Pipeline:         plan.Pipeline,
 	}
 }
 
