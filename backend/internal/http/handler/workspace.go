@@ -3230,14 +3230,6 @@ func (h *WorkspaceHandler) generateContentFromInput(ctx context.Context, workspa
 	addStage := func(id, label string, stage ai.GenerationStageResponse) {
 		addStep(id, label, "succeeded", stage.Summary, stage.Details, stage.Warnings)
 	}
-	if input.TrackPerformanceInsights {
-		step := performanceInsightTraceStep(performanceContext)
-		trace.Steps = append(trace.Steps, step)
-		if input.TraceObserver != nil {
-			input.TraceObserver(step)
-		}
-	}
-
 	var analysis ai.GenerationStageResponse
 	var generationUsage ai.TokenUsage
 	if pipeline.InputAnalysis {
@@ -3256,6 +3248,13 @@ func (h *WorkspaceHandler) generateContentFromInput(ctx context.Context, workspa
 	}
 
 	addStep(ai.GenerationStageRetrieval, "知识检索", "succeeded", fmt.Sprintf("已检索 %d 个知识片段。", len(chunks)), knowledgeTraceDetailsForScope(chunks, knowledgeScopeMode, knowledgeBaseIDs), append(warningsForRetrievedChunks(chunks), retrievalWarnings...))
+	if input.TrackPerformanceInsights {
+		step := performanceInsightTraceStep(performanceContext)
+		trace.Steps = append(trace.Steps, step)
+		if input.TraceObserver != nil {
+			input.TraceObserver(step)
+		}
+	}
 
 	if pipeline.ContentPlan {
 		emitRunningStep(ai.GenerationStagePlan, "创作计划", "正在组织文章结构、发布格式和知识引用计划。")

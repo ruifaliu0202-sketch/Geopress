@@ -67,6 +67,11 @@ func TestGenerateContentSelectsServerOwnedPerformanceContextAndPersistsProvenanc
 	if !found || performanceStep.Status != "succeeded" || performanceStep.PerformanceInsights == nil {
 		t.Fatalf("performance trace step missing: %#v", response.Trace.Steps)
 	}
+	retrievalIndex := generationTraceStepIndex(response.Trace, ai.GenerationStageRetrieval)
+	performanceIndex := generationTraceStepIndex(response.Trace, ai.GenerationStagePerformance)
+	if retrievalIndex < 0 || performanceIndex != retrievalIndex+1 {
+		t.Fatalf("performance trace must follow knowledge retrieval: %#v", response.Trace.Steps)
+	}
 
 	handler.mu.RLock()
 	if len(handler.generations) != previousGenerationCount+1 {
@@ -141,4 +146,13 @@ func generationTraceStepByID(trace ai.GenerationTrace, id string) (ai.Generation
 		}
 	}
 	return ai.GenerationTraceStep{}, false
+}
+
+func generationTraceStepIndex(trace ai.GenerationTrace, id string) int {
+	for index, step := range trace.Steps {
+		if step.ID == id {
+			return index
+		}
+	}
+	return -1
 }
