@@ -1039,7 +1039,8 @@ func (db *DB) loadContents(ctx context.Context) ([]model.Content, error) {
 
 func (db *DB) loadPublishSchedules(ctx context.Context) ([]model.PublishSchedule, error) {
 	rows, err := db.conn.QueryContext(ctx, `
-		SELECT id, workspace_id, name, COALESCE(content_id, ''), media_account_id, frequency, next_run_at, enabled, created_at
+		SELECT id, workspace_id, name, COALESCE(content_id, ''), COALESCE(content_variant_id, ''),
+		       COALESCE(variant_publish_batch_id, ''), media_account_id, frequency, next_run_at, enabled, created_at
 		FROM publish_schedules
 		ORDER BY next_run_at ASC, id ASC
 	`)
@@ -1052,7 +1053,7 @@ func (db *DB) loadPublishSchedules(ctx context.Context) ([]model.PublishSchedule
 	for rows.Next() {
 		var item model.PublishSchedule
 		var frequency string
-		if err := rows.Scan(&item.ID, &item.WorkspaceID, &item.Name, &item.ContentID, &item.MediaAccountID, &frequency, &item.NextRunAt, &item.Enabled, &item.CreatedAt); err != nil {
+		if err := rows.Scan(&item.ID, &item.WorkspaceID, &item.Name, &item.ContentID, &item.ContentVariantID, &item.VariantPublishBatchID, &item.MediaAccountID, &frequency, &item.NextRunAt, &item.Enabled, &item.CreatedAt); err != nil {
 			return nil, err
 		}
 		item.Frequency = model.PublishScheduleFrequency(frequency)
@@ -1063,7 +1064,8 @@ func (db *DB) loadPublishSchedules(ctx context.Context) ([]model.PublishSchedule
 
 func (db *DB) loadPublishJobs(ctx context.Context) ([]model.PublishJob, error) {
 	rows, err := db.conn.QueryContext(ctx, `
-		SELECT id, workspace_id, COALESCE(schedule_id, ''), COALESCE(content_id, ''), media_account_id, status, scheduled_at, external_url, last_message, attribution_metadata::text
+		SELECT id, workspace_id, COALESCE(schedule_id, ''), COALESCE(content_id, ''), COALESCE(content_variant_id, ''),
+		       COALESCE(variant_publish_batch_id, ''), media_account_id, status, scheduled_at, external_url, last_message, attribution_metadata::text
 		FROM publish_jobs
 		ORDER BY scheduled_at DESC, id ASC
 	`)
@@ -1077,7 +1079,7 @@ func (db *DB) loadPublishJobs(ctx context.Context) ([]model.PublishJob, error) {
 		var item model.PublishJob
 		var status string
 		var attributionMetadata string
-		if err := rows.Scan(&item.ID, &item.WorkspaceID, &item.ScheduleID, &item.ContentID, &item.MediaAccountID, &status, &item.ScheduledAt, &item.ExternalURL, &item.LastMessage, &attributionMetadata); err != nil {
+		if err := rows.Scan(&item.ID, &item.WorkspaceID, &item.ScheduleID, &item.ContentID, &item.ContentVariantID, &item.VariantPublishBatchID, &item.MediaAccountID, &status, &item.ScheduledAt, &item.ExternalURL, &item.LastMessage, &attributionMetadata); err != nil {
 			return nil, err
 		}
 		item.Status = model.PublishJobStatus(status)
@@ -2166,18 +2168,21 @@ func (db *DB) SavePublishSchedule(ctx context.Context, item model.PublishSchedul
 	}
 	_, err := db.conn.ExecContext(ctx, `
 		INSERT INTO publish_schedules (
-			id, workspace_id, name, content_id, media_account_id, frequency, rule, next_run_at, enabled, created_at, updated_at
+			id, workspace_id, name, content_id, content_variant_id, variant_publish_batch_id,
+			media_account_id, frequency, rule, next_run_at, enabled, created_at, updated_at
 		)
-		VALUES ($1, $2, $3, nullif($4, ''), $5, $6, '{}'::jsonb, $7, $8, $9, $10)
+		VALUES ($1, $2, $3, nullif($4, ''), nullif($5, ''), nullif($6, ''), $7, $8, '{}'::jsonb, $9, $10, $11, $12)
 		ON CONFLICT (id) DO UPDATE SET
 			name = EXCLUDED.name,
 			content_id = EXCLUDED.content_id,
+			content_variant_id = EXCLUDED.content_variant_id,
+			variant_publish_batch_id = EXCLUDED.variant_publish_batch_id,
 			media_account_id = EXCLUDED.media_account_id,
 			frequency = EXCLUDED.frequency,
 			next_run_at = EXCLUDED.next_run_at,
 			enabled = EXCLUDED.enabled,
 			updated_at = EXCLUDED.updated_at
-	`, item.ID, item.WorkspaceID, item.Name, item.ContentID, item.MediaAccountID, item.Frequency, item.NextRunAt, item.Enabled, createdAt, time.Now().UTC())
+	`, item.ID, item.WorkspaceID, item.Name, item.ContentID, item.ContentVariantID, item.VariantPublishBatchID, item.MediaAccountID, item.Frequency, item.NextRunAt, item.Enabled, createdAt, time.Now().UTC())
 	return err
 }
 
@@ -2195,12 +2200,15 @@ func (db *DB) SavePublishJob(ctx context.Context, item model.PublishJob) error {
 	}
 	_, err = db.conn.ExecContext(ctx, `
 		INSERT INTO publish_jobs (
-			id, workspace_id, schedule_id, content_id, media_account_id, status, scheduled_at, external_url, idempotency_key, last_message, attribution_metadata, created_at, updated_at
+			id, workspace_id, schedule_id, content_id, content_variant_id, variant_publish_batch_id,
+			media_account_id, status, scheduled_at, external_url, idempotency_key, last_message, attribution_metadata, created_at, updated_at
 		)
-		VALUES ($1, $2, nullif($3, ''), nullif($4, ''), $5, $6, $7, $8, $9, $10, $11::jsonb, $12, $13)
+		VALUES ($1, $2, nullif($3, ''), nullif($4, ''), nullif($5, ''), nullif($6, ''), $7, $8, $9, $10, $11, $12, $13::jsonb, $14, $15)
 		ON CONFLICT (id) DO UPDATE SET
 			schedule_id = EXCLUDED.schedule_id,
 			content_id = EXCLUDED.content_id,
+			content_variant_id = EXCLUDED.content_variant_id,
+			variant_publish_batch_id = EXCLUDED.variant_publish_batch_id,
 			media_account_id = EXCLUDED.media_account_id,
 			status = EXCLUDED.status,
 			scheduled_at = EXCLUDED.scheduled_at,
@@ -2208,7 +2216,7 @@ func (db *DB) SavePublishJob(ctx context.Context, item model.PublishJob) error {
 			last_message = EXCLUDED.last_message,
 			attribution_metadata = EXCLUDED.attribution_metadata,
 			updated_at = EXCLUDED.updated_at
-	`, item.ID, item.WorkspaceID, item.ScheduleID, item.ContentID, item.MediaAccountID, item.Status, scheduledAt, item.ExternalURL, item.ID, item.LastMessage, attributionMetadata, scheduledAt, time.Now().UTC())
+	`, item.ID, item.WorkspaceID, item.ScheduleID, item.ContentID, item.ContentVariantID, item.VariantPublishBatchID, item.MediaAccountID, item.Status, scheduledAt, item.ExternalURL, item.ID, item.LastMessage, attributionMetadata, scheduledAt, time.Now().UTC())
 	return err
 }
 
@@ -2479,18 +2487,21 @@ func savePublishScheduleTx(ctx context.Context, tx *sql.Tx, item model.PublishSc
 	}
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO publish_schedules (
-			id, workspace_id, name, content_id, media_account_id, frequency, rule, next_run_at, enabled, created_at, updated_at
+			id, workspace_id, name, content_id, content_variant_id, variant_publish_batch_id,
+			media_account_id, frequency, rule, next_run_at, enabled, created_at, updated_at
 		)
-		VALUES ($1, $2, $3, nullif($4, ''), $5, $6, '{}'::jsonb, $7, $8, $9, $10)
+		VALUES ($1, $2, $3, nullif($4, ''), nullif($5, ''), nullif($6, ''), $7, $8, '{}'::jsonb, $9, $10, $11, $12)
 		ON CONFLICT (id) DO UPDATE SET
 			name = EXCLUDED.name,
 			content_id = EXCLUDED.content_id,
+			content_variant_id = EXCLUDED.content_variant_id,
+			variant_publish_batch_id = EXCLUDED.variant_publish_batch_id,
 			media_account_id = EXCLUDED.media_account_id,
 			frequency = EXCLUDED.frequency,
 			next_run_at = EXCLUDED.next_run_at,
 			enabled = EXCLUDED.enabled,
 			updated_at = EXCLUDED.updated_at
-	`, item.ID, item.WorkspaceID, item.Name, item.ContentID, item.MediaAccountID, item.Frequency, item.NextRunAt, item.Enabled, createdAt, time.Now().UTC())
+	`, item.ID, item.WorkspaceID, item.Name, item.ContentID, item.ContentVariantID, item.VariantPublishBatchID, item.MediaAccountID, item.Frequency, item.NextRunAt, item.Enabled, createdAt, time.Now().UTC())
 	return err
 }
 
@@ -2505,12 +2516,15 @@ func savePublishJobTx(ctx context.Context, tx *sql.Tx, item model.PublishJob) er
 	}
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO publish_jobs (
-			id, workspace_id, schedule_id, content_id, media_account_id, status, scheduled_at, external_url, idempotency_key, last_message, attribution_metadata, created_at, updated_at
+			id, workspace_id, schedule_id, content_id, content_variant_id, variant_publish_batch_id,
+			media_account_id, status, scheduled_at, external_url, idempotency_key, last_message, attribution_metadata, created_at, updated_at
 		)
-		VALUES ($1, $2, nullif($3, ''), nullif($4, ''), $5, $6, $7, $8, $9, $10, $11::jsonb, $12, $13)
+		VALUES ($1, $2, nullif($3, ''), nullif($4, ''), nullif($5, ''), nullif($6, ''), $7, $8, $9, $10, $11, $12, $13::jsonb, $14, $15)
 		ON CONFLICT (id) DO UPDATE SET
 			schedule_id = EXCLUDED.schedule_id,
 			content_id = EXCLUDED.content_id,
+			content_variant_id = EXCLUDED.content_variant_id,
+			variant_publish_batch_id = EXCLUDED.variant_publish_batch_id,
 			media_account_id = EXCLUDED.media_account_id,
 			status = EXCLUDED.status,
 			scheduled_at = EXCLUDED.scheduled_at,
@@ -2518,7 +2532,7 @@ func savePublishJobTx(ctx context.Context, tx *sql.Tx, item model.PublishJob) er
 			last_message = EXCLUDED.last_message,
 			attribution_metadata = EXCLUDED.attribution_metadata,
 			updated_at = EXCLUDED.updated_at
-	`, item.ID, item.WorkspaceID, item.ScheduleID, item.ContentID, item.MediaAccountID, item.Status, scheduledAt, item.ExternalURL, item.ID, item.LastMessage, attributionMetadata, scheduledAt, time.Now().UTC())
+	`, item.ID, item.WorkspaceID, item.ScheduleID, item.ContentID, item.ContentVariantID, item.VariantPublishBatchID, item.MediaAccountID, item.Status, scheduledAt, item.ExternalURL, item.ID, item.LastMessage, attributionMetadata, scheduledAt, time.Now().UTC())
 	return err
 }
 

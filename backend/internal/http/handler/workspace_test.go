@@ -5289,6 +5289,129 @@ func TestGenerateContentVariantsRejectsCrossWorkspaceMasterBeforeGeneration(t *t
 	}
 }
 
+func TestVariantPublishBatchQueuesManualTargetsAndReplaysIdempotently(t *testing.T) {
+	handler := NewWorkspaceHandler(nil, ai.NewRuntimeConfig(ai.Config{Provider: ai.ProviderMock}))
+	handler.mu.Lock()
+	for index := range handler.accounts {
+		if handler.accounts[index].ID == "acc_xhs_personal" {
+			handler.accounts[index].Status = "connected"
+		}
+	}
+	handler.contentVariants = append(handler.contentVariants,
+		model.ContentVariant{
+			ID: "ctv_batch_article", WorkspaceID: "wks_personal", MasterContentID: "cnt_2001", PlatformID: "plt_xiaohongshu",
+			PublishFormatID: ai.FormatXiaohongshuLongArticle, MediaAccountID: "acc_xhs_personal", Title: "Article", Summary: "Summary", Body: "Body", Keywords: []string{"article"}, Status: model.ContentVariantReview,
+		},
+		model.ContentVariant{
+			ID: "ctv_batch_image", WorkspaceID: "wks_personal", MasterContentID: "cnt_2001", PlatformID: "plt_xiaohongshu",
+			PublishFormatID: ai.FormatXiaohongshuImageNote, MediaAccountID: "acc_xhs_personal", Title: "Image", Body: "Body", Keywords: []string{"image"}, Status: model.ContentVariantReady,
+		},
+	)
+	initialScheduleCount := len(handler.schedules)
+	initialJobCount := len(handler.jobs)
+	handler.mu.Unlock()
+	router := testRouterForHandler(handler)
+	firstTime := time.Now().UTC().Add(2 * time.Hour).Truncate(time.Second)
+	body := fmt.Sprintf(`{"targets":[
+		{"variantId":"ctv_batch_article","mediaAccountId":"acc_xhs_personal","nextRunAt":%q},
+		{"variantId":"ctv_batch_image","mediaAccountId":"acc_xhs_personal","nextRunAt":%q},
+		{"variantId":"ctv_missing","mediaAccountId":"acc_xhs_personal","nextRunAt":%q}
+	]}`, firstTime.Format(time.RFC3339), firstTime.Add(time.Hour).Format(time.RFC3339), firstTime.Add(2*time.Hour).Format(time.RFC3339))
+	request := func(payload, key string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/content-variant-publish-batches", bytes.NewBufferString(payload))
+		req.Header.Set("Authorization", "Bearer demo-token")
+		req.Header.Set("X-Workspace-ID", "wks_personal")
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", key)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	created := request(body, "variant-batch-key")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create status=%d body=%s", created.Code, created.Body.String())
+	}
+	var response createVariantPublishBatchResponse
+	if err := json.Unmarshal(created.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode batch: %v", err)
+	}
+	if response.BatchID == "" || response.IdempotentReplay || len(response.Outcomes) != 3 {
+		t.Fatalf("response = %#v", response)
+	}
+	if response.Outcomes[0].Status != model.VariantPublishBatchQueued || response.Outcomes[1].Status != model.VariantPublishBatchManualPending || response.Outcomes[2].Code != "variant_not_found" {
+		t.Fatalf("outcomes = %#v", response.Outcomes)
+	}
+	manualJobID := response.Outcomes[1].Job.ID
+	confirmReq := httptest.NewRequest(http.MethodPost, "/api/publish-jobs/"+manualJobID+"/confirm", bytes.NewBufferString(`{"externalUrl":"https://example.com/published-variant"}`))
+	confirmReq.Header.Set("Authorization", "Bearer demo-token")
+	confirmReq.Header.Set("X-Workspace-ID", "wks_personal")
+	confirmReq.Header.Set("Content-Type", "application/json")
+	confirmRec := httptest.NewRecorder()
+	router.ServeHTTP(confirmRec, confirmReq)
+	if confirmRec.Code != http.StatusOK {
+		t.Fatalf("confirm status=%d body=%s", confirmRec.Code, confirmRec.Body.String())
+	}
+	handler.mu.RLock()
+	if len(handler.schedules) != initialScheduleCount+2 || len(handler.jobs) != initialJobCount+2 || len(handler.variantPublishBatches) != 1 {
+		t.Fatalf("materialized counts schedules=%d jobs=%d batches=%d", len(handler.schedules), len(handler.jobs), len(handler.variantPublishBatches))
+	}
+	publishedVariant, publishedFound := contentVariantByID(handler.contentVariants, "wks_personal", "ctv_batch_image")
+	if !publishedFound || publishedVariant.Status != model.ContentVariantPublished {
+		t.Fatalf("manual confirmation variant=%#v found=%v", publishedVariant, publishedFound)
+	}
+	handler.mu.RUnlock()
+
+	replayed := request(body, "variant-batch-key")
+	if replayed.Code != http.StatusOK || replayed.Header().Get("Idempotent-Replayed") != "true" {
+		t.Fatalf("replay status=%d header=%q body=%s", replayed.Code, replayed.Header().Get("Idempotent-Replayed"), replayed.Body.String())
+	}
+	var replayResponse createVariantPublishBatchResponse
+	if err := json.Unmarshal(replayed.Body.Bytes(), &replayResponse); err != nil || replayResponse.BatchID != response.BatchID || !replayResponse.IdempotentReplay {
+		t.Fatalf("replay response=%#v err=%v", replayResponse, err)
+	}
+
+	changed := strings.Replace(body, firstTime.Format(time.RFC3339), firstTime.Add(30*time.Minute).Format(time.RFC3339), 1)
+	conflict := request(changed, "variant-batch-key")
+	if conflict.Code != http.StatusConflict {
+		t.Fatalf("conflict status=%d body=%s", conflict.Code, conflict.Body.String())
+	}
+	handler.mu.RLock()
+	defer handler.mu.RUnlock()
+	if len(handler.schedules) != initialScheduleCount+2 || len(handler.jobs) != initialJobCount+2 || len(handler.variantPublishBatches) != 1 {
+		t.Fatalf("idempotency mutated counts schedules=%d jobs=%d batches=%d", len(handler.schedules), len(handler.jobs), len(handler.variantPublishBatches))
+	}
+}
+
+func TestPublishRunPreparesChannelVariantCopyInsteadOfMasterContent(t *testing.T) {
+	handler := NewWorkspaceHandler(nil, ai.NewRuntimeConfig(ai.Config{Provider: ai.ProviderMock}))
+	handler.mu.Lock()
+	handler.contentVariants = append(handler.contentVariants, model.ContentVariant{
+		ID: "ctv_publish_copy", WorkspaceID: "wks_personal", MasterContentID: "cnt_2001", PlatformID: "plt_xiaohongshu",
+		PublishFormatID: ai.FormatXiaohongshuLongArticle, MediaAccountID: "acc_xhs_personal",
+		Title: "渠道专用标题", Summary: "渠道摘要", Body: "渠道专用正文，不应回退到主草稿。", Keywords: []string{"渠道稿"}, Status: model.ContentVariantScheduled,
+	})
+	handler.jobs = append(handler.jobs, model.PublishJob{
+		ID: "job_variant_copy", WorkspaceID: "wks_personal", ContentID: "cnt_2001", ContentVariantID: "ctv_publish_copy",
+		MediaAccountID: "acc_xhs_personal", Status: model.PublishJobQueued, ScheduledAt: time.Now().UTC().Add(time.Hour),
+	})
+	handler.mu.Unlock()
+
+	prepared, _, _, _, _, inputErr := handler.preparePublishRunInput(context.Background(), "wks_personal", "job_variant_copy", runPublishJobRequest{})
+	if inputErr != nil {
+		t.Fatalf("prepare variant publish: %#v", inputErr)
+	}
+	if prepared.Title != "渠道专用标题" || !strings.Contains(prepared.Body, "渠道专用正文，不应回退到主草稿。") || prepared.PublishFormatID != ai.FormatXiaohongshuLongArticle {
+		t.Fatalf("prepared variant copy = %#v", prepared)
+	}
+	_, _, _, _, _, inputErr = handler.preparePublishRunInput(context.Background(), "wks_personal", "job_variant_copy", runPublishJobRequest{
+		PreparedPost: publishing.PreparedPost{Title: "Override", Body: "Override", PublishFormatID: ai.FormatXiaohongshuImageNote},
+	})
+	if inputErr == nil || inputErr.status != http.StatusBadRequest || !strings.Contains(inputErr.message, "does not match") {
+		t.Fatalf("format mismatch error = %#v", inputErr)
+	}
+}
+
 func TestContentVariantGenerationSourceIgnoresPriorVariantRequests(t *testing.T) {
 	_, handler := testWorkspaceRouterWithHandler()
 	now := time.Now().UTC()

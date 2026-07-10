@@ -1450,10 +1450,10 @@ export function ActiveView({
     return <BrandComplianceView token={token} workspaceId={workspaceId} data={workspace} onChanged={onChanged} />;
   }
   if (view === 'generate') {
-    return <GenerateView token={token} workspaceId={workspaceId} data={workspace} openDialog={openDialog} onPreparePublish={onPreparePublish} />;
+    return <GenerateView token={token} workspaceId={workspaceId} data={workspace} openDialog={openDialog} onChanged={onChanged} onPreparePublish={onPreparePublish} />;
   }
   if (view === 'contents') {
-    return <ContentsView token={token} workspaceId={workspaceId} data={workspace} openDialog={openDialog} onPreparePublish={onPreparePublish} />;
+    return <ContentsView token={token} workspaceId={workspaceId} data={workspace} openDialog={openDialog} onChanged={onChanged} onPreparePublish={onPreparePublish} />;
   }
   if (view === 'schedules') {
     return <SchedulesView data={workspace} openDialog={openDialog} onPreparePublish={onPreparePublish} />;
@@ -3130,12 +3130,14 @@ function GenerateView({
   workspaceId,
   data,
   openDialog,
+  onChanged,
   onPreparePublish,
 }: {
   token: string;
   workspaceId: string;
   data: WorkspaceData;
   openDialog: (dialog: DialogKey) => void;
+  onChanged: () => void;
   onPreparePublish: (contentId: string) => void;
 }) {
   const [activeTab, setActiveTab] = useState<CreateTab>('ideas');
@@ -3416,6 +3418,7 @@ function GenerateView({
         token={token}
         workspaceId={workspaceId}
         onClose={() => setSelectedContent(null)}
+        onScheduled={onChanged}
         onPreparePublish={onPreparePublish}
       />
     </Stack>
@@ -3427,12 +3430,14 @@ function ContentsView({
   workspaceId,
   data,
   openDialog,
+  onChanged,
   onPreparePublish,
 }: {
   token: string;
   workspaceId: string;
   data: WorkspaceData;
   openDialog: (dialog: DialogKey) => void;
+  onChanged: () => void;
   onPreparePublish: (contentId: string) => void;
 }) {
   const [contentFilter, setContentFilter] = useState<ContentFilter>('all');
@@ -3513,6 +3518,7 @@ function ContentsView({
         token={token}
         workspaceId={workspaceId}
         onClose={() => setSelectedContent(null)}
+        onScheduled={onChanged}
         onPreparePublish={onPreparePublish}
       />
     </Section>

@@ -1574,15 +1574,17 @@ const (
 )
 
 type PublishSchedule struct {
-	ID             string                   `json:"id"`
-	WorkspaceID    string                   `json:"workspaceId"`
-	Name           string                   `json:"name"`
-	ContentID      string                   `json:"contentId"`
-	MediaAccountID string                   `json:"mediaAccountId"`
-	Frequency      PublishScheduleFrequency `json:"frequency"`
-	NextRunAt      time.Time                `json:"nextRunAt"`
-	Enabled        bool                     `json:"enabled"`
-	CreatedAt      time.Time                `json:"createdAt"`
+	ID                    string                   `json:"id"`
+	WorkspaceID           string                   `json:"workspaceId"`
+	Name                  string                   `json:"name"`
+	ContentID             string                   `json:"contentId"`
+	ContentVariantID      string                   `json:"contentVariantId"`
+	VariantPublishBatchID string                   `json:"variantPublishBatchId"`
+	MediaAccountID        string                   `json:"mediaAccountId"`
+	Frequency             PublishScheduleFrequency `json:"frequency"`
+	NextRunAt             time.Time                `json:"nextRunAt"`
+	Enabled               bool                     `json:"enabled"`
+	CreatedAt             time.Time                `json:"createdAt"`
 }
 
 type PublishJobStatus string
@@ -1597,16 +1599,56 @@ const (
 )
 
 type PublishJob struct {
-	ID                  string           `json:"id"`
-	WorkspaceID         string           `json:"workspaceId"`
-	ScheduleID          string           `json:"scheduleId"`
-	ContentID           string           `json:"contentId"`
-	MediaAccountID      string           `json:"mediaAccountId"`
-	Status              PublishJobStatus `json:"status"`
-	ScheduledAt         time.Time        `json:"scheduledAt"`
-	ExternalURL         string           `json:"externalUrl"`
-	LastMessage         string           `json:"lastMessage"`
-	AttributionMetadata map[string]any   `json:"attributionMetadata"`
+	ID                    string           `json:"id"`
+	WorkspaceID           string           `json:"workspaceId"`
+	ScheduleID            string           `json:"scheduleId"`
+	ContentID             string           `json:"contentId"`
+	ContentVariantID      string           `json:"contentVariantId"`
+	VariantPublishBatchID string           `json:"variantPublishBatchId"`
+	MediaAccountID        string           `json:"mediaAccountId"`
+	Status                PublishJobStatus `json:"status"`
+	ScheduledAt           time.Time        `json:"scheduledAt"`
+	ExternalURL           string           `json:"externalUrl"`
+	LastMessage           string           `json:"lastMessage"`
+	AttributionMetadata   map[string]any   `json:"attributionMetadata"`
+}
+
+type VariantPublishBatchOutcomeStatus string
+
+const (
+	VariantPublishBatchQueued        VariantPublishBatchOutcomeStatus = "queued"
+	VariantPublishBatchManualPending VariantPublishBatchOutcomeStatus = "manual_pending"
+	VariantPublishBatchFailed        VariantPublishBatchOutcomeStatus = "failed"
+)
+
+type VariantPublishBatchTarget struct {
+	VariantID      string                   `json:"variantId"`
+	MediaAccountID string                   `json:"mediaAccountId"`
+	Name           string                   `json:"name"`
+	Frequency      PublishScheduleFrequency `json:"frequency"`
+	NextRunAt      time.Time                `json:"nextRunAt"`
+}
+
+type VariantPublishBatchOutcome struct {
+	Target   VariantPublishBatchTarget        `json:"target"`
+	Status   VariantPublishBatchOutcomeStatus `json:"status"`
+	Schedule *PublishSchedule                 `json:"schedule,omitempty"`
+	Job      *PublishJob                      `json:"job,omitempty"`
+	Code     string                           `json:"code,omitempty"`
+	Error    string                           `json:"error,omitempty"`
+}
+
+// VariantPublishBatch is the durable idempotency boundary for one reviewed queueing command.
+type VariantPublishBatch struct {
+	ID              string                       `json:"id"`
+	WorkspaceID     string                       `json:"workspaceId"`
+	UserID          string                       `json:"userId"`
+	IdempotencyKey  string                       `json:"idempotencyKey"`
+	RequestHash     string                       `json:"requestHash"`
+	RequestSnapshot json.RawMessage              `json:"requestSnapshot"`
+	Outcomes        []VariantPublishBatchOutcome `json:"outcomes"`
+	CreatedAt       time.Time                    `json:"createdAt"`
+	UpdatedAt       time.Time                    `json:"updatedAt"`
 }
 
 type PublishJobRunStatus string

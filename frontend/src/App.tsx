@@ -977,6 +977,7 @@ function App({
           token={token}
           workspaceId={workspaceId}
           onClose={() => setGeneratedContentDetail(null)}
+          onScheduled={refresh}
           onPreparePublish={(contentId) => {
             setGeneratedContentDetail(null);
             setSelectedContentId(contentId);

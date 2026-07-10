@@ -1142,6 +1142,8 @@ export type PublishSchedule = {
   workspaceId: string;
   name: string;
   contentId: string;
+  contentVariantId: string;
+  variantPublishBatchId: string;
   mediaAccountId: string;
   frequency: PublishScheduleFrequency;
   nextRunAt: string;
@@ -1156,12 +1158,41 @@ export type PublishJob = {
   workspaceId: string;
   scheduleId: string;
   contentId: string;
+  contentVariantId: string;
+  variantPublishBatchId: string;
   mediaAccountId: string;
   status: PublishJobStatus;
   scheduledAt: string;
   externalUrl: string;
   lastMessage: string;
   attributionMetadata: Record<string, unknown>;
+};
+
+export type PublishBatchTarget = {
+  variantId: string;
+  mediaAccountId: string;
+  name?: string;
+  frequency?: PublishScheduleFrequency;
+  nextRunAt: string;
+};
+
+export type CreatePublishBatchPayload = {
+  targets: PublishBatchTarget[];
+};
+
+export type PublishBatchOutcome = {
+  target: PublishBatchTarget;
+  status: 'queued' | 'manual_pending' | 'failed';
+  schedule?: PublishSchedule;
+  job?: PublishJob;
+  code?: string;
+  error?: string;
+};
+
+export type CreatePublishBatchResponse = {
+  batchId: string;
+  outcomes: PublishBatchOutcome[];
+  idempotentReplay: boolean;
 };
 
 export type PublishJobRunStatus = 'queued' | 'running' | 'succeeded' | 'manual_required' | 'failed' | 'timeout' | 'canceled';

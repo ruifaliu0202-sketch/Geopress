@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert,
   Box,
@@ -18,9 +18,10 @@ import ArticleOutlinedIcon from '@mui/icons-material/ArticleOutlined';
 import AutoAwesomeOutlinedIcon from '@mui/icons-material/AutoAwesomeOutlined';
 import CloseIcon from '@mui/icons-material/Close';
 import DevicesOtherOutlinedIcon from '@mui/icons-material/DevicesOtherOutlined';
+import EventAvailableOutlinedIcon from '@mui/icons-material/EventAvailableOutlined';
 import PublishedWithChangesOutlinedIcon from '@mui/icons-material/PublishedWithChangesOutlined';
 import RefreshIcon from '@mui/icons-material/Refresh';
-import { fetchContentVariant, fetchContentVariants, generateContentVariants } from '../../api';
+import { ApiRequestError, createPublishBatch, fetchContentVariant, fetchContentVariants, generateContentVariants } from '../../api';
 import { selectedSurfaceSx } from '../../components/surfaceStyles';
 import type {
   Content,
@@ -29,11 +30,15 @@ import type {
   ContentVariantGenerationOutcome,
   ContentVariantStatus,
   ContentVariantTarget,
+  CreatePublishBatchPayload,
+  CreatePublishBatchResponse,
   WorkspaceData,
 } from '../../types';
 import { accountName, formatDate, knowledgeBaseName, platformName } from '../../utils/formatters';
 import { ContentVariantTargetDialog } from './ContentVariantTargetDialog';
+import { ContentVariantBatchScheduleDialog } from './ContentVariantBatchScheduleDialog';
 import { platformPublishFormatOption } from './contentFormatModel';
+import { createPublishBatchIdempotencyKey, publishBatchPayloadFingerprint } from './publishBatchModel';
 
 const contentStatusMap: Record<ContentStatus, { label: string; color: StatusChipColor }> = {
   draft: { label: '草稿', color: 'default' },
@@ -66,6 +71,7 @@ export function ContentDetailDrawer({
   workspaceId,
   onClose,
   onPreparePublish,
+  onScheduled,
 }: {
   open: boolean;
   content: Content | null;
@@ -74,6 +80,7 @@ export function ContentDetailDrawer({
   workspaceId: string;
   onClose: () => void;
   onPreparePublish?: (contentId: string) => void;
+  onScheduled?: () => void;
 }) {
   const [activeTab, setActiveTab] = useState<ContentDetailTab>('master');
   const [variants, setVariants] = useState<ContentVariant[]>([]);
@@ -87,6 +94,12 @@ export function ContentDetailDrawer({
   const [variantGenerationSubmitting, setVariantGenerationSubmitting] = useState(false);
   const [variantGenerationError, setVariantGenerationError] = useState<string | null>(null);
   const [variantGenerationOutcomes, setVariantGenerationOutcomes] = useState<ContentVariantGenerationOutcome[]>([]);
+  const [batchDialogOpen, setBatchDialogOpen] = useState(false);
+  const [batchSubmitting, setBatchSubmitting] = useState(false);
+  const [batchError, setBatchError] = useState<string | null>(null);
+  const [batchResponse, setBatchResponse] = useState<CreatePublishBatchResponse | null>(null);
+  const [batchRefreshPending, setBatchRefreshPending] = useState(false);
+  const batchRequestIdentity = useRef<{ fingerprint: string; idempotencyKey: string } | null>(null);
 
   useEffect(() => {
     setActiveTab('master');
@@ -98,6 +111,11 @@ export function ContentDetailDrawer({
     setTargetDialogOpen(false);
     setVariantGenerationError(null);
     setVariantGenerationOutcomes([]);
+    setBatchDialogOpen(false);
+    setBatchError(null);
+    setBatchResponse(null);
+    setBatchRefreshPending(false);
+    batchRequestIdentity.current = null;
   }, [content?.id, open]);
 
   const loadVariants = useCallback(async (preferredVariantId?: string) => {
@@ -185,6 +203,36 @@ export function ContentDetailDrawer({
     }
   };
 
+  const submitPublishBatch = async (payload: CreatePublishBatchPayload) => {
+    const fingerprint = publishBatchPayloadFingerprint(payload);
+    const currentIdentity = batchRequestIdentity.current;
+    const idempotencyKey = currentIdentity?.fingerprint === fingerprint
+      ? currentIdentity.idempotencyKey
+      : createPublishBatchIdempotencyKey();
+    if (currentIdentity?.fingerprint !== fingerprint) {
+      setBatchResponse(null);
+    }
+    batchRequestIdentity.current = { fingerprint, idempotencyKey };
+    setBatchSubmitting(true);
+    setBatchError(null);
+    try {
+      const response = await createPublishBatch(token, workspaceId, payload, idempotencyKey);
+      batchRequestIdentity.current = null;
+      setBatchResponse(response);
+      if (response.outcomes.some((outcome) => outcome.status === 'queued' || outcome.status === 'manual_pending')) {
+        await loadVariants(selectedVariantId);
+        setBatchRefreshPending(true);
+      }
+    } catch (error) {
+      if (error instanceof ApiRequestError && error.status < 500) {
+        batchRequestIdentity.current = null;
+      }
+      setBatchError(errorMessage(error, '批量排程失败'));
+    } finally {
+      setBatchSubmitting(false);
+    }
+  };
+
   const status = content ? contentStatusMap[content.status] : null;
   const attributedAccount = content?.attributedMediaAccountId
     ? data.mediaAccounts.find((account) => account.id === content.attributedMediaAccountId)
@@ -199,7 +247,7 @@ export function ContentDetailDrawer({
         anchor="right"
         open={open}
         onClose={onClose}
-        sx={{ zIndex: (theme) => targetDialogOpen ? theme.zIndex.modal - 1 : theme.zIndex.modal + 2 }}
+        sx={{ zIndex: (theme) => targetDialogOpen || batchDialogOpen ? theme.zIndex.modal - 1 : theme.zIndex.modal + 2 }}
       >
         <Box sx={{ width: { xs: '100vw', sm: 680 }, maxWidth: '100vw', p: 2 }}>
           {content && (
@@ -264,6 +312,11 @@ export function ContentDetailDrawer({
                     setVariantGenerationError(null);
                     setTargetDialogOpen(true);
                   }}
+                  onBatchSchedule={() => {
+                    setBatchError(null);
+                    setBatchResponse(null);
+                    setBatchDialogOpen(true);
+                  }}
                 />
               )}
             </Stack>
@@ -280,6 +333,24 @@ export function ContentDetailDrawer({
           setVariantGenerationError(null);
         }}
         onSubmit={(targets) => void submitVariantGeneration(targets)}
+      />
+      <ContentVariantBatchScheduleDialog
+        open={batchDialogOpen}
+        variants={variants}
+        preferredVariantId={selectedVariantId}
+        data={data}
+        submitting={batchSubmitting}
+        error={batchError}
+        response={batchResponse}
+        onClose={() => {
+          setBatchDialogOpen(false);
+          setBatchError(null);
+          if (batchRefreshPending) {
+            setBatchRefreshPending(false);
+            onScheduled?.();
+          }
+        }}
+        onSubmit={(payload) => void submitPublishBatch(payload)}
       />
     </>
   );
@@ -352,6 +423,7 @@ function ContentVariantsDetail({
   onSelect,
   onRetry,
   onGenerate,
+  onBatchSchedule,
 }: {
   variants: ContentVariant[];
   loading: boolean;
@@ -365,14 +437,26 @@ function ContentVariantsDetail({
   onSelect: (variantId: string) => void;
   onRetry: () => void;
   onGenerate: () => void;
+  onBatchSchedule: () => void;
 }) {
   return (
     <Stack spacing={1.75}>
       <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" alignItems={{ xs: 'stretch', sm: 'center' }} spacing={1}>
         <Typography fontWeight={800}>渠道适配稿</Typography>
-        <Button variant="contained" size="small" startIcon={<AutoAwesomeOutlinedIcon />} onClick={onGenerate}>
-          生成渠道变体
-        </Button>
+        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={0.75}>
+          <Button
+            variant="outlined"
+            size="small"
+            startIcon={<EventAvailableOutlinedIcon />}
+            onClick={onBatchSchedule}
+            disabled={variants.length === 0}
+          >
+            批量排程
+          </Button>
+          <Button variant="contained" size="small" startIcon={<AutoAwesomeOutlinedIcon />} onClick={onGenerate}>
+            生成渠道变体
+          </Button>
+        </Stack>
       </Stack>
       {outcomes.length > 0 && <VariantGenerationOutcomeAlert outcomes={outcomes} data={data} />}
       {error && (

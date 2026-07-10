@@ -59,6 +59,7 @@ type WorkspaceHandler struct {
 	contentMetrics               []model.ContentMetric
 	schedules                    []model.PublishSchedule
 	jobs                         []model.PublishJob
+	variantPublishBatches        []model.VariantPublishBatch
 	publishJobRuns               []model.PublishJobRun
 	publishJobRunEvents          []model.PublishJobRunEvent
 	generations                  []model.GenerationRequest
@@ -100,6 +101,7 @@ type WorkspaceHandler struct {
 	strategyRecommendations      []model.StrategyRecommendation
 	contentVariantService        service.ContentVariantService
 	variantGenerationService     service.ContentVariantGenerationService
+	variantPublishBatchService   service.VariantPublishBatchService
 	userSessions                 map[string]string
 	browserLogin                 xiaohongshu.BrowserLoginService
 	interactiveLoginForPlatform  func(platformType string) (interactiveLoginService, bool)
@@ -109,6 +111,7 @@ type WorkspaceHandler struct {
 	contentGenerationRunMu       sync.RWMutex
 	contentGenerationRuns        map[string]*contentGenerationRunState
 	contentGenerationRunCancels  map[string]context.CancelFunc
+	variantPublishBatchMu        sync.Mutex
 	publishRunMu                 sync.RWMutex
 	publishRuns                  map[string]*publishJobRunState
 	knowledgeAssetAIQueue        chan knowledgeAssetAIEnhancementJob
@@ -1034,6 +1037,7 @@ func (h *WorkspaceHandler) Register(router gin.IRouter, auth gin.HandlerFunc) {
 	protected.POST("/contents/generate", h.GenerateContent)
 	protected.GET("/publish-schedules", h.ListPublishSchedules)
 	protected.POST("/publish-schedules", h.CreatePublishSchedule)
+	protected.POST("/content-variant-publish-batches", h.CreateVariantPublishBatch)
 	protected.GET("/publish-jobs", h.ListPublishJobs)
 	protected.POST("/publish/prepare", h.PreparePublish)
 	protected.POST("/publish-jobs/:jobId/runs", h.CreatePublishJobRun)
@@ -3817,6 +3821,7 @@ func (h *WorkspaceHandler) ConfirmPublishJob(c *gin.Context) {
 
 	var updatedJob model.PublishJob
 	var updatedContent model.Content
+	var updatedVariant model.ContentVariant
 	h.mu.Lock()
 	for index := range h.jobs {
 		job := &h.jobs[index]
@@ -3833,6 +3838,7 @@ func (h *WorkspaceHandler) ConfirmPublishJob(c *gin.Context) {
 			"attributedAt":      time.Now().UTC().Format(time.RFC3339),
 		})
 		h.updateContentStatusLocked(workspaceID, job.ContentID, model.ContentPublished)
+		updatedVariant, _ = h.updateContentVariantStatusLocked(workspaceID, job.ContentVariantID, model.ContentVariantPublished)
 		updatedJob = *job
 		updatedContent, _ = h.contentByID(workspaceID, job.ContentID)
 		if updatedContent.ID != "" {
@@ -3849,7 +3855,7 @@ func (h *WorkspaceHandler) ConfirmPublishJob(c *gin.Context) {
 		return
 	}
 	if updatedContent.ID != "" {
-		if err := h.savePublishJobWithContent(c.Request.Context(), updatedJob, updatedContent); err != nil {
+		if err := h.savePublishJobWithContentAndVariant(c.Request.Context(), updatedJob, updatedContent, updatedVariant); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "publish confirmation was not persisted"})
 			return
 		}
@@ -3869,7 +3875,7 @@ func (h *WorkspaceHandler) preparePublishRunInput(
 ) (publishing.PreparedPost, model.PublishJob, model.Workspace, model.MediaAccount, model.MediaPlatform, *publishRunInputError) {
 	h.mu.RLock()
 	job, jobOK := h.publishJobByID(workspaceID, jobID)
-	content, contentOK := h.contentByID(workspaceID, job.ContentID)
+	content, variant, contentOK := h.publishContentForJobLocked(workspaceID, job)
 	account, accountOK := h.mediaAccountByID(workspaceID, job.MediaAccountID)
 	platform, platformOK := h.mediaPlatformByID(account.PlatformID)
 	workspace, workspaceOK := h.workspaceByID(workspaceID)
@@ -3881,7 +3887,13 @@ func (h *WorkspaceHandler) preparePublishRunInput(
 	if !contentOK || !accountOK || !platformOK || !workspaceOK {
 		return publishing.PreparedPost{}, model.PublishJob{}, model.Workspace{}, model.MediaAccount{}, model.MediaPlatform{}, &publishRunInputError{status: http.StatusBadRequest, message: "publish job references missing content or account"}
 	}
+	if variant.ID != "" && (variant.PlatformID != platform.ID || (variant.MediaAccountID != "" && variant.MediaAccountID != account.ID)) {
+		return publishing.PreparedPost{}, model.PublishJob{}, model.Workspace{}, model.MediaAccount{}, model.MediaPlatform{}, &publishRunInputError{status: http.StatusBadRequest, message: "publish job variant does not match account platform"}
+	}
 	effectivePublishFormatID := publishFormatForContent(content, req.PreparedPost.PublishFormatID, defaultPublishFormatForPlatform(platform.Type))
+	if variant.ID != "" {
+		effectivePublishFormatID = variant.PublishFormatID
+	}
 	if req.PreparedPost.PublishFormatID != "" && req.PreparedPost.PublishFormatID != effectivePublishFormatID {
 		return publishing.PreparedPost{}, model.PublishJob{}, model.Workspace{}, model.MediaAccount{}, model.MediaPlatform{}, &publishRunInputError{status: http.StatusBadRequest, message: "prepared publish format does not match content format"}
 	}
@@ -4190,8 +4202,10 @@ func (h *WorkspaceHandler) runPublishWithObserver(
 		h.replacePublishJobLocked(job)
 	}
 	var publishedContent model.Content
+	var publishedVariant model.ContentVariant
 	if publishResultSucceeded(result) {
 		h.updateContentStatusLocked(workspaceID, job.ContentID, model.ContentPublished)
+		publishedVariant, _ = h.updateContentVariantStatusLocked(workspaceID, job.ContentVariantID, model.ContentVariantPublished)
 		publishedContent, _ = h.contentByID(workspaceID, job.ContentID)
 		if publishedContent.ID != "" {
 			publishedContent.AttributedMediaAccountID = account.ID
@@ -4202,7 +4216,7 @@ func (h *WorkspaceHandler) runPublishWithObserver(
 	h.mu.Unlock()
 	if job.ID != "" {
 		if publishedContent.ID != "" {
-			if err := h.savePublishJobWithContent(ctx, job, publishedContent); err != nil {
+			if err := h.savePublishJobWithContentAndVariant(ctx, job, publishedContent, publishedVariant); err != nil {
 				return publishing.PublishResult{}, fmt.Errorf("persist publish result: %w", err)
 			}
 		} else if err := h.savePublishJob(ctx, job); err != nil {
@@ -5871,6 +5885,18 @@ func (h *WorkspaceHandler) savePublishJobWithContent(ctx context.Context, job mo
 	dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	return h.db.SavePublishJobWithContent(dbCtx, job, content)
+}
+
+func (h *WorkspaceHandler) savePublishJobWithContentAndVariant(ctx context.Context, job model.PublishJob, content model.Content, variant model.ContentVariant) error {
+	if variant.ID == "" {
+		return h.savePublishJobWithContent(ctx, job, content)
+	}
+	if h.db == nil {
+		return nil
+	}
+	persistCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	return h.db.SavePublishJobWithContentAndVariant(persistCtx, job, content, variant)
 }
 
 func (h *WorkspaceHandler) savePublishJobRun(ctx context.Context, run model.PublishJobRun) error {

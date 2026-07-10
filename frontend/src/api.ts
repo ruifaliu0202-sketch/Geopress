@@ -22,6 +22,8 @@ import type {
   ContentGenerationRunResponse,
   CreateKnowledgeBasePayload,
   CreateMediaAccountPayload,
+  CreatePublishBatchPayload,
+  CreatePublishBatchResponse,
   CreatePublishSchedulePayload,
   GenerateReportPackagePayload,
   GenerateContentPayload,
@@ -1007,6 +1009,19 @@ export async function createPublishSchedule(
 ): Promise<{ schedule: PublishSchedule; job: PublishJob }> {
   return request<{ schedule: PublishSchedule; job: PublishJob }>('/publish-schedules', token, workspaceId, {
     method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function createPublishBatch(
+  token: string,
+  workspaceId: string,
+  payload: CreatePublishBatchPayload,
+  idempotencyKey: string,
+): Promise<CreatePublishBatchResponse> {
+  return request<CreatePublishBatchResponse>('/content-variant-publish-batches', token, workspaceId, {
+    method: 'POST',
+    headers: { 'Idempotency-Key': idempotencyKey },
     body: JSON.stringify(payload),
   });
 }
