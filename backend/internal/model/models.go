@@ -1,6 +1,7 @@
 package model
 
 import (
+	"encoding/json"
 	"time"
 
 	"geopress/backend/internal/domain"
@@ -1634,6 +1635,43 @@ type PublishJobRunEvent struct {
 	StartedAt    *time.Time               `json:"startedAt,omitempty"`
 	FinishedAt   *time.Time               `json:"finishedAt,omitempty"`
 	CreatedAt    time.Time                `json:"createdAt"`
+}
+
+type ContentGenerationRunStatus string
+
+const (
+	ContentGenerationRunQueued    ContentGenerationRunStatus = "queued"
+	ContentGenerationRunRunning   ContentGenerationRunStatus = "running"
+	ContentGenerationRunSucceeded ContentGenerationRunStatus = "succeeded"
+	ContentGenerationRunFailed    ContentGenerationRunStatus = "failed"
+)
+
+// ContentGenerationRun 将接收时的不可变快照与可变生命周期状态分开保存。
+type ContentGenerationRun struct {
+	ID                    string                     `json:"id"`
+	WorkspaceID           string                     `json:"workspaceId"`
+	UserID                string                     `json:"userId"`
+	Status                ContentGenerationRunStatus `json:"status"`
+	RequestSnapshot       json.RawMessage            `json:"requestSnapshot"`
+	ExecutionPlanSnapshot json.RawMessage            `json:"executionPlanSnapshot"`
+	TraceSnapshot         json.RawMessage            `json:"traceSnapshot"`
+	ContentID             string                     `json:"contentId"`
+	ErrorMessage          string                     `json:"errorMessage"`
+	LastEventSequence     int                        `json:"lastEventSequence"`
+	StartedAt             *time.Time                 `json:"startedAt,omitempty"`
+	FinishedAt            *time.Time                 `json:"finishedAt,omitempty"`
+	CreatedAt             time.Time                  `json:"createdAt"`
+	UpdatedAt             time.Time                  `json:"updatedAt"`
+}
+
+type ContentGenerationRunEvent struct {
+	ID          string          `json:"id"`
+	WorkspaceID string          `json:"workspaceId"`
+	RunID       string          `json:"runId"`
+	Type        string          `json:"type"`
+	Payload     json.RawMessage `json:"payload"`
+	Sequence    int             `json:"sequence"`
+	CreatedAt   time.Time       `json:"createdAt"`
 }
 
 type BrandAssetStatus string

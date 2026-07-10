@@ -222,6 +222,7 @@ type contentGenerationRunEvent struct {
 	EventID   string                  `json:"eventId"`
 	RunID     string                  `json:"runId"`
 	Type      string                  `json:"type"`
+	Sequence  int                     `json:"sequence"`
 	Step      *ai.GenerationTraceStep `json:"step,omitempty"`
 	Trace     *ai.GenerationTrace     `json:"trace,omitempty"`
 	Content   *model.Content          `json:"content,omitempty"`
@@ -819,6 +820,17 @@ func NewWorkspaceHandlerWithError(db *database.DB, aiConfig *ai.RuntimeConfig) (
 	}
 	if !h.loadDatabaseSnapshot(context.Background()) {
 		return nil, fmt.Errorf("database snapshot load failed")
+	}
+	if h.db != nil && h.db.SQL() != nil {
+		recoveryCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		recovered, recoveryErr := h.db.RecoverInterruptedContentGenerationRuns(recoveryCtx, time.Now().UTC())
+		cancel()
+		if recoveryErr != nil {
+			return nil, fmt.Errorf("recover interrupted content generation runs: %w", recoveryErr)
+		}
+		if recovered > 0 {
+			log.Printf("recovered %d interrupted content generation runs as failed", recovered)
+		}
 	}
 	h.mu.Lock()
 	h.ensureLegacyKnowledgeAssetsLocked(now)
@@ -2350,6 +2362,41 @@ func (h *WorkspaceHandler) CreateContentGenerationRun(c *gin.Context) {
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
+	requestSnapshot, err := json.Marshal(req)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "generation request snapshot could not be created"})
+		return
+	}
+	planSnapshot, err := json.Marshal(executionPlan)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "generation plan snapshot could not be created"})
+		return
+	}
+	traceSnapshot, err := json.Marshal(accepted.Trace)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "generation trace snapshot could not be created"})
+		return
+	}
+	persistedRun := model.ContentGenerationRun{
+		ID:                    runID,
+		WorkspaceID:           workspaceID,
+		UserID:                userID,
+		Status:                model.ContentGenerationRunQueued,
+		RequestSnapshot:       requestSnapshot,
+		ExecutionPlanSnapshot: planSnapshot,
+		TraceSnapshot:         traceSnapshot,
+		CreatedAt:             now,
+		UpdatedAt:             now,
+	}
+	if h.db != nil && h.db.SQL() != nil {
+		dbCtx, cancel := context.WithTimeout(c.Request.Context(), 3*time.Second)
+		defer cancel()
+		if err := h.db.CreateContentGenerationRun(dbCtx, persistedRun); err != nil {
+			log.Printf("create content generation run %s: %v", runID, err)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "generation run could not be persisted"})
+			return
+		}
+	}
 	state := &contentGenerationRunState{
 		workspaceID:   workspaceID,
 		userID:        userID,
@@ -2364,7 +2411,7 @@ func (h *WorkspaceHandler) CreateContentGenerationRun(c *gin.Context) {
 	h.contentGenerationRuns[runID] = state
 	h.contentGenerationRunMu.Unlock()
 
-	go h.executeContentGenerationRun(runID)
+	go h.executeContentGenerationRun(workspaceID, runID)
 
 	c.JSON(http.StatusAccepted, accepted)
 }
@@ -2376,7 +2423,12 @@ func (h *WorkspaceHandler) GetContentGenerationRun(c *gin.Context) {
 	}
 	runID := strings.TrimSpace(c.Param("runId"))
 
-	response, found := h.contentGenerationRunSnapshot(runID, workspaceID)
+	response, found, err := h.contentGenerationRunSnapshot(c.Request.Context(), runID, workspaceID)
+	if err != nil {
+		log.Printf("load content generation run %s: %v", runID, err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "generation run could not be loaded"})
+		return
+	}
 	if !found {
 		c.JSON(http.StatusNotFound, gin.H{"error": "generation run not found"})
 		return
@@ -2392,7 +2444,12 @@ func (h *WorkspaceHandler) StreamContentGenerationRunEvents(c *gin.Context) {
 	runID := strings.TrimSpace(c.Param("runId"))
 	subscriber := make(chan contentGenerationRunEvent, 16)
 
-	events, response, unsubscribe, found := h.subscribeContentGenerationRun(runID, workspaceID, subscriber)
+	events, response, unsubscribe, found, err := h.subscribeContentGenerationRun(c.Request.Context(), runID, workspaceID, subscriber)
+	if err != nil {
+		log.Printf("subscribe content generation run %s: %v", runID, err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "generation run events could not be loaded"})
+		return
+	}
 	if !found {
 		c.JSON(http.StatusNotFound, gin.H{"error": "generation run not found"})
 		return
@@ -2446,18 +2503,23 @@ func (h *WorkspaceHandler) StreamContentGenerationRunEvents(c *gin.Context) {
 	}
 }
 
-func (h *WorkspaceHandler) executeContentGenerationRun(runID string) {
+func (h *WorkspaceHandler) executeContentGenerationRun(workspaceID string, runID string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			message := fmt.Sprintf("generation run panicked: %v", recovered)
-			h.failContentGenerationRun(runID, message, nil)
+			h.failContentGenerationRun(context.Background(), workspaceID, runID, message, nil)
 			log.Printf("content generation run %s panicked: %v", runID, recovered)
 		}
 	}()
 
-	state, ok := h.markContentGenerationRunRunning(runID)
+	state, ok, err := h.markContentGenerationRunRunning(ctx, workspaceID, runID)
+	if err != nil {
+		log.Printf("start content generation run %s: %v", runID, err)
+		h.failContentGenerationRun(context.Background(), workspaceID, runID, "generation run could not be started", nil)
+		return
+	}
 	if !ok {
 		return
 	}
@@ -2475,48 +2537,56 @@ func (h *WorkspaceHandler) executeContentGenerationRun(runID string) {
 		KnowledgeScopeMode:    req.KnowledgeScope.Mode,
 		ExecutionPlan:         &state.executionPlan,
 		TraceObserver: func(step ai.GenerationTraceStep) {
-			h.appendContentGenerationRunEvent(runID, contentGenerationRunEvent{
+			if err := h.appendContentGenerationRunEvent(ctx, workspaceID, runID, contentGenerationRunEvent{
 				EventID:   newContentGenerationEventID(),
 				RunID:     runID,
 				Type:      contentGenerationEventStep,
 				Step:      &step,
 				CreatedAt: time.Now().UTC(),
-			})
+			}); err != nil {
+				log.Printf("persist content generation event for run %s: %v", runID, err)
+			}
 		},
 	})
 	if generationErr != nil {
-		h.failContentGenerationRun(runID, generationErr.message, nil)
+		h.failContentGenerationRun(context.Background(), workspaceID, runID, generationErr.message, nil)
 		return
 	}
-	h.completeContentGenerationRun(runID, result)
+	if err := h.completeContentGenerationRun(context.Background(), workspaceID, runID, result); err != nil {
+		log.Printf("complete content generation run %s: %v", runID, err)
+		h.failContentGenerationRun(context.Background(), workspaceID, runID, "generation result could not be finalized", &result.Trace)
+	}
 }
 
-func (h *WorkspaceHandler) markContentGenerationRunRunning(runID string) (*contentGenerationRunState, bool) {
+func (h *WorkspaceHandler) markContentGenerationRunRunning(ctx context.Context, workspaceID string, runID string) (*contentGenerationRunState, bool, error) {
 	now := time.Now().UTC()
 	h.contentGenerationRunMu.Lock()
 	defer h.contentGenerationRunMu.Unlock()
 	state, ok := h.contentGenerationRuns[runID]
-	if !ok {
-		return nil, false
+	if !ok || state.workspaceID != workspaceID || state.response.Status != contentGenerationRunQueued {
+		return nil, false, nil
 	}
-	state.response.Status = contentGenerationRunRunning
-	state.response.UpdatedAt = now
-	return state, true
+	if h.db != nil && h.db.SQL() != nil {
+		run, started, err := h.db.StartContentGenerationRun(ctx, workspaceID, runID, now)
+		if err != nil || !started {
+			return nil, started, err
+		}
+		state.response = h.contentGenerationRunResponseFromModel(run)
+	} else {
+		state.response.Status = contentGenerationRunRunning
+		state.response.UpdatedAt = now
+	}
+	return state, true, nil
 }
 
-func (h *WorkspaceHandler) completeContentGenerationRun(runID string, result contentGenerationResult) {
+func (h *WorkspaceHandler) completeContentGenerationRun(ctx context.Context, workspaceID string, runID string, result contentGenerationResult) error {
 	now := time.Now().UTC()
 	h.contentGenerationRunMu.Lock()
 	state, ok := h.contentGenerationRuns[runID]
-	if !ok {
+	if !ok || state.workspaceID != workspaceID || isTerminalContentGenerationRunStatus(state.response.Status) {
 		h.contentGenerationRunMu.Unlock()
-		return
+		return nil
 	}
-	state.response.Status = contentGenerationRunSucceeded
-	state.response.Content = &result.Content
-	state.response.Trace = result.Trace
-	state.response.UpdatedAt = now
-	state.response.FinishedAt = &now
 	event := contentGenerationRunEvent{
 		EventID:   newContentGenerationEventID(),
 		RunID:     runID,
@@ -2525,27 +2595,68 @@ func (h *WorkspaceHandler) completeContentGenerationRun(runID string, result con
 		Content:   &result.Content,
 		CreatedAt: now,
 	}
+	if h.db != nil && h.db.SQL() != nil {
+		traceSnapshot, err := json.Marshal(result.Trace)
+		if err != nil {
+			h.contentGenerationRunMu.Unlock()
+			return err
+		}
+		payload, err := json.Marshal(event)
+		if err != nil {
+			h.contentGenerationRunMu.Unlock()
+			return err
+		}
+		persistedEvent, transitioned, err := h.db.FinishContentGenerationRun(ctx, model.ContentGenerationRun{
+			ID:            runID,
+			WorkspaceID:   workspaceID,
+			Status:        model.ContentGenerationRunSucceeded,
+			TraceSnapshot: traceSnapshot,
+			ContentID:     result.Content.ID,
+			FinishedAt:    &now,
+			UpdatedAt:     now,
+		}, model.ContentGenerationRunEvent{
+			ID:          event.EventID,
+			WorkspaceID: workspaceID,
+			RunID:       runID,
+			Type:        event.Type,
+			Payload:     payload,
+			CreatedAt:   now,
+		})
+		if err != nil || !transitioned {
+			h.contentGenerationRunMu.Unlock()
+			if err == nil {
+				return errors.New("content generation run is no longer active")
+			}
+			return err
+		}
+		event.Sequence = persistedEvent.Sequence
+	} else {
+		event.Sequence = nextContentGenerationEventSequence(state.events)
+	}
+	state.response.Status = contentGenerationRunSucceeded
+	state.response.Content = &result.Content
+	state.response.Trace = result.Trace
+	state.response.UpdatedAt = now
+	state.response.FinishedAt = &now
 	state.events = append(state.events, event)
 	subscribers := contentGenerationSubscribers(state.subscribers)
 	h.contentGenerationRunMu.Unlock()
 	notifyContentGenerationSubscribers(subscribers, event)
+	return nil
 }
 
-func (h *WorkspaceHandler) failContentGenerationRun(runID string, message string, trace *ai.GenerationTrace) {
+func (h *WorkspaceHandler) failContentGenerationRun(ctx context.Context, workspaceID string, runID string, message string, trace *ai.GenerationTrace) {
 	now := time.Now().UTC()
 	h.contentGenerationRunMu.Lock()
 	state, ok := h.contentGenerationRuns[runID]
-	if !ok {
+	if !ok || state.workspaceID != workspaceID || isTerminalContentGenerationRunStatus(state.response.Status) {
 		h.contentGenerationRunMu.Unlock()
 		return
 	}
-	state.response.Status = contentGenerationRunFailed
-	state.response.Error = message
+	nextTrace := state.response.Trace
 	if trace != nil {
-		state.response.Trace = *trace
+		nextTrace = *trace
 	}
-	state.response.UpdatedAt = now
-	state.response.FinishedAt = &now
 	event := contentGenerationRunEvent{
 		EventID:   newContentGenerationEventID(),
 		RunID:     runID,
@@ -2554,18 +2665,63 @@ func (h *WorkspaceHandler) failContentGenerationRun(runID string, message string
 		Error:     message,
 		CreatedAt: now,
 	}
+	if h.db != nil && h.db.SQL() != nil {
+		traceSnapshot, err := json.Marshal(nextTrace)
+		if err != nil {
+			h.contentGenerationRunMu.Unlock()
+			log.Printf("marshal failed content generation trace %s: %v", runID, err)
+			return
+		}
+		payload, err := json.Marshal(event)
+		if err != nil {
+			h.contentGenerationRunMu.Unlock()
+			log.Printf("marshal failed content generation event %s: %v", runID, err)
+			return
+		}
+		persistedEvent, transitioned, err := h.db.FinishContentGenerationRun(ctx, model.ContentGenerationRun{
+			ID:            runID,
+			WorkspaceID:   workspaceID,
+			Status:        model.ContentGenerationRunFailed,
+			TraceSnapshot: traceSnapshot,
+			ErrorMessage:  message,
+			FinishedAt:    &now,
+			UpdatedAt:     now,
+		}, model.ContentGenerationRunEvent{
+			ID:          event.EventID,
+			WorkspaceID: workspaceID,
+			RunID:       runID,
+			Type:        event.Type,
+			Payload:     payload,
+			CreatedAt:   now,
+		})
+		if err != nil || !transitioned {
+			h.contentGenerationRunMu.Unlock()
+			if err != nil {
+				log.Printf("persist failed content generation run %s: %v", runID, err)
+			}
+			return
+		}
+		event.Sequence = persistedEvent.Sequence
+	} else {
+		event.Sequence = nextContentGenerationEventSequence(state.events)
+	}
+	state.response.Status = contentGenerationRunFailed
+	state.response.Error = message
+	state.response.Trace = nextTrace
+	state.response.UpdatedAt = now
+	state.response.FinishedAt = &now
 	state.events = append(state.events, event)
 	subscribers := contentGenerationSubscribers(state.subscribers)
 	h.contentGenerationRunMu.Unlock()
 	notifyContentGenerationSubscribers(subscribers, event)
 }
 
-func (h *WorkspaceHandler) appendContentGenerationRunEvent(runID string, event contentGenerationRunEvent) {
+func (h *WorkspaceHandler) appendContentGenerationRunEvent(ctx context.Context, workspaceID string, runID string, event contentGenerationRunEvent) error {
 	h.contentGenerationRunMu.Lock()
 	state, ok := h.contentGenerationRuns[runID]
-	if !ok || isTerminalContentGenerationRunStatus(state.response.Status) {
+	if !ok || state.workspaceID != workspaceID || isTerminalContentGenerationRunStatus(state.response.Status) {
 		h.contentGenerationRunMu.Unlock()
-		return
+		return nil
 	}
 	if event.EventID == "" {
 		event.EventID = newContentGenerationEventID()
@@ -2579,33 +2735,105 @@ func (h *WorkspaceHandler) appendContentGenerationRunEvent(runID string, event c
 	if event.CreatedAt.IsZero() {
 		event.CreatedAt = time.Now().UTC()
 	}
+	nextTrace := state.response.Trace
 	if event.Step != nil {
-		state.response.Trace = upsertGenerationTraceStep(state.response.Trace, *event.Step)
-		state.response.Trace.Warnings = collectTraceWarnings(state.response.Trace)
+		nextTrace = upsertGenerationTraceStep(nextTrace, *event.Step)
+		nextTrace.Warnings = collectTraceWarnings(nextTrace)
 	}
+	if h.db != nil && h.db.SQL() != nil {
+		traceSnapshot, err := json.Marshal(nextTrace)
+		if err != nil {
+			h.contentGenerationRunMu.Unlock()
+			return err
+		}
+		payload, err := json.Marshal(event)
+		if err != nil {
+			h.contentGenerationRunMu.Unlock()
+			return err
+		}
+		persistedEvent, appended, err := h.db.AppendContentGenerationRunEvent(ctx, model.ContentGenerationRunEvent{
+			ID:          event.EventID,
+			WorkspaceID: workspaceID,
+			RunID:       runID,
+			Type:        event.Type,
+			Payload:     payload,
+			CreatedAt:   event.CreatedAt,
+		}, traceSnapshot)
+		if err != nil || !appended {
+			h.contentGenerationRunMu.Unlock()
+			return err
+		}
+		event.Sequence = persistedEvent.Sequence
+	} else {
+		event.Sequence = nextContentGenerationEventSequence(state.events)
+	}
+	state.response.Trace = nextTrace
 	state.response.UpdatedAt = event.CreatedAt
 	state.events = append(state.events, event)
 	subscribers := contentGenerationSubscribers(state.subscribers)
 	h.contentGenerationRunMu.Unlock()
 	notifyContentGenerationSubscribers(subscribers, event)
+	return nil
 }
 
-func (h *WorkspaceHandler) contentGenerationRunSnapshot(runID string, workspaceID string) (contentGenerationRunResponse, bool) {
+func (h *WorkspaceHandler) contentGenerationRunSnapshot(ctx context.Context, runID string, workspaceID string) (contentGenerationRunResponse, bool, error) {
+	if h.db != nil && h.db.SQL() != nil {
+		run, found, err := h.db.ContentGenerationRunByID(ctx, workspaceID, runID)
+		if err != nil || !found {
+			return contentGenerationRunResponse{}, found, err
+		}
+		return h.contentGenerationRunResponseFromModel(run), true, nil
+	}
 	h.contentGenerationRunMu.RLock()
 	defer h.contentGenerationRunMu.RUnlock()
 	state, ok := h.contentGenerationRuns[runID]
 	if !ok || state.workspaceID != workspaceID {
-		return contentGenerationRunResponse{}, false
+		return contentGenerationRunResponse{}, false, nil
 	}
-	return state.response, true
+	return state.response, true, nil
 }
 
-func (h *WorkspaceHandler) subscribeContentGenerationRun(runID string, workspaceID string, subscriber chan contentGenerationRunEvent) ([]contentGenerationRunEvent, contentGenerationRunResponse, func(), bool) {
+func (h *WorkspaceHandler) subscribeContentGenerationRun(ctx context.Context, runID string, workspaceID string, subscriber chan contentGenerationRunEvent) ([]contentGenerationRunEvent, contentGenerationRunResponse, func(), bool, error) {
 	h.contentGenerationRunMu.Lock()
 	defer h.contentGenerationRunMu.Unlock()
 	state, ok := h.contentGenerationRuns[runID]
+	if h.db != nil && h.db.SQL() != nil {
+		run, found, err := h.db.ContentGenerationRunByID(ctx, workspaceID, runID)
+		if err != nil || !found {
+			return nil, contentGenerationRunResponse{}, func() {}, found, err
+		}
+		persistedEvents, err := h.db.ContentGenerationRunEvents(ctx, workspaceID, runID)
+		if err != nil {
+			return nil, contentGenerationRunResponse{}, func() {}, false, err
+		}
+		response := h.contentGenerationRunResponseFromModel(run)
+		events := make([]contentGenerationRunEvent, 0, len(persistedEvents))
+		for _, persistedEvent := range persistedEvents {
+			events = append(events, contentGenerationRunEventFromModel(persistedEvent))
+		}
+		if !ok {
+			var req generateContentRequest
+			var plan ai.GenerationExecutionPlan
+			_ = json.Unmarshal(run.RequestSnapshot, &req)
+			_ = json.Unmarshal(run.ExecutionPlanSnapshot, &plan)
+			state = &contentGenerationRunState{
+				workspaceID:   workspaceID,
+				userID:        run.UserID,
+				request:       req,
+				executionPlan: plan,
+				response:      response,
+				events:        events,
+				subscribers:   map[chan contentGenerationRunEvent]struct{}{},
+			}
+			h.contentGenerationRuns[runID] = state
+			ok = true
+		} else {
+			state.response = response
+			state.events = events
+		}
+	}
 	if !ok || state.workspaceID != workspaceID {
-		return nil, contentGenerationRunResponse{}, func() {}, false
+		return nil, contentGenerationRunResponse{}, func() {}, false, nil
 	}
 	state.subscribers[subscriber] = struct{}{}
 	events := append([]contentGenerationRunEvent{}, state.events...)
@@ -2617,7 +2845,7 @@ func (h *WorkspaceHandler) subscribeContentGenerationRun(runID string, workspace
 		}
 		h.contentGenerationRunMu.Unlock()
 	}
-	return events, response, unsubscribe, true
+	return events, response, unsubscribe, true, nil
 }
 
 func (h *WorkspaceHandler) generateContentFromInput(ctx context.Context, workspaceID, userID string, input contentGenerationInput) (contentGenerationResult, *contentGenerationError) {
@@ -6571,6 +6799,54 @@ func generationTraceForPlan(plan ai.GenerationExecutionPlan) ai.GenerationTrace 
 		RetrievedIDs:     []string{},
 		Pipeline:         plan.Pipeline,
 	}
+}
+
+func (h *WorkspaceHandler) contentGenerationRunResponseFromModel(run model.ContentGenerationRun) contentGenerationRunResponse {
+	trace := ai.GenerationTrace{Steps: []ai.GenerationTraceStep{}, Warnings: []string{}, RetrievedIDs: []string{}}
+	if len(run.TraceSnapshot) > 0 {
+		_ = json.Unmarshal(run.TraceSnapshot, &trace)
+	}
+	response := contentGenerationRunResponse{
+		RunID:      run.ID,
+		Status:     string(run.Status),
+		Trace:      trace,
+		Error:      run.ErrorMessage,
+		CreatedAt:  run.CreatedAt,
+		UpdatedAt:  run.UpdatedAt,
+		FinishedAt: run.FinishedAt,
+	}
+	if run.ContentID != "" {
+		h.mu.RLock()
+		content, found := h.contentByID(run.WorkspaceID, run.ContentID)
+		h.mu.RUnlock()
+		if found {
+			response.Content = &content
+		}
+	}
+	return response
+}
+
+func contentGenerationRunEventFromModel(item model.ContentGenerationRunEvent) contentGenerationRunEvent {
+	event := contentGenerationRunEvent{}
+	if len(item.Payload) > 0 {
+		_ = json.Unmarshal(item.Payload, &event)
+	}
+	event.EventID = item.ID
+	event.RunID = item.RunID
+	event.Type = item.Type
+	event.Sequence = item.Sequence
+	event.CreatedAt = item.CreatedAt
+	return event
+}
+
+func nextContentGenerationEventSequence(events []contentGenerationRunEvent) int {
+	sequence := 0
+	for _, event := range events {
+		if event.Sequence > sequence {
+			sequence = event.Sequence
+		}
+	}
+	return sequence + 1
 }
 
 func generationTraceStep(id, label, status, summary string, details []string, warnings []string) ai.GenerationTraceStep {

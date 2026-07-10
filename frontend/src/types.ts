@@ -987,6 +987,7 @@ export type ContentGenerationRunEvent = {
   eventId: string;
   runId: string;
   type: 'step' | 'done' | 'failed' | string;
+  sequence: number;
   step?: GenerationTraceStep;
   trace?: GenerationTrace;
   content?: Content;

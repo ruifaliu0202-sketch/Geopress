@@ -5130,7 +5130,7 @@ func TestContentGenerationRunAcceptanceUsesEffectiveSubscriptionPlan(t *testing.
 }
 
 func TestContentGenerationRunStreamsStepEvents(t *testing.T) {
-	router := testWorkspaceRouter()
+	router, handler := testWorkspaceRouterWithHandler()
 	body := bytes.NewBufferString(`{
 		"keywords": ["内容营销"],
 		"contentType": "article",
@@ -5190,6 +5190,44 @@ func TestContentGenerationRunStreamsStepEvents(t *testing.T) {
 	bodyText := streamRec.Body.String()
 	if !strings.Contains(bodyText, "event: step") || !strings.Contains(bodyText, `"status":"running"`) || !strings.Contains(bodyText, "event: done") {
 		t.Fatalf("stream should replay running step events and done event, body = %s", bodyText)
+	}
+
+	handler.contentGenerationRunMu.RLock()
+	state := handler.contentGenerationRuns[created.RunID]
+	if state == nil {
+		handler.contentGenerationRunMu.RUnlock()
+		t.Fatalf("generation run state %q was not retained", created.RunID)
+	}
+	events := append([]contentGenerationRunEvent{}, state.events...)
+	handler.contentGenerationRunMu.RUnlock()
+	if len(events) < 2 {
+		t.Fatalf("generation run should persist step and terminal events: %#v", events)
+	}
+	for index, event := range events {
+		if event.Sequence != index+1 {
+			t.Fatalf("event sequence at index %d = %d, want %d: %#v", index, event.Sequence, index+1, events)
+		}
+	}
+	if events[len(events)-1].Type != contentGenerationEventDone {
+		t.Fatalf("last event type = %q, want done", events[len(events)-1].Type)
+	}
+
+	crossWorkspaceReq := httptest.NewRequest(http.MethodGet, "/api/contents/generation-runs/"+created.RunID, nil)
+	crossWorkspaceReq.Header.Set("Authorization", "Bearer demo-token")
+	crossWorkspaceReq.Header.Set("X-Workspace-ID", "wks_acme")
+	crossWorkspaceRec := httptest.NewRecorder()
+	router.ServeHTTP(crossWorkspaceRec, crossWorkspaceReq)
+	if crossWorkspaceRec.Code != http.StatusNotFound {
+		t.Fatalf("cross-workspace run status = %d, want %d, body = %s", crossWorkspaceRec.Code, http.StatusNotFound, crossWorkspaceRec.Body.String())
+	}
+
+	crossWorkspaceStreamReq := httptest.NewRequest(http.MethodGet, "/api/contents/generation-runs/"+created.RunID+"/events", nil)
+	crossWorkspaceStreamReq.Header.Set("Authorization", "Bearer demo-token")
+	crossWorkspaceStreamReq.Header.Set("X-Workspace-ID", "wks_acme")
+	crossWorkspaceStreamRec := httptest.NewRecorder()
+	router.ServeHTTP(crossWorkspaceStreamRec, crossWorkspaceStreamReq)
+	if crossWorkspaceStreamRec.Code != http.StatusNotFound {
+		t.Fatalf("cross-workspace stream status = %d, want %d, body = %s", crossWorkspaceStreamRec.Code, http.StatusNotFound, crossWorkspaceStreamRec.Body.String())
 	}
 }
 
@@ -6498,7 +6536,10 @@ func waitForContentGenerationRun(t *testing.T, handler *WorkspaceHandler, runID 
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		response, found := handler.contentGenerationRunSnapshot(runID, workspaceID)
+		response, found, err := handler.contentGenerationRunSnapshot(context.Background(), runID, workspaceID)
+		if err != nil {
+			t.Fatalf("load generation run %q: %v", runID, err)
+		}
 		if !found {
 			t.Fatalf("generation run %q was not found", runID)
 		}
