@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/url"
@@ -104,6 +105,7 @@ type WorkspaceHandler struct {
 	publishRuns                  map[string]*publishJobRunState
 	knowledgeAssetAIQueue        chan knowledgeAssetAIEnhancementJob
 	knowledgeAssetAIWorkerCancel context.CancelFunc
+	publishScheduleWorkerCancel  context.CancelFunc
 }
 
 type loginRequest struct {
@@ -279,6 +281,11 @@ const (
 	publishRunEventFailed = "failed"
 )
 
+const (
+	publishSchedulePollInterval = 5 * time.Second
+	publishScheduleClaimBatch   = 8
+)
+
 type contentGenerationInput struct {
 	Keywords              []string
 	KeywordPrompt         string
@@ -355,6 +362,19 @@ type preparePublishRequest struct {
 	PublishFormatID string   `json:"publishFormatId"`
 	AssetPaths      []string `json:"assetPaths"`
 	RunNow          bool     `json:"runNow"`
+}
+
+type createPublishJobRequest struct {
+	ContentID      string                  `json:"contentId"`
+	MediaAccountID string                  `json:"mediaAccountId"`
+	PreparedPost   publishing.PreparedPost `json:"preparedPost"`
+	ScheduledAt    *time.Time              `json:"scheduledAt"`
+}
+
+type createPublishJobResponse struct {
+	Job          model.PublishJob        `json:"job"`
+	Schedule     *model.PublishSchedule  `json:"schedule,omitempty"`
+	PreparedPost publishing.PreparedPost `json:"preparedPost"`
 }
 
 type confirmPublishRequest struct {
@@ -822,6 +842,7 @@ func NewWorkspaceHandlerWithError(db *database.DB, aiConfig *ai.RuntimeConfig) (
 	h.recountKnowledgeBaseItemsLocked("")
 	h.mu.Unlock()
 	h.startKnowledgeAssetAIWorker()
+	h.startPublishScheduleWorker()
 	return h, nil
 }
 
@@ -1001,6 +1022,7 @@ func (h *WorkspaceHandler) Register(router gin.IRouter, auth gin.HandlerFunc) {
 	protected.POST("/publish-schedules", h.CreatePublishSchedule)
 	protected.GET("/publish-jobs", h.ListPublishJobs)
 	protected.POST("/publish/prepare", h.PreparePublish)
+	protected.POST("/publish-jobs", h.CreatePublishJob)
 	protected.POST("/publish-jobs/:jobId/runs", h.CreatePublishJobRun)
 	protected.POST("/publish-jobs/:jobId/run", h.RunPublishJob)
 	protected.GET("/publish-runs/:runId", h.GetPublishJobRun)
@@ -3053,7 +3075,6 @@ func (h *WorkspaceHandler) PreparePublish(c *gin.Context) {
 		return
 	}
 
-	now := time.Now().UTC()
 	h.mu.RLock()
 	workspace, workspaceOK := h.workspaceByID(workspaceID)
 	content, contentOK := h.contentByID(workspaceID, contentID)
@@ -3091,14 +3112,66 @@ func (h *WorkspaceHandler) PreparePublish(c *gin.Context) {
 		Account:         account,
 		Platform:        platform,
 		PublishFormatID: publishFormatID,
-		RequestedAt:     now,
+		RequestedAt:     time.Now().UTC(),
 	})
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	if req.RunNow && !supportsAutomatedPublish(platform.Type) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "media platform only supports manual publish confirmation", "preparedPost": prepared})
+	// 预览阶段没有持久化副作用；关闭发布 Dialog 即自然丢弃本次发布包。
+	c.JSON(http.StatusOK, gin.H{"preparedPost": prepared})
+}
+
+func (h *WorkspaceHandler) CreatePublishJob(c *gin.Context) {
+	workspaceID, ok := h.authorizedWorkspaceID(c)
+	if !ok {
+		return
+	}
+
+	var req createPublishJobRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
+		return
+	}
+	contentID := strings.TrimSpace(req.ContentID)
+	accountID := strings.TrimSpace(req.MediaAccountID)
+	if contentID == "" || accountID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "contentId and mediaAccountId are required"})
+		return
+	}
+
+	h.mu.RLock()
+	content, contentOK := h.contentByID(workspaceID, contentID)
+	account, accountOK := h.mediaAccountByID(workspaceID, accountID)
+	platform, platformOK := h.mediaPlatformByID(account.PlatformID)
+	h.mu.RUnlock()
+	if !contentOK {
+		c.JSON(http.StatusNotFound, gin.H{"error": "content not found"})
+		return
+	}
+	if !accountOK {
+		c.JSON(http.StatusNotFound, gin.H{"error": "media account not found"})
+		return
+	}
+	if !platformOK || !platform.Enabled {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "media platform is not enabled"})
+		return
+	}
+
+	now := time.Now().UTC()
+	if req.ScheduledAt != nil && !req.ScheduledAt.UTC().After(now) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "scheduledAt must be in the future"})
+		return
+	}
+	prepared, normalizeErr := normalizeConfirmedPreparedPost(req.PreparedPost, platform, now)
+	if normalizeErr != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": normalizeErr.Error()})
+		return
+	}
+	packageSnapshot := preparedPostAnyMap(prepared)
+	packageDigest, err := database.PublishPackageDigest(packageSnapshot)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "preparedPost could not be normalized"})
 		return
 	}
 
@@ -3109,43 +3182,59 @@ func (h *WorkspaceHandler) PreparePublish(c *gin.Context) {
 		MediaAccountID:      account.ID,
 		Status:              model.PublishJobManual,
 		ScheduledAt:         now,
-		LastMessage:         publishPreparationMessage(platform),
-		AttributionMetadata: publishAttributionMetadata(content.ID, account.ID, platform.ID, "", "publish_prepare", now),
+		LastMessage:         "发布包已确认，等待立即执行。",
+		AttributionMetadata: publishAttributionMetadata(content.ID, account.ID, platform.ID, "", "publish_package_confirm", now),
+		PackageSnapshot:     packageSnapshot,
+		PackageVersion:      model.PublishPackageVersionCurrent,
+		PackageDigest:       packageDigest,
 	}
-	scheduledContent := content
-	scheduledContent.Status = model.ContentScheduled
-	scheduledContent.AttributedMediaAccountID = account.ID
-	scheduledContent.AttributionMetadata = contentAttributionMetadata(scheduledContent.AttributionMetadata, account.ID, "publish_prepare", now)
-	scheduledContent.UpdatedAt = now
+	confirmedContent := content
+	confirmedContent.Status = model.ContentScheduled
+	confirmedContent.AttributedMediaAccountID = account.ID
+	confirmedContent.AttributionMetadata = contentAttributionMetadata(confirmedContent.AttributionMetadata, account.ID, "publish_package_confirm", now)
+	confirmedContent.UpdatedAt = now
 
-	if err := h.savePublishJobWithContent(c.Request.Context(), job, scheduledContent); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "publish preparation was not persisted"})
+	var schedule *model.PublishSchedule
+	if req.ScheduledAt != nil {
+		if !supportsAutomatedPublish(platform.Type) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "media platform does not support system-managed scheduled publishing"})
+			return
+		}
+		scheduledAt := req.ScheduledAt.UTC()
+		item := model.PublishSchedule{
+			ID:             fmt.Sprintf("sch_%d", now.UnixNano()),
+			WorkspaceID:    workspaceID,
+			Name:           defaultString(strings.TrimSpace(content.Title), "未命名内容") + " · 定时发布",
+			ContentID:      content.ID,
+			MediaAccountID: account.ID,
+			Frequency:      model.PublishScheduleOnce,
+			NextRunAt:      scheduledAt,
+			Enabled:        true,
+			CreatedAt:      now,
+		}
+		job.ScheduleID = item.ID
+		job.Status = model.PublishJobQueued
+		job.ScheduledAt = scheduledAt
+		job.LastMessage = "发布包已冻结，等待计划时间自动执行。"
+		job.AttributionMetadata = publishAttributionMetadata(content.ID, account.ID, platform.ID, item.ID, "publish_package_schedule", now)
+		if err := h.savePublishScheduleWithJobAndContent(c.Request.Context(), item, job, confirmedContent); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "scheduled publish package was not persisted"})
+			return
+		}
+		schedule = &item
+	} else if err := h.savePublishJobWithContent(c.Request.Context(), job, confirmedContent); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "publish package was not persisted"})
 		return
 	}
 
 	h.mu.Lock()
 	h.jobs = append([]model.PublishJob{job}, h.jobs...)
-	h.updateContentStatusLocked(workspaceID, content.ID, model.ContentScheduled)
-	h.mu.Unlock()
-
-	if req.RunNow {
-		result, err := h.runPublish(c.Request.Context(), workspace, account, platform, job.ID, prepared, req.AssetPaths)
-		if err != nil {
-			c.JSON(http.StatusBadGateway, gin.H{"error": err.Error(), "job": h.jobSnapshot(workspaceID, job.ID), "preparedPost": prepared})
-			return
-		}
-		c.JSON(http.StatusCreated, gin.H{
-			"job":           h.jobSnapshot(workspaceID, job.ID),
-			"preparedPost":  prepared,
-			"publishResult": result,
-		})
-		return
+	if schedule != nil {
+		h.schedules = append([]model.PublishSchedule{*schedule}, h.schedules...)
 	}
-
-	c.JSON(http.StatusCreated, gin.H{
-		"job":          job,
-		"preparedPost": prepared,
-	})
+	h.replaceContentLocked(confirmedContent)
+	h.mu.Unlock()
+	c.JSON(http.StatusCreated, createPublishJobResponse{Job: job, Schedule: schedule, PreparedPost: prepared})
 }
 
 func (h *WorkspaceHandler) RunPublishJob(c *gin.Context) {
@@ -3161,18 +3250,26 @@ func (h *WorkspaceHandler) RunPublishJob(c *gin.Context) {
 	}
 
 	var req runPublishJobRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
 		return
 	}
 
-	prepared, _, workspace, account, platform, validateErr := h.preparePublishRunInput(c.Request.Context(), workspaceID, jobID, req)
+	prepared, job, workspace, account, platform, validateErr := h.preparePublishRunInput(c.Request.Context(), workspaceID, jobID)
 	if validateErr != nil {
 		c.JSON(validateErr.status, gin.H{"error": validateErr.message})
 		return
 	}
+	if job.Status == model.PublishJobQueued {
+		c.JSON(http.StatusConflict, gin.H{"error": "scheduled publish job is owned by the scheduler"})
+		return
+	}
+	if job.Status == model.PublishJobRunning || job.Status == model.PublishJobSucceeded {
+		c.JSON(http.StatusConflict, gin.H{"error": "publish job cannot be run from its current status"})
+		return
+	}
 
-	result, err := h.runPublish(c.Request.Context(), workspace, account, platform, jobID, prepared, req.AssetPaths)
+	result, err := h.runPublish(c.Request.Context(), workspace, account, platform, jobID, prepared, nil)
 	if err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error(), "job": h.jobSnapshot(workspaceID, jobID), "preparedPost": prepared})
 		return
@@ -3197,18 +3294,33 @@ func (h *WorkspaceHandler) CreatePublishJobRun(c *gin.Context) {
 	}
 
 	var req runPublishJobRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
 		return
 	}
 
-	prepared, job, _, _, _, validateErr := h.preparePublishRunInput(c.Request.Context(), workspaceID, jobID, req)
+	prepared, job, _, _, _, validateErr := h.preparePublishRunInput(c.Request.Context(), workspaceID, jobID)
 	if validateErr != nil {
 		c.JSON(validateErr.status, gin.H{"error": validateErr.message})
 		return
 	}
 	if job.Status == model.PublishJobSucceeded {
 		c.JSON(http.StatusConflict, gin.H{"error": "publish job already succeeded"})
+		return
+	}
+	if job.Status == model.PublishJobQueued {
+		c.JSON(http.StatusConflict, gin.H{"error": "scheduled publish job is owned by the scheduler"})
+		return
+	}
+	if job.Status == model.PublishJobRunning {
+		if active, found, err := h.activePublishJobRun(c.Request.Context(), workspaceID, jobID); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "active publish run could not be checked"})
+			return
+		} else if found {
+			c.JSON(http.StatusAccepted, h.publishJobRunResponse(c.Request.Context(), workspaceID, active, preparedPostFromAnyMap(active.PreparedPost)))
+			return
+		}
+		c.JSON(http.StatusConflict, gin.H{"error": "publish job is already running"})
 		return
 	}
 
@@ -3220,30 +3332,8 @@ func (h *WorkspaceHandler) CreatePublishJobRun(c *gin.Context) {
 		return
 	}
 
-	runID, err := secureRandomID("pjr")
+	run, err := h.enqueuePublishJobRun(c.Request.Context(), job, middleware.CurrentUserID(c))
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "publish run could not be created"})
-		return
-	}
-	attempt, err := h.nextPublishJobRunAttempt(c.Request.Context(), workspaceID, jobID)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "publish run attempt could not be allocated"})
-		return
-	}
-	now := time.Now().UTC()
-	run := model.PublishJobRun{
-		ID:            runID,
-		WorkspaceID:   workspaceID,
-		JobID:         jobID,
-		Attempt:       attempt,
-		Status:        model.PublishJobRunQueued,
-		PreparedPost:  preparedPostAnyMap(prepared),
-		PublishResult: map[string]any{},
-		CreatedBy:     middleware.CurrentUserID(c),
-		CreatedAt:     now,
-		UpdatedAt:     now,
-	}
-	if err := h.savePublishJobRun(c.Request.Context(), run); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "publish run was not persisted"})
 		return
 	}
@@ -3405,11 +3495,9 @@ func (h *WorkspaceHandler) preparePublishRunInput(
 	ctx context.Context,
 	workspaceID string,
 	jobID string,
-	req runPublishJobRequest,
 ) (publishing.PreparedPost, model.PublishJob, model.Workspace, model.MediaAccount, model.MediaPlatform, *publishRunInputError) {
 	h.mu.RLock()
 	job, jobOK := h.publishJobByID(workspaceID, jobID)
-	content, contentOK := h.contentByID(workspaceID, job.ContentID)
 	account, accountOK := h.mediaAccountByID(workspaceID, job.MediaAccountID)
 	platform, platformOK := h.mediaPlatformByID(account.PlatformID)
 	workspace, workspaceOK := h.workspaceByID(workspaceID)
@@ -3418,44 +3506,28 @@ func (h *WorkspaceHandler) preparePublishRunInput(
 	if !jobOK {
 		return publishing.PreparedPost{}, model.PublishJob{}, model.Workspace{}, model.MediaAccount{}, model.MediaPlatform{}, &publishRunInputError{status: http.StatusNotFound, message: "publish job not found"}
 	}
-	if !contentOK || !accountOK || !platformOK || !workspaceOK {
-		return publishing.PreparedPost{}, model.PublishJob{}, model.Workspace{}, model.MediaAccount{}, model.MediaPlatform{}, &publishRunInputError{status: http.StatusBadRequest, message: "publish job references missing content or account"}
+	if !accountOK || !platformOK || !workspaceOK {
+		return publishing.PreparedPost{}, model.PublishJob{}, model.Workspace{}, model.MediaAccount{}, model.MediaPlatform{}, &publishRunInputError{status: http.StatusBadRequest, message: "publish job references missing workspace or account"}
+	}
+	if !platform.Enabled {
+		return publishing.PreparedPost{}, model.PublishJob{}, model.Workspace{}, model.MediaAccount{}, model.MediaPlatform{}, &publishRunInputError{status: http.StatusBadRequest, message: "media platform is not enabled"}
 	}
 	if !supportsAutomatedPublish(platform.Type) {
 		return publishing.PreparedPost{}, model.PublishJob{}, model.Workspace{}, model.MediaAccount{}, model.MediaPlatform{}, &publishRunInputError{status: http.StatusBadRequest, message: "media platform only supports manual publish confirmation"}
 	}
-
-	publisher, supported := publishPrepareForPlatform(platform.Type)
-	if !supported {
-		return publishing.PreparedPost{}, model.PublishJob{}, model.Workspace{}, model.MediaAccount{}, model.MediaPlatform{}, &publishRunInputError{status: http.StatusBadRequest, message: "media platform does not support publish preparation"}
+	if reason := database.PublishPackageFallbackReason(job); reason != "" {
+		h.downgradePublishJobPackage(ctx, job, reason)
+		return publishing.PreparedPost{}, model.PublishJob{}, model.Workspace{}, model.MediaAccount{}, model.MediaPlatform{}, &publishRunInputError{status: http.StatusConflict, message: "publish job is missing a valid confirmed package; recreate it before publishing"}
 	}
 
-	prepared := req.PreparedPost
+	prepared := preparedPostFromAnyMap(job.PackageSnapshot)
 	if strings.TrimSpace(prepared.Title) == "" || strings.TrimSpace(prepared.Body) == "" {
-		var err error
-		prepared, err = publisher.Prepare(ctx, publishing.PrepareRequest{
-			Workspace:       workspace,
-			Content:         content,
-			Account:         account,
-			Platform:        platform,
-			PublishFormatID: defaultPublishFormatForPlatform(platform.Type),
-			RequestedAt:     time.Now().UTC(),
-		})
-		if err != nil {
-			return publishing.PreparedPost{}, model.PublishJob{}, model.Workspace{}, model.MediaAccount{}, model.MediaPlatform{}, &publishRunInputError{status: http.StatusBadRequest, message: err.Error()}
-		}
+		h.downgradePublishJobPackage(ctx, job, "invalid_prepared_post")
+		return publishing.PreparedPost{}, model.PublishJob{}, model.Workspace{}, model.MediaAccount{}, model.MediaPlatform{}, &publishRunInputError{status: http.StatusConflict, message: "confirmed publish package is invalid; recreate it before publishing"}
 	}
-	if prepared.PlatformType == "" {
-		prepared.PlatformType = platform.Type
-	}
-	if prepared.PlatformName == "" {
-		prepared.PlatformName = platform.Name
-	}
-	if prepared.PublishFormatID == "" {
-		prepared.PublishFormatID = defaultPublishFormatForPlatform(platform.Type)
-	}
-	if prepared.PublishMode == "" {
-		prepared.PublishMode = defaultPublishModeForPlatform(platform.Type)
+	if !strings.EqualFold(strings.TrimSpace(prepared.PlatformType), strings.TrimSpace(platform.Type)) {
+		h.downgradePublishJobPackage(ctx, job, "platform_mismatch")
+		return publishing.PreparedPost{}, model.PublishJob{}, model.Workspace{}, model.MediaAccount{}, model.MediaPlatform{}, &publishRunInputError{status: http.StatusConflict, message: "confirmed publish package does not match the media account platform"}
 	}
 	return prepared, job, workspace, account, platform, nil
 }
@@ -3478,8 +3550,7 @@ func (h *WorkspaceHandler) executePublishJobRun(runID string) {
 		}
 		return
 	}
-	req := runPublishJobRequest{PreparedPost: preparedPostFromAnyMap(run.PreparedPost)}
-	prepared, _, workspace, account, platform, validateErr := h.preparePublishRunInput(ctx, run.WorkspaceID, run.JobID, req)
+	prepared, _, workspace, account, platform, validateErr := h.preparePublishRunInput(ctx, run.WorkspaceID, run.JobID)
 	if validateErr != nil {
 		h.failPublishJobRun(ctx, runID, validateErr.message)
 		return
@@ -3562,6 +3633,79 @@ func (h *WorkspaceHandler) executePublishJobRun(runID string) {
 		PublishResult: &result,
 		CreatedAt:     finishedAt,
 	})
+}
+
+func (h *WorkspaceHandler) startPublishScheduleWorker() {
+	if h.db == nil || h.db.SQL() == nil {
+		return
+	}
+	workerCtx, cancel := context.WithCancel(context.Background())
+	h.publishScheduleWorkerCancel = cancel
+	go func() {
+		ticker := time.NewTicker(publishSchedulePollInterval)
+		defer ticker.Stop()
+		for {
+			if _, err := h.processDuePublishJobs(workerCtx, time.Now().UTC()); err != nil && !errors.Is(err, context.Canceled) {
+				log.Printf("scheduled publish worker tick failed: %v", err)
+			}
+			select {
+			case <-workerCtx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+}
+
+func (h *WorkspaceHandler) processDuePublishJobs(ctx context.Context, now time.Time) (int, error) {
+	if h.db == nil || h.db.SQL() == nil {
+		return 0, nil
+	}
+	sweepCtx, sweepCancel := context.WithTimeout(ctx, 5*time.Second)
+	degradedCount, err := h.db.DowngradeQueuedPublishJobsWithoutPackage(sweepCtx, now)
+	sweepCancel()
+	if err != nil {
+		return 0, err
+	}
+	if degradedCount > 0 {
+		log.Printf("scheduled publish jobs require package reconfirmation: count=%d", degradedCount)
+	}
+	processed := degradedCount
+	claimed := 0
+	for claimed < publishScheduleClaimBatch {
+		runID, err := secureRandomID("pjr")
+		if err != nil {
+			return processed, err
+		}
+		claimCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		claim, found, err := h.db.ClaimDuePublishJobRun(claimCtx, now, runID)
+		cancel()
+		if err != nil {
+			return processed, err
+		}
+		if !found {
+			return processed, nil
+		}
+		processed++
+		claimed++
+
+		h.mu.Lock()
+		h.upsertPublishJobLocked(claim.Job)
+		for index := range h.schedules {
+			if h.schedules[index].ID == claim.Job.ScheduleID && (claim.Degraded || h.schedules[index].Frequency == model.PublishScheduleOnce) {
+				h.schedules[index].Enabled = false
+			}
+		}
+		h.mu.Unlock()
+		if claim.Degraded {
+			log.Printf("scheduled publish job requires manual reconfirmation: jobId=%s", claim.Job.ID)
+			continue
+		}
+
+		h.registerPublishRun(claim.Run)
+		go h.executePublishJobRun(claim.Run.ID)
+	}
+	return processed, nil
 }
 
 func (h *WorkspaceHandler) runPublish(
@@ -4619,6 +4763,16 @@ func (h *WorkspaceHandler) replacePublishJobLocked(updated model.PublishJob) {
 	}
 }
 
+func (h *WorkspaceHandler) upsertPublishJobLocked(updated model.PublishJob) {
+	for index := range h.jobs {
+		if h.jobs[index].WorkspaceID == updated.WorkspaceID && h.jobs[index].ID == updated.ID {
+			h.jobs[index] = updated
+			return
+		}
+	}
+	h.jobs = append([]model.PublishJob{updated}, h.jobs...)
+}
+
 func (h *WorkspaceHandler) replaceContentLocked(updated model.Content) {
 	for index := range h.contents {
 		if h.contents[index].WorkspaceID == updated.WorkspaceID && h.contents[index].ID == updated.ID {
@@ -5374,6 +5528,15 @@ func (h *WorkspaceHandler) savePublishScheduleWithJob(ctx context.Context, sched
 	return h.db.SavePublishScheduleWithJob(dbCtx, schedule, job)
 }
 
+func (h *WorkspaceHandler) savePublishScheduleWithJobAndContent(ctx context.Context, schedule model.PublishSchedule, job model.PublishJob, content model.Content) error {
+	if h.db == nil || h.db.SQL() == nil {
+		return nil
+	}
+	dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return h.db.SavePublishScheduleWithJobAndContent(dbCtx, schedule, job, content)
+}
+
 func (h *WorkspaceHandler) savePublishScheduleJobAndCampaignCalendarItem(ctx context.Context, schedule model.PublishSchedule, job model.PublishJob, item model.CampaignCalendarItem) error {
 	if h.db == nil || h.db.SQL() == nil {
 		return nil
@@ -5399,6 +5562,35 @@ func (h *WorkspaceHandler) savePublishJobWithContent(ctx context.Context, job mo
 	dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	return h.db.SavePublishJobWithContent(dbCtx, job, content)
+}
+
+func (h *WorkspaceHandler) enqueuePublishJobRun(ctx context.Context, job model.PublishJob, createdBy string) (model.PublishJobRun, error) {
+	runID, err := secureRandomID("pjr")
+	if err != nil {
+		return model.PublishJobRun{}, err
+	}
+	attempt, err := h.nextPublishJobRunAttempt(ctx, job.WorkspaceID, job.ID)
+	if err != nil {
+		return model.PublishJobRun{}, err
+	}
+	now := time.Now().UTC()
+	preparedSnapshot := cloneAnyMap(job.PackageSnapshot)
+	run := model.PublishJobRun{
+		ID:            runID,
+		WorkspaceID:   job.WorkspaceID,
+		JobID:         job.ID,
+		Attempt:       attempt,
+		Status:        model.PublishJobRunQueued,
+		PreparedPost:  preparedSnapshot,
+		PublishResult: map[string]any{},
+		CreatedBy:     strings.TrimSpace(createdBy),
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	if err := h.savePublishJobRun(ctx, run); err != nil {
+		return model.PublishJobRun{}, err
+	}
+	return run, nil
 }
 
 func (h *WorkspaceHandler) savePublishJobRun(ctx context.Context, run model.PublishJobRun) error {
@@ -6743,6 +6935,24 @@ func (h *WorkspaceHandler) failPublishJobRun(ctx context.Context, runID string, 
 	run.FinishedAt = &now
 	run.UpdatedAt = now
 	_ = h.savePublishJobRun(ctx, run)
+	// worker 在外部适配器启动前失败时，也必须结束 job 的 running 状态，避免队列永久卡住。
+	var failedJob model.PublishJob
+	h.mu.Lock()
+	currentJob, jobFound := h.publishJobByID(run.WorkspaceID, run.JobID)
+	if jobFound && currentJob.Status == model.PublishJobRunning {
+		failedJob = h.updateJobStatusLocked(run.WorkspaceID, run.JobID, model.PublishJobFailed, "", message)
+		failedJob.AttributionMetadata = mergeAnyMaps(failedJob.AttributionMetadata, map[string]any{
+			"executionFallback": "publish_run_failed",
+			"fallbackAt":        now.Format(time.RFC3339),
+		})
+		h.replacePublishJobLocked(failedJob)
+	}
+	h.mu.Unlock()
+	if failedJob.ID != "" {
+		if err := h.savePublishJob(ctx, failedJob); err != nil {
+			log.Printf("failed publish job state was not persisted: jobId=%s error=%v", failedJob.ID, err)
+		}
+	}
 	h.appendPublishRunEvent(ctx, runID, publishing.PublishEvent{
 		Stage:        "publish_failed",
 		NodeID:       "publish_failed",
@@ -6864,6 +7074,77 @@ func publishRunStageTitle(stage string) string {
 		return "启动发布适配器"
 	default:
 		return stage
+	}
+}
+
+func normalizeConfirmedPreparedPost(post publishing.PreparedPost, platform model.MediaPlatform, now time.Time) (publishing.PreparedPost, error) {
+	if strings.TrimSpace(post.Title) == "" {
+		return publishing.PreparedPost{}, errors.New("preparedPost.title is required")
+	}
+	if strings.TrimSpace(post.Body) == "" {
+		return publishing.PreparedPost{}, errors.New("preparedPost.body is required")
+	}
+	platformType := strings.TrimSpace(platform.Type)
+	if strings.TrimSpace(post.PlatformType) != "" && !strings.EqualFold(strings.TrimSpace(post.PlatformType), platformType) {
+		return publishing.PreparedPost{}, errors.New("preparedPost platform does not match mediaAccountId")
+	}
+	expectedFormat := defaultPublishFormatForPlatform(platformType)
+	if strings.TrimSpace(post.PublishFormatID) != "" && expectedFormat != "" && strings.TrimSpace(post.PublishFormatID) != expectedFormat {
+		return publishing.PreparedPost{}, fmt.Errorf("unsupported publish format: %s", post.PublishFormatID)
+	}
+	if len(post.PlatformPayload) > 0 && !json.Valid(post.PlatformPayload) {
+		return publishing.PreparedPost{}, errors.New("preparedPost.platformPayload must be valid JSON")
+	}
+	if platformType == xiaohongshu.PlatformType {
+		normalizedPayload, err := xiaohongshu.NormalizeLongArticlePlatformPayload(post)
+		if err != nil {
+			return publishing.PreparedPost{}, fmt.Errorf("invalid Xiaohongshu publish options: %w", err)
+		}
+		post.PlatformPayload = normalizedPayload
+	}
+
+	post.PlatformType = platformType
+	post.PlatformName = platform.Name
+	post.PublishFormatID = defaultString(strings.TrimSpace(post.PublishFormatID), expectedFormat)
+	post.PublishMode = defaultString(strings.TrimSpace(post.PublishMode), defaultPublishModeForPlatform(platformType))
+	if supportsAutomatedPublish(platformType) {
+		post.Mode = publishing.ModeBrowserAutomation
+	} else {
+		post.Mode = publishing.ModeManualAssist
+	}
+	if post.PreparedAt.IsZero() {
+		post.PreparedAt = now.UTC()
+	}
+	if post.Hashtags == nil {
+		post.Hashtags = []string{}
+	}
+	if post.CopyBlocks == nil {
+		post.CopyBlocks = []publishing.CopyBlock{}
+	}
+	if post.Checklist == nil {
+		post.Checklist = []string{}
+	}
+	if post.Warnings == nil {
+		post.Warnings = []string{}
+	}
+	return post, nil
+}
+
+func (h *WorkspaceHandler) downgradePublishJobPackage(ctx context.Context, job model.PublishJob, reason string) {
+	if job.ID == "" || job.Status == model.PublishJobSucceeded {
+		return
+	}
+	job.Status = model.PublishJobManual
+	job.LastMessage = "缺少已确认发布包，请重新确认后发布。"
+	job.AttributionMetadata = mergeAnyMaps(job.AttributionMetadata, map[string]any{
+		"packageFallback": strings.TrimSpace(reason),
+		"fallbackAt":      time.Now().UTC().Format(time.RFC3339),
+	})
+	h.mu.Lock()
+	h.replacePublishJobLocked(job)
+	h.mu.Unlock()
+	if err := h.savePublishJob(ctx, job); err != nil {
+		log.Printf("publish job package downgrade was not persisted: jobId=%s error=%v", job.ID, err)
 	}
 }
 

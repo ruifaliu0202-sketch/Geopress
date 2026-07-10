@@ -1562,6 +1562,8 @@ const (
 	PublishJobRetrying  PublishJobStatus = "retrying"
 )
 
+const PublishPackageVersionCurrent = 1
+
 type PublishJob struct {
 	ID                  string           `json:"id"`
 	WorkspaceID         string           `json:"workspaceId"`
@@ -1573,6 +1575,9 @@ type PublishJob struct {
 	ExternalURL         string           `json:"externalUrl"`
 	LastMessage         string           `json:"lastMessage"`
 	AttributionMetadata map[string]any   `json:"attributionMetadata"`
+	PackageSnapshot     map[string]any   `json:"packageSnapshot"`
+	PackageVersion      int              `json:"packageVersion"`
+	PackageDigest       string           `json:"packageDigest"`
 }
 
 type PublishJobRunStatus string

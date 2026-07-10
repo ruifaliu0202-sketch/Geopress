@@ -2,6 +2,7 @@ package xiaohongshu
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/fnv"
@@ -69,6 +70,14 @@ func (MockHumanPublisher) Prepare(ctx context.Context, req publisher.PrepareRequ
 	if topicText != "" {
 		copyBlocks = append(copyBlocks, publisher.CopyBlock{Label: "话题", Value: topicText})
 	}
+	platformPayloadValue := defaultLongArticlePlatformPayload(req.Content, title, hashtags)
+	if err := validateLongArticlePlatformPayload(platformPayloadValue); err != nil {
+		return publisher.PreparedPost{}, err
+	}
+	platformPayload, err := json.Marshal(platformPayloadValue)
+	if err != nil {
+		return publisher.PreparedPost{}, fmt.Errorf("encode xiaohongshu platform payload: %w", err)
+	}
 
 	return publisher.PreparedPost{
 		Mode:            publisher.ModeMockHumanAPI,
@@ -85,9 +94,10 @@ func (MockHumanPublisher) Prepare(ctx context.Context, req publisher.PrepareRequ
 			"确认当前账号已授权给真人发布服务或运营人员。",
 			"调用 Mock 发布接口后保存返回的笔记 ID 和链接。",
 		},
-		Warnings:       warnings,
-		CharacterCount: len([]rune(fullBody)),
-		PreparedAt:     preparedAt,
+		Warnings:        warnings,
+		CharacterCount:  len([]rune(fullBody)),
+		PreparedAt:      preparedAt,
+		PlatformPayload: platformPayload,
 	}, nil
 }
 

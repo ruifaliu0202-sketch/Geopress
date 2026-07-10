@@ -60,6 +60,14 @@ func (p BrowserLongArticlePublisher) Prepare(ctx context.Context, req publisher.
 	}
 
 	hashtags := xiaohongshuHashtags(req.Content.Keywords)
+	platformPayload := defaultLongArticlePlatformPayload(req.Content, title, hashtags)
+	if err := validateLongArticlePlatformPayload(platformPayload); err != nil {
+		return publisher.PreparedPost{}, err
+	}
+	platformPayloadJSON, err := json.Marshal(platformPayload)
+	if err != nil {
+		return publisher.PreparedPost{}, fmt.Errorf("encode xiaohongshu platform payload: %w", err)
+	}
 	preparedAt := req.RequestedAt
 	if preparedAt.IsZero() {
 		preparedAt = time.Now().UTC()
@@ -89,9 +97,10 @@ func (p BrowserLongArticlePublisher) Prepare(ctx context.Context, req publisher.
 			"确认已使用目标小红书账号完成浏览器登录。",
 			"点击确认发布后，服务端会打开已登录浏览器会话并点击小红书发布按钮。",
 		},
-		Warnings:       longArticleWarnings(title, body),
-		CharacterCount: len([]rune(body)),
-		PreparedAt:     preparedAt,
+		Warnings:        longArticleWarnings(title, body),
+		CharacterCount:  len([]rune(body)),
+		PreparedAt:      preparedAt,
+		PlatformPayload: platformPayloadJSON,
 	}, nil
 }
 
@@ -104,6 +113,14 @@ func (p BrowserLongArticlePublisher) Publish(ctx context.Context, req publisher.
 	}
 	if strings.TrimSpace(req.PreparedPost.Body) == "" {
 		return publisher.PublishResult{}, errors.New("prepared body is required")
+	}
+	platformPayload, err := resolveLongArticlePlatformPayload(req.PreparedPost)
+	if err != nil {
+		return publisher.PublishResult{}, err
+	}
+	platformPayloadJSON, err := json.Marshal(platformPayload)
+	if err != nil {
+		return publisher.PublishResult{}, fmt.Errorf("encode xiaohongshu platform payload: %w", err)
 	}
 
 	profileDir := strings.TrimSpace(req.ProfileDir)
@@ -120,6 +137,7 @@ func (p BrowserLongArticlePublisher) Publish(ctx context.Context, req publisher.
 		"--title", req.PreparedPost.Title,
 		"--body", req.PreparedPost.Body,
 		"--publish-mode", "long_article",
+		"--platform-payload-json", string(platformPayloadJSON),
 	}
 	if stateFile := strings.TrimSpace(req.StateFile); stateFile != "" {
 		args = append(args, "--state-file", stateFile)

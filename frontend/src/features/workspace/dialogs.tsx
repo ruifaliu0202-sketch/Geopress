@@ -13,6 +13,7 @@ import {
   DialogTitle,
   Divider,
   FormControl,
+  FormControlLabel,
   Grid,
   IconButton,
   InputLabel,
@@ -25,8 +26,11 @@ import {
   Paper,
   Select,
   Stack,
+  Switch,
   TextField,
   Tooltip,
+  ToggleButton,
+  ToggleButtonGroup,
   Typography,
 } from '@mui/material';
 import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
@@ -35,6 +39,8 @@ import CheckCircleIcon from '@mui/icons-material/CheckCircle';
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import ErrorIcon from '@mui/icons-material/Error';
 import FiberManualRecordIcon from '@mui/icons-material/FiberManualRecord';
+import ScheduleOutlinedIcon from '@mui/icons-material/ScheduleOutlined';
+import SendOutlinedIcon from '@mui/icons-material/SendOutlined';
 import UploadFileOutlinedIcon from '@mui/icons-material/UploadFileOutlined';
 import neteaseIcon from '../../assets/channel-icons/netease.ico';
 import sohuIcon from '../../assets/channel-icons/sohu.ico';
@@ -49,6 +55,7 @@ import {
   createKnowledgeAssetFromText,
   createKnowledgeBase,
   createMediaAccount,
+  createPublishJob,
   createPublishJobRun,
   createPublishSchedule,
   fetchMediaAccountAuthStatus,
@@ -85,6 +92,11 @@ import type {
   User,
   WorkspaceData,
   MediaPlatformConnectMethod,
+  XiaohongshuContentDeclarationType,
+  XiaohongshuContentSource,
+  XiaohongshuPlatformPayload,
+  XiaohongshuTemplateIntent,
+  XiaohongshuVisibility,
 } from '../../types';
 import {
   defaultScheduleInputValue,
@@ -117,6 +129,12 @@ const publishWorkflowStageLabels: Record<string, string> = {
   open_editor: '打开发布编辑器',
   fill_content: '填写发布内容',
   platform_precheck: '平台发布前校验',
+  select_template: '选择排版模板',
+  apply_cover_settings: '应用封面设置',
+  fill_final_content: '填写最终笔记内容',
+  apply_content_declaration: '应用内容类型声明',
+  apply_visibility: '应用可见范围',
+  apply_permissions: '应用互动权限',
   submit_publish: '提交发布',
   capture_result: '捕捉发布结果',
   persist_result: '保存发布结果',
@@ -133,6 +151,12 @@ const publishWorkflowStageOrder = [
   'open_editor',
   'fill_content',
   'platform_precheck',
+  'select_template',
+  'apply_cover_settings',
+  'fill_final_content',
+  'apply_content_declaration',
+  'apply_visibility',
+  'apply_permissions',
   'submit_publish',
   'capture_result',
   'persist_result',
@@ -164,7 +188,7 @@ function createPublishWorkflowState(platformNameValue: string): WorkflowState {
 
 function publishWorkflowStatus(status: string): WorkflowStepStatus {
   if (status === 'manual_required') {
-    return 'failed';
+    return 'manual_required';
   }
   if (status === 'timeout' || status === 'canceled') {
     return 'failed';
@@ -294,6 +318,8 @@ function ComposerPreviewShell({
         bgcolor: '#F7F8FA',
         borderColor: 'divider',
         minHeight: { md: 420 },
+        maxHeight: { md: 'calc(100vh - 220px)' },
+        overflowY: { md: 'auto' },
         minWidth: 0,
       }}
     >
@@ -2749,6 +2775,174 @@ function ScheduleDialog({
   );
 }
 
+type PublishTimingMode = 'now' | 'scheduled';
+
+const xiaohongshuTemplateIntentOptions: Array<{
+  value: XiaohongshuTemplateIntent;
+  label: string;
+  description: string;
+}> = [
+  { value: 'auto', label: '平台推荐', description: '保留平台当前推荐模板' },
+  { value: 'minimal', label: '极简专业', description: '克制留白，突出信息' },
+  { value: 'literary', label: '清新文艺', description: '柔和轻盈，适合生活方式' },
+  { value: 'structured', label: '知识结构', description: '层级清晰，适合教程干货' },
+  { value: 'notebook', label: '手帐随笔', description: '自然亲近，适合经验分享' },
+  { value: 'visual', label: '视觉创意', description: '对比鲜明，强化视觉表达' },
+];
+
+const xiaohongshuDeclarationOptions: Array<{ value: XiaohongshuContentDeclarationType; label: string }> = [
+  { value: 'none', label: '不添加内容声明' },
+  { value: 'fictional_entertainment', label: '虚构演绎，仅供娱乐' },
+  { value: 'ai_generated', label: '笔记含 AI 合成内容' },
+  { value: 'marketing', label: '内容包含营销广告' },
+  { value: 'content_source', label: '内容来源声明' },
+];
+
+const xiaohongshuVisibilityOptions: Array<{ value: XiaohongshuVisibility; label: string }> = [
+  { value: 'public', label: '公开可见' },
+  { value: 'private', label: '仅自己可见' },
+  { value: 'mutual', label: '仅互关好友可见' },
+];
+
+function textCharacterCount(value: string) {
+  return Array.from(value).length;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function stringValue(value: unknown, fallback = '') {
+  return typeof value === 'string' ? value : fallback;
+}
+
+function booleanValue(value: unknown, fallback: boolean) {
+  return typeof value === 'boolean' ? value : fallback;
+}
+
+function normalizeXiaohongshuTopics(value: string) {
+  return Array.from(
+    new Set(
+      value
+        .split(/[\s,，、]+/u)
+        .map((item) => item.trim().replace(/^#+/u, ''))
+        .filter(Boolean),
+    ),
+  ).slice(0, 5);
+}
+
+function buildXiaohongshuFinalCaption(caption: string, topics: string[]) {
+  const topicLine = topics.map((topic) => `#${topic}`).join(' ');
+  if (!topicLine) {
+    return caption;
+  }
+  return caption ? `${caption}\n\n${topicLine}` : topicLine;
+}
+
+function defaultXiaohongshuCaption(post: PreparedPost) {
+  const firstParagraph = post.body
+    .split(/\n+/u)
+    .map((item) => item.trim())
+    .find(Boolean) ?? '';
+  return textCharacterCount(firstParagraph) > 220 ? `${Array.from(firstParagraph).slice(0, 220).join('')}...` : firstParagraph;
+}
+
+function normalizeXiaohongshuPayload(post: PreparedPost): XiaohongshuPlatformPayload {
+  const payload = isRecord(post.platformPayload) ? post.platformPayload : {};
+  const cover = isRecord(payload.cover) ? payload.cover : {};
+  const declaration = isRecord(payload.contentDeclaration) ? payload.contentDeclaration : {};
+  const templateIntentValues = new Set<XiaohongshuTemplateIntent>(['auto', 'minimal', 'literary', 'structured', 'notebook', 'visual']);
+  const declarationValues = new Set<XiaohongshuContentDeclarationType>([
+    'none',
+    'fictional_entertainment',
+    'ai_generated',
+    'marketing',
+    'content_source',
+  ]);
+  const sourceValues = new Set<XiaohongshuContentSource>(['self_created', 'reposted']);
+  const visibilityValues = new Set<XiaohongshuVisibility>(['public', 'private', 'mutual']);
+  const rawTemplateIntent = stringValue(payload.templateIntent) as XiaohongshuTemplateIntent;
+  const rawDeclarationType = stringValue(declaration.type) as XiaohongshuContentDeclarationType;
+  const rawSource = stringValue(declaration.source) as XiaohongshuContentSource;
+  const rawVisibility = stringValue(payload.visibility) as XiaohongshuVisibility;
+  const rawTopics = Array.isArray(payload.topics)
+    ? payload.topics.filter((item): item is string => typeof item === 'string')
+    : Array.isArray(post.hashtags)
+      ? post.hashtags
+      : [];
+  const noteTitle = stringValue(payload.noteTitle, Array.from(post.title).slice(0, 20).join(''));
+
+  return {
+    noteTitle: Array.from(noteTitle).slice(0, 20).join(''),
+    caption: Array.from(stringValue(payload.caption, defaultXiaohongshuCaption(post))).slice(0, 1000).join(''),
+    topics: normalizeXiaohongshuTopics(rawTopics.join(' ')),
+    templateIntent: templateIntentValues.has(rawTemplateIntent) ? rawTemplateIntent : 'auto',
+    cover: {
+      showAuthor: booleanValue(cover.showAuthor, false),
+      authorName: stringValue(cover.authorName),
+      showReadingInfo: booleanValue(cover.showReadingInfo, false),
+    },
+    contentDeclaration: {
+      type: declarationValues.has(rawDeclarationType) ? rawDeclarationType : 'none',
+      ...(declarationValues.has(rawDeclarationType) && rawDeclarationType === 'content_source'
+        ? { source: sourceValues.has(rawSource) ? rawSource : 'self_created' }
+        : {}),
+    },
+    visibility: visibilityValues.has(rawVisibility) ? rawVisibility : 'public',
+    allowRemix: booleanValue(payload.allowRemix, true),
+    allowCopy: booleanValue(payload.allowCopy, true),
+  };
+}
+
+function mediaAccountCanAutoPublish(account?: MediaAccount, platform?: MediaPlatform) {
+  if (!account || !platform) {
+    return false;
+  }
+  const connectMethod = platform.capabilities?.connectMethods?.find((method) => method.id === account.connectMethodId);
+  if (connectMethod) {
+    return connectMethod.mode !== 'manual' && (connectMethod.unlocks ?? []).includes('content_publish');
+  }
+  const publishCapability = platform.capabilities?.capabilities?.find((capability) => capability.name === 'content_publish');
+  if (publishCapability) {
+    return publishCapability.enabled && ['browser', 'api'].includes(publishCapability.mode) && account.loginMethod !== 'manual';
+  }
+  return ['xiaohongshu', 'netease', 'toutiao', 'sohu'].includes(platform.type) && account.loginMethod !== 'manual';
+}
+
+function buildEditedPreparedPost(
+  source: PreparedPost,
+  title: string,
+  body: string,
+  xiaohongshuPayload: XiaohongshuPlatformPayload | null,
+): PreparedPost {
+  const nextTitle = title.trim();
+  const nextBody = body.trim();
+  const copyBlocks = source.copyBlocks.map((block) => {
+    if (block.label.includes('正文')) {
+      return { ...block, value: nextBody };
+    }
+    if (block.label.includes('标题')) {
+      return { ...block, value: nextTitle };
+    }
+    return block;
+  });
+  return {
+    ...source,
+    title: nextTitle,
+    body: nextBody,
+    characterCount: textCharacterCount(nextBody),
+    ...(xiaohongshuPayload
+      ? {
+          hashtags: xiaohongshuPayload.topics,
+          platformPayload: xiaohongshuPayload,
+          publishFormatId: source.publishFormatId || 'xiaohongshu_long_article',
+          publishMode: source.publishMode || 'long_article',
+        }
+      : {}),
+    copyBlocks,
+  };
+}
+
 function PublishPrepareDialog({
   data,
   selectedContentId,
@@ -2767,6 +2961,12 @@ function PublishPrepareDialog({
   const [publishResult, setPublishResult] = useState<PreparePublishResponse['publishResult']>(undefined);
   const [publishTitle, setPublishTitle] = useState('');
   const [publishBody, setPublishBody] = useState('');
+  const [xiaohongshuPayload, setXiaohongshuPayload] = useState<XiaohongshuPlatformPayload | null>(null);
+  const [topicsInput, setTopicsInput] = useState('');
+  const [publishTiming, setPublishTiming] = useState<PublishTimingMode>('now');
+  const [scheduledAt, setScheduledAt] = useState(defaultScheduleInputValue());
+  const [createdJobId, setCreatedJobId] = useState('');
+  const [runTerminalStatus, setRunTerminalStatus] = useState<'none' | 'succeeded' | 'manual_required'>('none');
   const [externalUrl, setExternalUrl] = useState('');
   const [confirmationMessage, setConfirmationMessage] = useState('');
   const [copiedLabel, setCopiedLabel] = useState('');
@@ -2790,6 +2990,8 @@ function PublishPrepareDialog({
     if (!props.open || wasOpen) {
       return;
     }
+    publishStreamAbortRef.current?.abort();
+    publishStreamAbortRef.current = null;
     const requestedContent = data.contents.find((content) => content.id === selectedContentId);
     setContentId(requestedContent?.id ?? data.contents[0]?.id ?? '');
     setMediaAccountId(connectedAccounts[0]?.id ?? '');
@@ -2797,14 +2999,17 @@ function PublishPrepareDialog({
     setPublishResult(undefined);
     setPublishTitle('');
     setPublishBody('');
+    setXiaohongshuPayload(null);
+    setTopicsInput('');
+    setPublishTiming('now');
+    setScheduledAt(defaultScheduleInputValue());
+    setCreatedJobId('');
+    setRunTerminalStatus('none');
     setExternalUrl('');
     setConfirmationMessage('');
     setCopiedLabel('');
     setError(null);
-    if (!publishStreamAbortRef.current) {
-      publishStreamAbortRef.current = null;
-      setPublishWorkflow({ open: false, blocking: false, title: '', subtitle: '', steps: [], warnings: [] });
-    }
+    setPublishWorkflow({ open: false, blocking: false, title: '', subtitle: '', steps: [], warnings: [] });
   }, [connectedAccounts, data.contents, props.open, selectedContentId]);
 
   useEffect(
@@ -2817,9 +3022,113 @@ function PublishPrepareDialog({
   const selectedContent = data.contents.find((content) => content.id === contentId);
   const selectedAccount = connectedAccounts.find((account) => account.id === mediaAccountId);
   const selectedPlatform = selectedAccount ? data.mediaPlatforms.find((platform) => platform.id === selectedAccount.platformId) : undefined;
-  const selectedPlatformType = selectedPlatform?.type ?? '';
-  const canAutoPublish = prepared ? ['xiaohongshu', 'netease', 'toutiao', 'sohu'].includes(prepared.preparedPost.platformType) : ['xiaohongshu', 'netease', 'toutiao', 'sohu'].includes(selectedPlatformType);
+  const selectedPlatformType = selectedPlatform?.type ?? prepared?.preparedPost.platformType ?? '';
+  const isXiaohongshu = selectedPlatformType === 'xiaohongshu';
+  const canAutoPublish = mediaAccountCanAutoPublish(selectedAccount, selectedPlatform);
   const dialogTitle = canAutoPublish ? `发布${selectedPlatform?.name ?? prepared?.preparedPost.platformName ?? '媒体平台'}内容` : '准备媒体平台发布包';
+  const committed = Boolean(createdJobId);
+
+  const discardPreparedPreview = () => {
+    setPrepared(null);
+    setPublishResult(undefined);
+    setPublishTitle('');
+    setPublishBody('');
+    setXiaohongshuPayload(null);
+    setTopicsInput('');
+    setPublishTiming('now');
+    setScheduledAt(defaultScheduleInputValue());
+    setCreatedJobId('');
+    setRunTerminalStatus('none');
+    setExternalUrl('');
+    setConfirmationMessage('');
+    setCopiedLabel('');
+    setError(null);
+  };
+
+  const handleDialogClose = () => {
+    if (submitting || (running && !committed)) {
+      return;
+    }
+    if (!committed) {
+      discardPreparedPreview();
+    }
+    props.onClose();
+  };
+
+  const editedXiaohongshuPayload = xiaohongshuPayload
+    ? {
+        ...xiaohongshuPayload,
+        topics: normalizeXiaohongshuTopics(topicsInput),
+        contentDeclaration:
+          xiaohongshuPayload.contentDeclaration.type === 'content_source'
+            ? {
+                type: 'content_source' as const,
+                source: xiaohongshuPayload.contentDeclaration.source ?? 'self_created',
+              }
+            : { type: xiaohongshuPayload.contentDeclaration.type },
+      }
+    : null;
+  const previewPost = prepared
+    ? buildEditedPreparedPost(prepared.preparedPost, publishTitle, publishBody, editedXiaohongshuPayload)
+    : null;
+  const publishValidation = previewPost
+    ? [
+        {
+          label: isXiaohongshu ? '长文标题' : '平台标题',
+          valid: textCharacterCount(previewPost.title) > 0 && textCharacterCount(previewPost.title) <= (isXiaohongshu ? 64 : 80),
+          message: isXiaohongshu ? '必填，最多 64 字' : '必填，最多 80 字',
+        },
+        { label: '正文内容', valid: textCharacterCount(previewPost.body) > 0, message: '正文不能为空' },
+        ...(editedXiaohongshuPayload
+          ? [
+              {
+                label: '笔记标题',
+                valid: textCharacterCount(editedXiaohongshuPayload.noteTitle) > 0 && textCharacterCount(editedXiaohongshuPayload.noteTitle) <= 20,
+                message: '必填，最多 20 字',
+              },
+              {
+                label: '笔记描述',
+                valid:
+                  textCharacterCount(
+                    buildXiaohongshuFinalCaption(editedXiaohongshuPayload.caption, editedXiaohongshuPayload.topics),
+                  ) <= 1000,
+                message: '描述与话题合计最多 1000 字',
+              },
+              {
+                label: '封面作者名',
+                valid:
+                  !editedXiaohongshuPayload.cover.showAuthor ||
+                  (Boolean(editedXiaohongshuPayload.cover.authorName.trim()) && textCharacterCount(editedXiaohongshuPayload.cover.authorName) <= 20),
+                message: '展示作者时需要填写作者名，最多 20 字',
+              },
+              {
+                label: '封面阅读信息',
+                valid:
+                  !editedXiaohongshuPayload.cover.showReadingInfo ||
+                  textCharacterCount(previewPost.body) >= 1500,
+                message: '正文达到 1500 字后才能展示字数和阅读时长',
+              },
+              {
+                label: '内容来源',
+                valid:
+                  editedXiaohongshuPayload.contentDeclaration.type !== 'content_source' ||
+                  Boolean(editedXiaohongshuPayload.contentDeclaration.source),
+                message: '选择来源声明后需要指定来源',
+              },
+            ]
+          : []),
+        ...(canAutoPublish && publishTiming === 'scheduled'
+          ? [
+              {
+                label: '系统计划时间',
+                valid: Boolean(scheduledAt) && new Date(scheduledAt).getTime() > Date.now(),
+                message: '计划时间需要晚于当前时间',
+              },
+            ]
+          : []),
+      ]
+    : [];
+  const hasInvalidFields = publishValidation.some((item) => !item.valid);
 
   const handlePrepare = async () => {
     if (!contentId || !mediaAccountId) {
@@ -2834,43 +3143,91 @@ function PublishPrepareDialog({
         mediaAccountId,
         publishFormatId: selectedPlatformType === 'xiaohongshu' ? 'xiaohongshu_long_article' : 'article',
       });
+      const nextXiaohongshuPayload = result.preparedPost.platformType === 'xiaohongshu'
+        ? normalizeXiaohongshuPayload(result.preparedPost)
+        : null;
       setPrepared(result);
       setPublishResult(result.publishResult);
       setPublishTitle(result.preparedPost.title);
       setPublishBody(result.preparedPost.body);
+      setXiaohongshuPayload(nextXiaohongshuPayload);
+      setTopicsInput(nextXiaohongshuPayload?.topics.map((topic) => `#${topic}`).join(' ') ?? '');
       setExternalUrl('');
       setConfirmationMessage('');
     } catch (err) {
-      setError(err instanceof Error ? err.message : '发布准备失败');
+      setError(err instanceof Error ? err.message : '发布预览生成失败');
     } finally {
       setSubmitting(false);
     }
   };
 
+  const ensurePublishJob = async (preparedPost: PreparedPost) => {
+    if (createdJobId) {
+      return { jobId: createdJobId, preparedPost };
+    }
+    const response = await createPublishJob(props.token, props.workspaceId, {
+      contentId,
+      mediaAccountId,
+      preparedPost,
+      ...(canAutoPublish && publishTiming === 'scheduled' ? { scheduledAt: new Date(scheduledAt).toISOString() } : {}),
+    });
+    setCreatedJobId(response.job.id);
+    setPrepared((current) =>
+      current
+        ? {
+            ...current,
+            job: response.job,
+            preparedPost: response.preparedPost,
+          }
+        : current,
+    );
+    props.onCreated(undefined, { keepOpen: true });
+    return { jobId: response.job.id, preparedPost: response.preparedPost };
+  };
+
   const handleRun = async () => {
-    if (!prepared) {
+    if (!previewPost || hasInvalidFields) {
+      setError('请先修正发布检查中的问题');
       return;
     }
     setRunning(true);
     setError(null);
-    const platformDisplayName = prepared.preparedPost.platformName || selectedPlatform?.name || '媒体平台';
-    publishStreamAbortRef.current?.abort();
-    const abortController = new AbortController();
-    publishStreamAbortRef.current = abortController;
-    setPublishWorkflow(createPublishWorkflowState(platformDisplayName));
+    setRunTerminalStatus('none');
+    const platformDisplayName = previewPost.platformName || selectedPlatform?.name || '媒体平台';
+    let abortController: AbortController | null = null;
+    let jobWasCommitted = Boolean(createdJobId);
     try {
-      const preparedPost: PreparedPost = {
-        ...prepared.preparedPost,
-        title: publishTitle.trim(),
-        body: publishBody.trim(),
-        characterCount: publishBody.trim().length,
-        publishFormatId: prepared.preparedPost.publishFormatId || (selectedPlatformType === 'xiaohongshu' ? 'xiaohongshu_long_article' : 'article'),
-        publishMode: prepared.preparedPost.publishMode || (selectedPlatformType === 'xiaohongshu' ? 'long_article' : 'article'),
-      };
-      const runResponse = await createPublishJobRun(props.token, props.workspaceId, prepared.job.id, {
-        preparedPost,
+      const committedPost = await ensurePublishJob(previewPost);
+      jobWasCommitted = true;
+      if (publishTiming === 'scheduled') {
+        const timeLabel = new Date(scheduledAt).toLocaleString('zh-CN', { hour12: false });
+        setPublishResult({
+          status: 'scheduled',
+          message: `发布包快照已保存，将由 Geopress 在 ${timeLabel} 执行。`,
+          externalId: '',
+          externalUrl: '',
+          rawResponse: {},
+        });
+        return;
+      }
+
+      publishStreamAbortRef.current?.abort();
+      abortController = new AbortController();
+      publishStreamAbortRef.current = abortController;
+      setPublishWorkflow(createPublishWorkflowState(platformDisplayName));
+      const runResponse = await createPublishJobRun(props.token, props.workspaceId, committedPost.jobId, {
+        preparedPost: committedPost.preparedPost,
       });
-      setPrepared({ job: runResponse.job, preparedPost: runResponse.preparedPost, publishResult: runResponse.publishResult });
+      setPrepared((current) =>
+        current
+          ? {
+              ...current,
+              job: runResponse.job,
+              preparedPost: runResponse.preparedPost,
+              publishResult: runResponse.publishResult,
+            }
+          : current,
+      );
       setPublishResult(runResponse.publishResult);
       if (runResponse.events) {
         setPublishWorkflow((current) => ({
@@ -2890,6 +3247,9 @@ function PublishPrepareDialog({
             }));
           }
           if (event.type === 'done' || event.type === 'failed') {
+            if (event.type === 'done') {
+              setRunTerminalStatus(event.run?.status === 'manual_required' ? 'manual_required' : 'succeeded');
+            }
             setPublishWorkflow((current) => ({
               ...current,
               blocking: false,
@@ -2901,8 +3261,9 @@ function PublishPrepareDialog({
               setPrepared((current) =>
                 current
                   ? {
+                      ...current,
                       job: event.job ?? current.job,
-                      preparedPost,
+                      preparedPost: committedPost.preparedPost,
                       publishResult: event.publishResult ?? current.publishResult,
                     }
                   : current,
@@ -2916,28 +3277,30 @@ function PublishPrepareDialog({
         },
       });
     } catch (err) {
-      if (!abortController.signal.aborted) {
+      if (!abortController?.signal.aborted) {
         const message = err instanceof Error ? err.message : '浏览器自动发布失败';
-        setError(message);
+        setError(jobWasCommitted ? `${message}。发布任务已保留，可重试执行。` : message);
         setPublishWorkflow((current) => ({
           ...current,
-          open: true,
+          open: current.open || jobWasCommitted,
           blocking: false,
           subtitle: `${platformDisplayName}自动发布失败`,
-          steps: applyPublishRunTerminal(current.steps, { eventId: '', type: 'failed', error: message, createdAt: new Date().toISOString() }),
+          steps: current.steps.length
+            ? applyPublishRunTerminal(current.steps, { eventId: '', type: 'failed', error: message, createdAt: new Date().toISOString() })
+            : current.steps,
           warnings: [message],
         }));
       }
     } finally {
       setRunning(false);
-      if (publishStreamAbortRef.current === abortController) {
+      if (abortController && publishStreamAbortRef.current === abortController) {
         publishStreamAbortRef.current = null;
       }
     }
   };
 
   const handleConfirmManualPublish = async () => {
-    if (!prepared) {
+    if (!previewPost) {
       return;
     }
     if (!externalUrl.trim()) {
@@ -2947,11 +3310,12 @@ function PublishPrepareDialog({
     setRunning(true);
     setError(null);
     try {
-      const job = await confirmPublishJob(props.token, props.workspaceId, prepared.job.id, {
+      const committedPost = await ensurePublishJob(previewPost);
+      const job = await confirmPublishJob(props.token, props.workspaceId, committedPost.jobId, {
         externalUrl: externalUrl.trim(),
         message: confirmationMessage.trim() || '已人工确认发布完成。',
       });
-      setPrepared({ ...prepared, job });
+      setPrepared((current) => (current ? { ...current, job, preparedPost: committedPost.preparedPost } : current));
       setPublishResult({
         status: 'published',
         message: job.lastMessage || '已人工确认发布完成。',
@@ -2959,7 +3323,7 @@ function PublishPrepareDialog({
         externalUrl: job.externalUrl,
         rawResponse: {},
       });
-      props.onCreated();
+      props.onCreated(undefined, { keepOpen: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : '人工确认失败');
     } finally {
@@ -2978,194 +3342,694 @@ function PublishPrepareDialog({
   };
 
   const busy = submitting || running;
-  const lockDialogClose = submitting;
-  const previewPost = prepared
-    ? {
-        ...prepared.preparedPost,
-        title: publishTitle,
-        body: publishBody,
-        characterCount: publishBody.length,
-        copyBlocks: prepared.preparedPost.copyBlocks.map((block) => {
-          if (block.label.includes('标题')) {
-            return { ...block, value: publishTitle };
-          }
-          if (block.label.includes('正文')) {
-            return { ...block, value: publishBody };
-          }
-          return block;
-        }),
-      }
-    : null;
+  const publishCompleted =
+    runTerminalStatus !== 'none' ||
+    ['published', 'scheduled', 'submitted_pending_verification', 'manual_required'].includes(publishResult?.status ?? '');
 
   return (
     <>
-    <Dialog
-      open={props.open}
-      onClose={lockDialogClose ? undefined : props.onClose}
-      fullWidth
-      maxWidth="lg"
-      PaperProps={{ sx: { borderRadius: 2, overflow: 'hidden' } }}
-    >
-      <DialogTitle sx={{ pb: 1 }}>
-        <Stack spacing={0.5}>
-          <Typography variant="h6" fontWeight={800}>
-            {dialogTitle}
-          </Typography>
-          <Typography variant="body2" color="text.secondary">
-            左侧编辑发布包和确认信息，右侧检查平台预览、复制块与发布状态。
-          </Typography>
-        </Stack>
-      </DialogTitle>
-      <DialogContent sx={{ bgcolor: '#F7F8FA' }}>
-        <Stack spacing={2} sx={{ pt: 1 }}>
-          {error && <Alert severity="error">{error}</Alert>}
-          {connectedAccounts.length === 0 && <Alert severity="warning">当前工作区还没有已连接的媒体账号。</Alert>}
-          <Grid container spacing={2} alignItems="stretch">
-            <Grid size={{ xs: 12, md: 7 }}>
-              <Stack spacing={2}>
-                <ComposerSection title="发布目标" helper="选择要发布的内容和已授权媒体账号，生成发布包后可继续微调文案。">
-                  <Grid container spacing={1.5}>
-                    <Grid size={{ xs: 12, md: 7 }}>
-                      <SelectField
-                        label="内容"
-                        value={contentId}
-                        onChange={(value) => {
-                          setContentId(value);
-                          setPrepared(null);
-                        }}
-                        items={data.contents.map((content) => ({ value: content.id, label: content.title }))}
-                      />
+      <Dialog
+        open={props.open}
+        onClose={submitting || (running && !committed) ? undefined : handleDialogClose}
+        fullWidth
+        maxWidth="xl"
+        PaperProps={{ sx: { borderRadius: 2, overflow: 'hidden' } }}
+      >
+        <DialogTitle sx={{ pb: 1 }}>
+          <Stack spacing={0.5}>
+            <Typography variant="h6" fontWeight={800}>
+              {dialogTitle}
+            </Typography>
+            <Typography variant="body2" color="text.secondary">
+              发布包仅在本窗口临时编辑；确认后才保存任务快照，取消不会留下发布任务。
+            </Typography>
+          </Stack>
+        </DialogTitle>
+        <DialogContent sx={{ bgcolor: '#F7F8FA' }}>
+          <Stack spacing={2} sx={{ pt: 1 }}>
+            {error && <Alert severity="error">{error}</Alert>}
+            {connectedAccounts.length === 0 && <Alert severity="warning">当前工作区还没有已连接的媒体账号。</Alert>}
+            <Grid container spacing={2} alignItems="stretch">
+              <Grid size={{ xs: 12, md: 7 }}>
+                <Stack spacing={2}>
+                  <ComposerSection title="发布目标" helper="选择内容和已连接账号，先生成无副作用预览，再在本窗口完成发布。">
+                    <Grid container spacing={1.5}>
+                      <Grid
+                        size={{ xs: 12, sm: 7 }}
+                        sx={{ opacity: busy || committed ? 0.65 : 1, pointerEvents: busy || committed ? 'none' : 'auto' }}
+                      >
+                        <SelectField
+                          label="内容"
+                          value={contentId}
+                          onChange={(value) => {
+                            if (busy || committed) {
+                              return;
+                            }
+                            setContentId(value);
+                            discardPreparedPreview();
+                          }}
+                          items={data.contents.map((content) => ({ value: content.id, label: content.title }))}
+                        />
+                      </Grid>
+                      <Grid
+                        size={{ xs: 12, sm: 5 }}
+                        sx={{ opacity: busy || committed ? 0.65 : 1, pointerEvents: busy || committed ? 'none' : 'auto' }}
+                      >
+                        <SelectField
+                          label="媒体账号"
+                          value={mediaAccountId}
+                          onChange={(value) => {
+                            if (busy || committed) {
+                              return;
+                            }
+                            setMediaAccountId(value);
+                            discardPreparedPreview();
+                          }}
+                          items={connectedAccounts.map((account) => ({ value: account.id, label: `${account.name} / ${platformName(data.mediaPlatforms, account.platformId)}` }))}
+                        />
+                      </Grid>
                     </Grid>
-                    <Grid size={{ xs: 12, md: 5 }}>
-                      <SelectField
-                        label="媒体账号"
-                        value={mediaAccountId}
-                        onChange={(value) => {
-                          setMediaAccountId(value);
-                          setPrepared(null);
-                        }}
-                        items={connectedAccounts.map((account) => ({ value: account.id, label: `${account.name} / ${platformName(data.mediaPlatforms, account.platformId)}` }))}
-                      />
-                    </Grid>
-                  </Grid>
-
-                  {selectedContent && (
-                    <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 1, bgcolor: '#F9FAFB', minWidth: 0 }}>
-                      <Stack spacing={0.5}>
+                    {selectedContent && (
+                      <Box sx={{ borderTop: '1px solid', borderColor: 'divider', pt: 1.5, minWidth: 0 }}>
                         <Typography fontWeight={700} sx={{ overflowWrap: 'anywhere' }}>
                           {selectedContent.title}
                         </Typography>
-                        <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
+                        <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, overflowWrap: 'anywhere' }}>
                           {selectedContent.summary || selectedContent.body.slice(0, 140)}
                         </Typography>
-                      </Stack>
-                    </Paper>
-                  )}
-                </ComposerSection>
-
-                {prepared ? (
-                  <ComposerSection
-                    title="发布包编辑"
-                    helper={
-                      canAutoPublish
-                        ? '确认后后台会用已登录浏览器打开小红书长文编辑器并点击发布。'
-                        : '复制发布包到目标平台发布后，填写外部链接完成任务确认。'
-                    }
-                  >
-                    <TextField
-                      label={`${prepared.preparedPost.platformName}标题`}
-                      value={publishTitle}
-                      onChange={(event) => setPublishTitle(event.target.value.slice(0, canAutoPublish ? 64 : 80))}
-                      helperText={`${publishTitle.length}/${canAutoPublish ? 64 : 80}`}
-                      fullWidth
-                    />
-                    <TextField
-                      label={`${prepared.preparedPost.platformName}正文`}
-                      value={publishBody}
-                      onChange={(event) => setPublishBody(event.target.value)}
-                      helperText={canAutoPublish ? `${publishBody.length} 字` : `${publishBody.length} 字。复制发布后填写外部链接完成任务确认。`}
-                      fullWidth
-                      multiline
-                      minRows={12}
-                    />
-                    {!canAutoPublish && (
-                      <Stack spacing={1.5}>
-                        <TextField
-                          label="发布后的外部链接"
-                          value={externalUrl}
-                          onChange={(event) => setExternalUrl(event.target.value)}
-                          placeholder="https://..."
-                          fullWidth
-                        />
-                        <TextField
-                          label="确认说明"
-                          value={confirmationMessage}
-                          onChange={(event) => setConfirmationMessage(event.target.value)}
-                          placeholder="已人工发布并核对链接"
-                          fullWidth
-                        />
-                      </Stack>
+                      </Box>
                     )}
                   </ComposerSection>
-                ) : (
-                  <ComposerSection title="发布包编辑" helper="先生成发布包，系统会按平台规则整理标题、正文、话题和检查项。">
-                    <ComposerEmptyState title="等待生成发布包" description="选择内容和账号后点击底部“生成发布包”，这里会显示可编辑的发布文案。" />
-                  </ComposerSection>
-                )}
-              </Stack>
-            </Grid>
 
-            <Grid size={{ xs: 12, md: 5 }}>
-              <ComposerPreviewShell
-                title="平台预览与检查"
-                subtitle={selectedAccount ? `${selectedAccount.name} / ${selectedPlatform?.name ?? '媒体平台'}` : '请选择媒体账号'}
-              >
-                {previewPost ? (
-                  <PreparedPostPanel post={previewPost} copiedLabel={copiedLabel} publishResult={publishResult} onCopy={handleCopy} />
-                ) : (
-                  <Stack spacing={1.5}>
-                    <ComposerEmptyState title="尚未生成预览" description="发布包生成后会展示平台、字数、话题、复制块、警告和发布检查清单。" />
-                    <ComposerSection title="当前选择" helper="准备发布前请确认账号授权和内容来源。">
-                      <Stack spacing={1}>
-                        <ComposerMetaRow label="内容" value={selectedContent?.title ?? '未选择'} />
-                        <ComposerMetaRow label="账号" value={selectedAccount?.name ?? '未选择'} />
-                        <ComposerMetaRow label="平台" value={selectedPlatform?.name ?? '未选择'} />
-                      </Stack>
+                  {prepared && isXiaohongshu && xiaohongshuPayload ? (
+                    <>
+                      <ComposerSection title="长文内容" helper="这部分会写入小红书长文编辑器，再执行一键排版。">
+                        <TextField
+                          label="长文标题"
+                          value={publishTitle}
+                          onChange={(event) => setPublishTitle(Array.from(event.target.value).slice(0, 64).join(''))}
+                          helperText={`${textCharacterCount(publishTitle)}/64`}
+                          fullWidth
+                          disabled={committed}
+                        />
+                        <TextField
+                          label="长文正文"
+                          value={publishBody}
+                          onChange={(event) => setPublishBody(event.target.value)}
+                          helperText={`${textCharacterCount(publishBody)} 字`}
+                          fullWidth
+                          multiline
+                          minRows={10}
+                          disabled={committed}
+                        />
+                      </ComposerSection>
+
+                      <ComposerSection title="笔记信息" helper="一键排版后的最终标题和描述，右侧预览与实际提交共用这些值。">
+                        <TextField
+                          label="笔记标题"
+                          value={xiaohongshuPayload.noteTitle}
+                          onChange={(event) =>
+                            setXiaohongshuPayload((current) =>
+                              current ? { ...current, noteTitle: Array.from(event.target.value).slice(0, 20).join('') } : current,
+                            )
+                          }
+                          helperText={`${textCharacterCount(xiaohongshuPayload.noteTitle)}/20`}
+                          fullWidth
+                          disabled={committed}
+                        />
+                        <TextField
+                          label="笔记描述"
+                          value={xiaohongshuPayload.caption}
+                          onChange={(event) =>
+                            setXiaohongshuPayload((current) =>
+                              current ? { ...current, caption: Array.from(event.target.value).slice(0, 1000).join('') } : current,
+                            )
+                          }
+                          helperText={`${textCharacterCount(xiaohongshuPayload.caption)}/1000`}
+                          fullWidth
+                          multiline
+                          minRows={4}
+                          disabled={committed}
+                        />
+                        <TextField
+                          label="话题"
+                          value={topicsInput}
+                          onChange={(event) => setTopicsInput(event.target.value)}
+                          helperText="使用空格或逗号分隔，最多保留 5 个话题"
+                          placeholder="#品牌内容 #经验分享"
+                          fullWidth
+                          disabled={committed}
+                        />
+                      </ComposerSection>
+
+                      <ComposerSection title="排版与封面" helper="选择宽泛风格，由发布适配器在平台模板中匹配最合适且可用的一项。">
+                        <ToggleButtonGroup
+                          exclusive
+                          value={xiaohongshuPayload.templateIntent}
+                          onChange={(_, value: XiaohongshuTemplateIntent | null) => {
+                            if (value) {
+                              setXiaohongshuPayload((current) => (current ? { ...current, templateIntent: value } : current));
+                            }
+                          }}
+                          disabled={committed}
+                          sx={{
+                            display: 'grid',
+                            gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: 'repeat(2, minmax(0, 1fr))' },
+                            gap: 1,
+                            '& .MuiToggleButtonGroup-grouped': {
+                              m: 0,
+                              border: '1px solid !important',
+                              borderColor: (theme) => `${theme.palette.divider} !important`,
+                              borderRadius: '4px !important',
+                            },
+                          }}
+                        >
+                          {xiaohongshuTemplateIntentOptions.map((option) => (
+                            <ToggleButton key={option.value} value={option.value} sx={{ px: 1.25, py: 1, justifyContent: 'flex-start', textAlign: 'left' }}>
+                              <Box sx={{ minWidth: 0 }}>
+                                <Typography variant="body2" fontWeight={700} color="text.primary">
+                                  {option.label}
+                                </Typography>
+                                <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.25 }}>
+                                  {option.description}
+                                </Typography>
+                              </Box>
+                            </ToggleButton>
+                          ))}
+                        </ToggleButtonGroup>
+                        <Divider />
+                        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={{ xs: 0.5, sm: 2 }}>
+                          <FormControlLabel
+                            control={
+                              <Switch
+                                checked={xiaohongshuPayload.cover.showAuthor}
+                                onChange={(event) =>
+                                  setXiaohongshuPayload((current) =>
+                                    current ? { ...current, cover: { ...current.cover, showAuthor: event.target.checked } } : current,
+                                  )
+                                }
+                              />
+                            }
+                            label="封面展示作者"
+                            disabled={committed}
+                          />
+                          <FormControlLabel
+                            control={
+                              <Switch
+                                checked={xiaohongshuPayload.cover.showReadingInfo}
+                                onChange={(event) =>
+                                  setXiaohongshuPayload((current) =>
+                                    current ? { ...current, cover: { ...current.cover, showReadingInfo: event.target.checked } } : current,
+                                  )
+                                }
+                              />
+                            }
+                            label="封面展示阅读信息"
+                            disabled={committed}
+                          />
+                        </Stack>
+                        {xiaohongshuPayload.cover.showAuthor && (
+                          <TextField
+                            label="封面作者名"
+                            value={xiaohongshuPayload.cover.authorName}
+                            onChange={(event) =>
+                              setXiaohongshuPayload((current) =>
+                                current
+                                  ? { ...current, cover: { ...current.cover, authorName: Array.from(event.target.value).slice(0, 20).join('') } }
+                                  : current,
+                              )
+                            }
+                            helperText={`${textCharacterCount(xiaohongshuPayload.cover.authorName)}/20`}
+                            fullWidth
+                            disabled={committed}
+                          />
+                        )}
+                      </ComposerSection>
+
+                      <ComposerSection title="发布设置" helper="确认内容声明、可见范围和互动权限。">
+                        <Grid container spacing={1.5}>
+                          <Grid size={{ xs: 12, sm: 6 }}>
+                            <FormControl fullWidth disabled={committed}>
+                              <InputLabel id="xiaohongshu-content-declaration-label">内容声明</InputLabel>
+                              <Select
+                                labelId="xiaohongshu-content-declaration-label"
+                                label="内容声明"
+                                value={xiaohongshuPayload.contentDeclaration.type}
+                                onChange={(event) => {
+                                  const type = event.target.value as XiaohongshuContentDeclarationType;
+                                  setXiaohongshuPayload((current) =>
+                                    current
+                                      ? {
+                                          ...current,
+                                          contentDeclaration:
+                                            type === 'content_source'
+                                              ? { type, source: current.contentDeclaration.source ?? 'self_created' }
+                                              : { type },
+                                        }
+                                      : current,
+                                  );
+                                }}
+                              >
+                                {xiaohongshuDeclarationOptions.map((option) => (
+                                  <MenuItem key={option.value} value={option.value}>
+                                    {option.label}
+                                  </MenuItem>
+                                ))}
+                              </Select>
+                            </FormControl>
+                          </Grid>
+                          <Grid size={{ xs: 12, sm: 6 }}>
+                            <FormControl fullWidth disabled={committed}>
+                              <InputLabel id="xiaohongshu-visibility-label">可见范围</InputLabel>
+                              <Select
+                                labelId="xiaohongshu-visibility-label"
+                                label="可见范围"
+                                value={xiaohongshuPayload.visibility}
+                                onChange={(event) =>
+                                  setXiaohongshuPayload((current) =>
+                                    current ? { ...current, visibility: event.target.value as XiaohongshuVisibility } : current,
+                                  )
+                                }
+                              >
+                                {xiaohongshuVisibilityOptions.map((option) => (
+                                  <MenuItem key={option.value} value={option.value}>
+                                    {option.label}
+                                  </MenuItem>
+                                ))}
+                              </Select>
+                            </FormControl>
+                          </Grid>
+                        </Grid>
+                        {xiaohongshuPayload.contentDeclaration.type === 'content_source' && (
+                          <FormControl fullWidth disabled={committed}>
+                            <InputLabel id="xiaohongshu-content-source-label">内容来源</InputLabel>
+                            <Select
+                              labelId="xiaohongshu-content-source-label"
+                              label="内容来源"
+                              value={xiaohongshuPayload.contentDeclaration.source ?? 'self_created'}
+                              onChange={(event) =>
+                                setXiaohongshuPayload((current) =>
+                                  current
+                                    ? {
+                                        ...current,
+                                        contentDeclaration: {
+                                          type: 'content_source',
+                                          source: event.target.value as XiaohongshuContentSource,
+                                        },
+                                      }
+                                    : current,
+                                )
+                              }
+                            >
+                              <MenuItem value="self_created">自主拍摄</MenuItem>
+                              <MenuItem value="reposted">来源转载</MenuItem>
+                            </Select>
+                          </FormControl>
+                        )}
+                        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={{ xs: 0.5, sm: 2 }}>
+                          <FormControlLabel
+                            control={
+                              <Switch
+                                checked={xiaohongshuPayload.allowRemix}
+                                onChange={(event) =>
+                                  setXiaohongshuPayload((current) => (current ? { ...current, allowRemix: event.target.checked } : current))
+                                }
+                              />
+                            }
+                            label="允许合拍"
+                            disabled={committed}
+                          />
+                          <FormControlLabel
+                            control={
+                              <Switch
+                                checked={xiaohongshuPayload.allowCopy}
+                                onChange={(event) =>
+                                  setXiaohongshuPayload((current) => (current ? { ...current, allowCopy: event.target.checked } : current))
+                                }
+                              />
+                            }
+                            label="允许正文复制"
+                            disabled={committed}
+                          />
+                        </Stack>
+                      </ComposerSection>
+
+                      {canAutoPublish && (
+                        <ComposerSection title="发布时机" helper="系统计划发布由 Geopress 保存本次发布包快照并在指定时间执行。">
+                          <ToggleButtonGroup
+                            exclusive
+                            fullWidth
+                            value={publishTiming}
+                            onChange={(_, value: PublishTimingMode | null) => value && setPublishTiming(value)}
+                            disabled={committed}
+                            aria-label="发布时机"
+                          >
+                            <ToggleButton value="now">
+                              <SendOutlinedIcon fontSize="small" sx={{ mr: 0.75 }} />
+                              立即发布
+                            </ToggleButton>
+                            <ToggleButton value="scheduled">
+                              <ScheduleOutlinedIcon fontSize="small" sx={{ mr: 0.75 }} />
+                              系统计划发布
+                            </ToggleButton>
+                          </ToggleButtonGroup>
+                          {publishTiming === 'scheduled' && (
+                            <TextField
+                              label="计划执行时间"
+                              type="datetime-local"
+                              value={scheduledAt}
+                              onChange={(event) => setScheduledAt(event.target.value)}
+                              slotProps={{ inputLabel: { shrink: true } }}
+                              fullWidth
+                              disabled={committed}
+                            />
+                          )}
+                        </ComposerSection>
+                      )}
+                      {!canAutoPublish && (
+                        <ComposerSection title="人工发布确认" helper="完成平台发布后，填写结果链接以回写任务状态。">
+                          <TextField
+                            label="发布后的外部链接"
+                            value={externalUrl}
+                            onChange={(event) => setExternalUrl(event.target.value)}
+                            placeholder="https://..."
+                            fullWidth
+                          />
+                          <TextField
+                            label="确认说明"
+                            value={confirmationMessage}
+                            onChange={(event) => setConfirmationMessage(event.target.value)}
+                            placeholder="已人工发布并核对链接"
+                            fullWidth
+                          />
+                        </ComposerSection>
+                      )}
+                    </>
+                  ) : prepared ? (
+                    <ComposerSection
+                      title="发布包编辑"
+                      helper={canAutoPublish ? '确认后会使用当前账号的连接能力自动发布。' : '复制到目标平台发布后，填写外部链接完成任务确认。'}
+                    >
+                      <TextField
+                        label={`${prepared.preparedPost.platformName}标题`}
+                        value={publishTitle}
+                        onChange={(event) => setPublishTitle(Array.from(event.target.value).slice(0, 80).join(''))}
+                        helperText={`${textCharacterCount(publishTitle)}/80`}
+                        fullWidth
+                        disabled={committed}
+                      />
+                      <TextField
+                        label={`${prepared.preparedPost.platformName}正文`}
+                        value={publishBody}
+                        onChange={(event) => setPublishBody(event.target.value)}
+                        helperText={`${textCharacterCount(publishBody)} 字`}
+                        fullWidth
+                        multiline
+                        minRows={12}
+                        disabled={committed}
+                      />
+                      {!canAutoPublish && (
+                        <Stack spacing={1.5}>
+                          <TextField
+                            label="发布后的外部链接"
+                            value={externalUrl}
+                            onChange={(event) => setExternalUrl(event.target.value)}
+                            placeholder="https://..."
+                            fullWidth
+                          />
+                          <TextField
+                            label="确认说明"
+                            value={confirmationMessage}
+                            onChange={(event) => setConfirmationMessage(event.target.value)}
+                            placeholder="已人工发布并核对链接"
+                            fullWidth
+                          />
+                        </Stack>
+                      )}
                     </ComposerSection>
-                  </Stack>
-                )}
-              </ComposerPreviewShell>
+                  ) : (
+                    <ComposerSection title="发布包编辑" helper="预览不会创建发布任务，关闭窗口后临时内容会被丢弃。">
+                      <ComposerEmptyState title="等待生成预览" description="选择内容和账号后点击底部“生成发布预览”，这里会显示可编辑的最终发布包。" />
+                    </ComposerSection>
+                  )}
+                </Stack>
+              </Grid>
+
+              <Grid
+                size={{ xs: 12, md: 5 }}
+                sx={{ alignSelf: 'flex-start', position: { md: 'sticky' }, top: { md: 8 } }}
+              >
+                <ComposerPreviewShell
+                  title="平台预览与检查"
+                  subtitle={selectedAccount ? `${selectedAccount.name} / ${selectedPlatform?.name ?? '媒体平台'}` : '请选择媒体账号'}
+                >
+                  {previewPost && editedXiaohongshuPayload ? (
+                    <XiaohongshuPreparedPostPanel
+                      post={previewPost}
+                      payload={editedXiaohongshuPayload}
+                      validation={publishValidation}
+                      timing={publishTiming}
+                      scheduledAt={scheduledAt}
+                      publishResult={publishResult}
+                    />
+                  ) : previewPost ? (
+                    <PreparedPostPanel post={previewPost} copiedLabel={copiedLabel} publishResult={publishResult} onCopy={handleCopy} />
+                  ) : (
+                    <Stack spacing={1.5}>
+                      <ComposerEmptyState title="尚未生成预览" description="生成后会显示与任务快照一致的平台文案、选项和校验结果。" />
+                      <ComposerSection title="当前选择" helper="准备发布前请确认账号授权和内容来源。">
+                        <Stack spacing={1}>
+                          <ComposerMetaRow label="内容" value={selectedContent?.title ?? '未选择'} />
+                          <ComposerMetaRow label="账号" value={selectedAccount?.name ?? '未选择'} />
+                          <ComposerMetaRow label="平台" value={selectedPlatform?.name ?? '未选择'} />
+                          <ComposerMetaRow label="发布能力" value={canAutoPublish ? '自动发布' : '人工发布'} />
+                        </Stack>
+                      </ComposerSection>
+                    </Stack>
+                  )}
+                </ComposerPreviewShell>
+              </Grid>
             </Grid>
-          </Grid>
-        </Stack>
-      </DialogContent>
-      <DialogActions sx={{ px: 3, py: 2, bgcolor: 'background.paper' }}>
-        <Button onClick={props.onClose} disabled={lockDialogClose}>
-          {running ? '关闭窗口' : '取消'}
-        </Button>
-        {!prepared && (
-          <Button onClick={handlePrepare} disabled={busy || connectedAccounts.length === 0} variant="contained">
-            生成发布包
+          </Stack>
+        </DialogContent>
+        <DialogActions sx={{ px: { xs: 2, sm: 3 }, py: 2, bgcolor: 'background.paper', flexWrap: 'wrap', gap: 1 }}>
+          <Button onClick={handleDialogClose} disabled={submitting || (running && !committed)}>
+            {running || committed ? '关闭窗口' : '取消'}
           </Button>
-        )}
-        {prepared && canAutoPublish && (
-          <Button onClick={handleRun} disabled={busy || !publishTitle.trim() || !publishBody.trim()} variant="contained">
-            开始自动发布
-          </Button>
-        )}
-        {prepared && !canAutoPublish && (
-          <Button onClick={handleConfirmManualPublish} disabled={busy || !externalUrl.trim()} variant="contained">
-            确认人工发布
-          </Button>
-        )}
-      </DialogActions>
-    </Dialog>
-    <WorkflowDrawer
-      state={publishWorkflow}
-      onClose={() => setPublishWorkflow((current) => ({ ...current, open: false, blocking: false }))}
-      emptyText="开始自动发布后，这里会显示浏览器发布链路。"
-    />
+          {!prepared && (
+            <Button onClick={handlePrepare} disabled={busy || connectedAccounts.length === 0 || !contentId || !mediaAccountId} variant="contained">
+              {submitting ? '生成中' : '生成发布预览'}
+            </Button>
+          )}
+          {prepared && canAutoPublish && (
+            <Button
+              onClick={handleRun}
+              disabled={busy || hasInvalidFields || publishCompleted || (publishTiming === 'scheduled' && committed)}
+              variant="contained"
+              startIcon={running ? <CircularProgress size={16} color="inherit" /> : publishTiming === 'scheduled' ? <ScheduleOutlinedIcon /> : <SendOutlinedIcon />}
+            >
+              {publishTiming === 'scheduled' ? '保存系统发布计划' : committed ? '重试自动发布' : '立即发布'}
+            </Button>
+          )}
+          {prepared && !canAutoPublish && (
+            <Button onClick={handleConfirmManualPublish} disabled={busy || hasInvalidFields || !externalUrl.trim() || publishCompleted} variant="contained">
+              确认人工发布
+            </Button>
+          )}
+        </DialogActions>
+      </Dialog>
+      <WorkflowDrawer
+        state={publishWorkflow}
+        onClose={() => setPublishWorkflow((current) => ({ ...current, open: false, blocking: false }))}
+        emptyText="开始自动发布后，这里会显示浏览器发布链路。"
+      />
     </>
+  );
+}
+
+function XiaohongshuPreparedPostPanel({
+  post,
+  payload,
+  validation,
+  timing,
+  scheduledAt,
+  publishResult,
+}: {
+  post: PreparedPost;
+  payload: XiaohongshuPlatformPayload;
+  validation: Array<{ label: string; valid: boolean; message: string }>;
+  timing: PublishTimingMode;
+  scheduledAt: string;
+  publishResult?: PreparePublishResponse['publishResult'];
+}) {
+  const templateLabel = xiaohongshuTemplateIntentOptions.find((option) => option.value === payload.templateIntent)?.label ?? payload.templateIntent;
+  const declarationLabel = xiaohongshuDeclarationOptions.find((option) => option.value === payload.contentDeclaration.type)?.label ?? '不添加内容声明';
+  const visibilityLabel = xiaohongshuVisibilityOptions.find((option) => option.value === payload.visibility)?.label ?? '公开可见';
+  const sourceLabel = payload.contentDeclaration.source === 'reposted' ? '来源转载' : '自主拍摄';
+  const scheduledTime = scheduledAt && !Number.isNaN(new Date(scheduledAt).getTime())
+    ? new Date(scheduledAt).toLocaleString('zh-CN', { hour12: false })
+    : '尚未选择';
+
+  return (
+    <Stack spacing={1.75}>
+      <Box
+        sx={{
+          border: '1px solid',
+          borderColor: 'divider',
+          borderRadius: 1,
+          bgcolor: 'background.paper',
+          overflow: 'hidden',
+        }}
+      >
+        <Stack direction="row" alignItems="center" spacing={1} sx={{ px: 1.5, py: 1.25, borderBottom: '1px solid', borderColor: 'divider' }}>
+          <Box component="img" src={xiaohongshuIcon} alt="" sx={{ width: 24, height: 24, borderRadius: 0.5 }} />
+          <Box sx={{ minWidth: 0 }}>
+            <Typography variant="body2" fontWeight={800}>
+              小红书笔记预览
+            </Typography>
+            <Typography variant="caption" color="text.secondary">
+              {templateLabel}
+            </Typography>
+          </Box>
+        </Stack>
+        <Box
+          sx={{
+            aspectRatio: '3 / 4',
+            minHeight: 260,
+            px: { xs: 2, sm: 3 },
+            py: 3,
+            bgcolor: '#F2F4F3',
+            display: 'flex',
+            flexDirection: 'column',
+            justifyContent: 'space-between',
+          }}
+        >
+          <Stack spacing={1.5}>
+            <Chip label={templateLabel} size="small" sx={{ alignSelf: 'flex-start', bgcolor: 'background.paper' }} />
+            <Typography variant="h6" fontWeight={800} sx={{ overflowWrap: 'anywhere', lineHeight: 1.45 }}>
+              {post.title || '长文标题'}
+            </Typography>
+            <Typography
+              variant="body2"
+              color="text.secondary"
+              sx={{
+                whiteSpace: 'pre-wrap',
+                overflowWrap: 'anywhere',
+                display: '-webkit-box',
+                WebkitLineClamp: 7,
+                WebkitBoxOrient: 'vertical',
+                overflow: 'hidden',
+              }}
+            >
+              {post.body || '长文正文'}
+            </Typography>
+          </Stack>
+          {(payload.cover.showAuthor || payload.cover.showReadingInfo) && (
+            <Stack direction="row" justifyContent="space-between" spacing={1} sx={{ pt: 2 }}>
+              <Typography variant="caption" fontWeight={700} sx={{ overflowWrap: 'anywhere', minWidth: 0 }}>
+                {payload.cover.showAuthor ? payload.cover.authorName : ''}
+              </Typography>
+              {payload.cover.showReadingInfo && (
+                <Typography variant="caption" color="text.secondary" sx={{ flexShrink: 0 }}>
+                  长文 · {post.characterCount} 字
+                </Typography>
+              )}
+            </Stack>
+          )}
+        </Box>
+        <Stack spacing={1} sx={{ p: 1.5 }}>
+          <Typography fontWeight={800} sx={{ overflowWrap: 'anywhere' }}>
+            {payload.noteTitle || '笔记标题'}
+          </Typography>
+          <Typography variant="body2" color="text.secondary" sx={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 180, overflowY: 'auto' }}>
+            {payload.caption || '暂无笔记描述'}
+          </Typography>
+          {payload.topics.length > 0 && (
+            <Stack direction="row" spacing={0.75} useFlexGap flexWrap="wrap">
+              {payload.topics.map((topic) => (
+                <Typography key={topic} variant="body2" color="primary.main" fontWeight={700}>
+                  #{topic}
+                </Typography>
+              ))}
+            </Stack>
+          )}
+        </Stack>
+      </Box>
+
+      <Box sx={{ borderTop: '1px solid', borderColor: 'divider', pt: 1.5 }}>
+        <Typography fontWeight={700}>发布选项快照</Typography>
+        <Stack spacing={0.75} sx={{ mt: 1 }}>
+          <ComposerMetaRow label="排版主题" value={templateLabel} />
+          <ComposerMetaRow
+            label="封面信息"
+            value={[
+              payload.cover.showAuthor ? `作者：${payload.cover.authorName}` : '',
+              payload.cover.showReadingInfo ? '阅读信息' : '',
+            ].filter(Boolean).join('、') || '均不展示'}
+          />
+          <ComposerMetaRow
+            label="内容声明"
+            value={payload.contentDeclaration.type === 'content_source' ? `${declarationLabel} · ${sourceLabel}` : declarationLabel}
+          />
+          <ComposerMetaRow label="可见范围" value={visibilityLabel} />
+          <ComposerMetaRow label="互动权限" value={`${payload.allowRemix ? '允许合拍' : '禁止合拍'} · ${payload.allowCopy ? '允许复制' : '禁止复制'}`} />
+          <ComposerMetaRow label="发布时机" value={timing === 'scheduled' ? `系统计划 · ${scheduledTime}` : '立即发布'} />
+        </Stack>
+      </Box>
+
+      {post.warnings.length > 0 && (
+        <Stack spacing={1}>
+          {post.warnings.map((warning) => (
+            <Alert key={warning} severity="warning">
+              {warning}
+            </Alert>
+          ))}
+        </Stack>
+      )}
+
+      <Box sx={{ borderTop: '1px solid', borderColor: 'divider', pt: 1.5 }}>
+        <Typography fontWeight={700}>发布检查</Typography>
+        <List dense disablePadding sx={{ mt: 0.5 }}>
+          {validation.map((item) => (
+            <ListItem key={item.label} disableGutters sx={{ alignItems: 'flex-start', gap: 1 }}>
+              {item.valid ? (
+                <CheckCircleIcon color="success" fontSize="small" sx={{ mt: 0.25 }} />
+              ) : (
+                <ErrorIcon color="error" fontSize="small" sx={{ mt: 0.25 }} />
+              )}
+              <ListItemText
+                primary={item.label}
+                secondary={item.valid ? '已通过' : item.message}
+                primaryTypographyProps={{ variant: 'body2', fontWeight: 700 }}
+                secondaryTypographyProps={{ variant: 'caption' }}
+              />
+            </ListItem>
+          ))}
+          {post.checklist.map((item) => (
+            <ListItem key={item} disableGutters sx={{ alignItems: 'flex-start', gap: 1 }}>
+              <CheckCircleIcon color="success" fontSize="small" sx={{ mt: 0.25 }} />
+              <ListItemText primary={item} primaryTypographyProps={{ variant: 'body2' }} />
+            </ListItem>
+          ))}
+        </List>
+      </Box>
+
+      {publishResult && (
+        <Alert
+          severity={
+            publishResult.status === 'published' || publishResult.status === 'scheduled'
+              ? 'success'
+              : publishResult.status === 'submitted_pending_verification' || publishResult.status === 'manual_required'
+                ? 'warning'
+                : 'info'
+          }
+        >
+          {publishResult.message}
+          {publishResult.externalId ? ` 笔记 ID：${publishResult.externalId}` : ''}
+          {publishResult.externalUrl ? ` 链接：${publishResult.externalUrl}` : ''}
+        </Alert>
+      )}
+    </Stack>
   );
 }
 

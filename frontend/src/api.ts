@@ -19,6 +19,8 @@ import type {
   ContentGenerationRunResponse,
   CreateKnowledgeBasePayload,
   CreateMediaAccountPayload,
+  CreatePublishJobPayload,
+  CreatePublishJobResponse,
   CreatePublishSchedulePayload,
   GenerateReportPackagePayload,
   GenerateContentPayload,
@@ -1357,6 +1359,17 @@ export async function preparePublish(
   payload: PreparePublishPayload,
 ): Promise<PreparePublishResponse> {
   return request<PreparePublishResponse>('/publish/prepare', token, workspaceId, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function createPublishJob(
+  token: string,
+  workspaceId: string,
+  payload: CreatePublishJobPayload,
+): Promise<CreatePublishJobResponse> {
+  return request<CreatePublishJobResponse>('/publish-jobs', token, workspaceId, {
     method: 'POST',
     body: JSON.stringify(payload),
   });
