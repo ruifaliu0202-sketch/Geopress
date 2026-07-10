@@ -57,6 +57,7 @@ type WorkspaceHandler struct {
 	contents                     []model.Content
 	contentVariants              []model.ContentVariant
 	contentMetrics               []model.ContentMetric
+	publishResults               []model.PublishResultRecord
 	schedules                    []model.PublishSchedule
 	jobs                         []model.PublishJob
 	variantPublishBatches        []model.VariantPublishBatch
@@ -1018,6 +1019,7 @@ func (h *WorkspaceHandler) Register(router gin.IRouter, auth gin.HandlerFunc) {
 	protected.GET("/media-account-matrix/:accountId", h.GetMediaAccountMatrixItem)
 	protected.GET("/media-account-matrix/:accountId/metric-snapshots", h.ListMediaAccountMetricSnapshots)
 	protected.GET("/content-metrics", h.ListContentMetrics)
+	protected.GET("/creation-performance", h.GetCreationPerformance)
 	protected.POST("/media-account-matrix/:accountId/sync-jobs", h.CreateMediaAccountSyncJob)
 	protected.POST("/media-accounts/:accountId/browser-login/start", h.StartMediaAccountBrowserLogin)
 	protected.POST("/media-accounts/:accountId/browser-login/complete", h.CompleteMediaAccountBrowserLogin)
@@ -3854,15 +3856,17 @@ func (h *WorkspaceHandler) ConfirmPublishJob(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "publish job not found"})
 		return
 	}
-	if updatedContent.ID != "" {
-		if err := h.savePublishJobWithContentAndVariant(c.Request.Context(), updatedJob, updatedContent, updatedVariant); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "publish confirmation was not persisted"})
-			return
-		}
-	} else if err := h.savePublishJob(c.Request.Context(), updatedJob); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "publish job was not persisted"})
+	publishResult := model.PublishResultRecord{
+		ID: publishResultID(updatedJob.ID), WorkspaceID: workspaceID, JobID: updatedJob.ID, MediaAccountID: updatedJob.MediaAccountID,
+		Status: "succeeded", ExternalURL: externalURL, Response: map[string]any{"source": "manual_publish_confirm", "message": updatedJob.LastMessage}, CreatedAt: time.Now().UTC(),
+	}
+	if err := h.savePublishCompletion(c.Request.Context(), updatedJob, updatedContent, updatedVariant, publishResult); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "publish confirmation was not persisted"})
 		return
 	}
+	h.mu.Lock()
+	h.replacePublishResultLocked(publishResult)
+	h.mu.Unlock()
 
 	c.JSON(http.StatusOK, updatedJob)
 }
@@ -4215,9 +4219,21 @@ func (h *WorkspaceHandler) runPublishWithObserver(
 	}
 	h.mu.Unlock()
 	if job.ID != "" {
-		if publishedContent.ID != "" {
-			if err := h.savePublishJobWithContentAndVariant(ctx, job, publishedContent, publishedVariant); err != nil {
+		if publishResultSucceeded(result) {
+			publishResult := model.PublishResultRecord{
+				ID: publishResultID(job.ID), WorkspaceID: workspaceID, JobID: job.ID, MediaAccountID: job.MediaAccountID,
+				Status: defaultString(result.Status, "succeeded"), ExternalURL: result.ExternalURL, ExternalID: result.ExternalID,
+				Response: mergeAnyMaps(result.RawResponse, map[string]any{"message": result.Message}), CreatedAt: time.Now().UTC(),
+			}
+			if err := h.savePublishCompletion(ctx, job, publishedContent, publishedVariant, publishResult); err != nil {
 				return publishing.PublishResult{}, fmt.Errorf("persist publish result: %w", err)
+			}
+			h.mu.Lock()
+			h.replacePublishResultLocked(publishResult)
+			h.mu.Unlock()
+		} else if publishedContent.ID != "" {
+			if err := h.savePublishJobWithContentAndVariant(ctx, job, publishedContent, publishedVariant); err != nil {
+				return publishing.PublishResult{}, fmt.Errorf("persist publish job: %w", err)
 			}
 		} else if err := h.savePublishJob(ctx, job); err != nil {
 			return publishing.PublishResult{}, fmt.Errorf("persist publish job: %w", err)
@@ -5096,6 +5112,16 @@ func (h *WorkspaceHandler) replacePublishJobLocked(updated model.PublishJob) {
 	}
 }
 
+func (h *WorkspaceHandler) replacePublishResultLocked(updated model.PublishResultRecord) {
+	for index := range h.publishResults {
+		if h.publishResults[index].WorkspaceID == updated.WorkspaceID && h.publishResults[index].ID == updated.ID {
+			h.publishResults[index] = updated
+			return
+		}
+	}
+	h.publishResults = append(h.publishResults, updated)
+}
+
 func (h *WorkspaceHandler) replaceContentLocked(updated model.Content) {
 	for index := range h.contents {
 		if h.contents[index].WorkspaceID == updated.WorkspaceID && h.contents[index].ID == updated.ID {
@@ -5899,6 +5925,15 @@ func (h *WorkspaceHandler) savePublishJobWithContentAndVariant(ctx context.Conte
 	return h.db.SavePublishJobWithContentAndVariant(persistCtx, job, content, variant)
 }
 
+func (h *WorkspaceHandler) savePublishCompletion(ctx context.Context, job model.PublishJob, content model.Content, variant model.ContentVariant, result model.PublishResultRecord) error {
+	if h.db == nil || h.db.SQL() == nil {
+		return nil
+	}
+	persistCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	return h.db.SavePublishCompletion(persistCtx, job, content, variant, result)
+}
+
 func (h *WorkspaceHandler) savePublishJobRun(ctx context.Context, run model.PublishJobRun) error {
 	if h.db != nil && h.db.SQL() != nil {
 		dbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -6594,6 +6629,11 @@ func publishAttributionMetadata(contentID string, accountID string, platformID s
 		"attributionSource": source,
 		"attributedAt":      now.UTC().Format(time.RFC3339),
 	})
+}
+
+func publishResultID(jobID string) string {
+	digest := sha256.Sum256([]byte(jobID))
+	return fmt.Sprintf("pres_%x", digest[:12])
 }
 
 func mediaAccountHealthFromStatus(status string) string {

@@ -39,6 +39,7 @@ import { ContentVariantTargetDialog } from './ContentVariantTargetDialog';
 import { ContentVariantBatchScheduleDialog } from './ContentVariantBatchScheduleDialog';
 import { platformPublishFormatOption } from './contentFormatModel';
 import { createPublishBatchIdempotencyKey, publishBatchPayloadFingerprint } from './publishBatchModel';
+import { CreationPerformancePanel } from './CreationPerformancePanel';
 
 const contentStatusMap: Record<ContentStatus, { label: string; color: StatusChipColor }> = {
   draft: { label: '草稿', color: 'default' },
@@ -306,6 +307,8 @@ export function ContentDetailDrawer({
                   detailError={variantDetailError}
                   outcomes={variantGenerationOutcomes}
                   data={data}
+                  token={token}
+                  workspaceId={workspaceId}
                   onSelect={setSelectedVariantId}
                   onRetry={() => void loadVariants()}
                   onGenerate={() => {
@@ -420,6 +423,8 @@ function ContentVariantsDetail({
   detailError,
   outcomes,
   data,
+  token,
+  workspaceId,
   onSelect,
   onRetry,
   onGenerate,
@@ -434,6 +439,8 @@ function ContentVariantsDetail({
   detailError: string | null;
   outcomes: ContentVariantGenerationOutcome[];
   data: WorkspaceData;
+  token: string;
+  workspaceId: string;
   onSelect: (variantId: string) => void;
   onRetry: () => void;
   onGenerate: () => void;
@@ -538,7 +545,12 @@ function ContentVariantsDetail({
                 <Typography color="text.secondary">正在加载变体详情</Typography>
               </Stack>
             ) : selectedVariant ? (
-              <ContentVariantDetail variant={selectedVariant} data={data} />
+              <ContentVariantDetail
+                variant={selectedVariant}
+                data={data}
+                token={token}
+                workspaceId={workspaceId}
+              />
             ) : !detailError ? (
               <Typography color="text.secondary">未选择渠道变体</Typography>
             ) : null}
@@ -549,7 +561,17 @@ function ContentVariantsDetail({
   );
 }
 
-function ContentVariantDetail({ variant, data }: { variant: ContentVariant; data: WorkspaceData }) {
+function ContentVariantDetail({
+  variant,
+  data,
+  token,
+  workspaceId,
+}: {
+  variant: ContentVariant;
+  data: WorkspaceData;
+  token: string;
+  workspaceId: string;
+}) {
   const platform = data.mediaPlatforms.find((item) => item.id === variant.platformId);
   const format = platformPublishFormatOption(platform, variant.publishFormatId);
   const status = contentVariantStatusMap[variant.status];
@@ -588,6 +610,7 @@ function ContentVariantDetail({ variant, data }: { variant: ContentVariant; data
         <DetailRow label="生成请求" value={variant.generationRequestId || '-'} />
         <DetailRow label="生成 Run" value={variant.generationRunId || '-'} />
       </ContentDetailSection>
+      <CreationPerformancePanel key={variant.id} token={token} workspaceId={workspaceId} variantId={variant.id} />
     </Stack>
   );
 }

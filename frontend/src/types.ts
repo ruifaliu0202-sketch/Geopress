@@ -700,6 +700,110 @@ export type ContentMetric = {
   createdAt: string;
 };
 
+export type CreationPerformanceMetrics = {
+  freshSampleCount: number;
+  averageViewCount: number;
+  averageImpressionCount: number;
+  averageEngagementCount: number;
+  engagementPerView: number;
+  averageEngagementRate: number;
+};
+
+export type CreationPerformanceFreshnessStatus = 'no_data' | 'fresh' | 'stale' | 'mixed';
+
+export type CreationPerformanceConfidence = 'none' | 'low' | 'medium' | 'high';
+
+export type CreationPerformanceEligibilityReason = 'no_fresh_metrics' | 'insufficient_fresh_samples' | 'eligible';
+
+export type CreationPerformanceLineageIds = {
+  publishJobIds: string[];
+  publishResultIds: string[];
+  contentIds: string[];
+  contentVariantIds: string[];
+  sourceGenerationRequestIds: string[];
+  variantGenerationRequestIds: string[];
+  generationRunIds: string[];
+  skillPackageVersionIds: string[];
+  retrievedKnowledgeEvidenceIds: string[];
+  mediaAccountIds: string[];
+  platformIds: string[];
+  publishFormatIds: string[];
+  metricIds: string[];
+};
+
+export type CreationPerformanceAggregate = {
+  dimension: string;
+  key: string;
+  label: string;
+  sampleCount: number;
+  measuredCount: number;
+  missingCount: number;
+  staleCount: number;
+  freshMeasuredCount: number;
+  latestCapturedAt?: string;
+  freshnessStatus: CreationPerformanceFreshnessStatus;
+  confidence: CreationPerformanceConfidence;
+  comparisonEligible: boolean;
+  eligibilityReason: CreationPerformanceEligibilityReason;
+  metrics: CreationPerformanceMetrics;
+  diagnostics: string[];
+  lineageIds: CreationPerformanceLineageIds;
+};
+
+export type CreationPerformanceMetricSnapshot = {
+  impressionCount: number;
+  viewCount: number;
+  likeCount: number;
+  commentCount: number;
+  shareCount: number;
+  favoriteCount: number;
+  clickCount: number;
+  engagementRate: number;
+};
+
+export type CreationPerformanceLineage = {
+  publishJobId: string;
+  publishResultId: string;
+  publishedAt: string;
+  contentId: string;
+  contentVariantId: string;
+  variantGenerationRequestId: string;
+  sourceGenerationRequestId: string;
+  generationRunId: string;
+  skillPackageVersionId: string;
+  skillId: string;
+  skillVersion: string;
+  promptVersion: string;
+  retrievedKnowledgeIds: string[];
+  mediaAccountId: string;
+  mediaAccountLabel: string;
+  platformId: string;
+  platformLabel: string;
+  publishFormatId: string;
+  metricId: string;
+  metricCapturedAt?: string;
+  metricFreshness: 'missing' | 'stale' | 'fresh';
+  metricSnapshot?: CreationPerformanceMetricSnapshot;
+};
+
+export type CreationPerformanceResponse = {
+  generatedAt: string;
+  window: {
+    from: string;
+    to: string;
+  };
+  minimumFreshSampleCount: number;
+  freshnessThresholdDays: number;
+  summary: CreationPerformanceAggregate;
+  byVariant: CreationPerformanceAggregate[];
+  byAccount: CreationPerformanceAggregate[];
+  byPlatform: CreationPerformanceAggregate[];
+  byPublishFormat: CreationPerformanceAggregate[];
+  bySkillPackage: CreationPerformanceAggregate[];
+  byKnowledgeEvidence: CreationPerformanceAggregate[];
+  lineage: CreationPerformanceLineage[];
+};
+
 export type MediaAccountSyncJob = {
   id: string;
   workspaceId: string;

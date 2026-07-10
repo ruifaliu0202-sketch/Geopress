@@ -12,6 +12,7 @@ import type {
   GenerateContentVariantsPayload,
   GenerateContentVariantsResponse,
   ContentMetric,
+  CreationPerformanceResponse,
   CreateAgencyClientRelationPayload,
   CreateApprovalWorkflowPayload,
   CreateApprovalWorkflowResponse,
@@ -815,6 +816,25 @@ export async function fetchContentMetrics(
   const suffix = query.toString() ? `?${query.toString()}` : '';
   const response = await request<ListResponse<ContentMetric>>(`/content-metrics${suffix}`, token, workspaceId);
   return response.items;
+}
+
+export async function fetchCreationPerformance(
+  token: string,
+  workspaceId: string,
+  params: { variantId?: string; from?: string; to?: string } = {},
+): Promise<CreationPerformanceResponse> {
+  const query = new URLSearchParams();
+  if (params.variantId) {
+    query.set('variantId', params.variantId);
+  }
+  if (params.from) {
+    query.set('from', params.from);
+  }
+  if (params.to) {
+    query.set('to', params.to);
+  }
+  const suffix = query.toString() ? `?${query.toString()}` : '';
+  return request<CreationPerformanceResponse>(`/creation-performance${suffix}`, token, workspaceId);
 }
 
 export async function requestMediaAccountSync(

@@ -5352,6 +5352,15 @@ func TestVariantPublishBatchQueuesManualTargetsAndReplaysIdempotently(t *testing
 	if confirmRec.Code != http.StatusOK {
 		t.Fatalf("confirm status=%d body=%s", confirmRec.Code, confirmRec.Body.String())
 	}
+	repeatConfirmReq := httptest.NewRequest(http.MethodPost, "/api/publish-jobs/"+manualJobID+"/confirm", bytes.NewBufferString(`{"externalUrl":"https://example.com/published-variant"}`))
+	repeatConfirmReq.Header.Set("Authorization", "Bearer demo-token")
+	repeatConfirmReq.Header.Set("X-Workspace-ID", "wks_personal")
+	repeatConfirmReq.Header.Set("Content-Type", "application/json")
+	repeatConfirmRec := httptest.NewRecorder()
+	router.ServeHTTP(repeatConfirmRec, repeatConfirmReq)
+	if repeatConfirmRec.Code != http.StatusOK {
+		t.Fatalf("repeat confirm status=%d body=%s", repeatConfirmRec.Code, repeatConfirmRec.Body.String())
+	}
 	handler.mu.RLock()
 	if len(handler.schedules) != initialScheduleCount+2 || len(handler.jobs) != initialJobCount+2 || len(handler.variantPublishBatches) != 1 {
 		t.Fatalf("materialized counts schedules=%d jobs=%d batches=%d", len(handler.schedules), len(handler.jobs), len(handler.variantPublishBatches))
@@ -5359,6 +5368,9 @@ func TestVariantPublishBatchQueuesManualTargetsAndReplaysIdempotently(t *testing
 	publishedVariant, publishedFound := contentVariantByID(handler.contentVariants, "wks_personal", "ctv_batch_image")
 	if !publishedFound || publishedVariant.Status != model.ContentVariantPublished {
 		t.Fatalf("manual confirmation variant=%#v found=%v", publishedVariant, publishedFound)
+	}
+	if len(handler.publishResults) != 1 || handler.publishResults[0].ID != publishResultID(manualJobID) || handler.publishResults[0].JobID != manualJobID {
+		t.Fatalf("manual confirmation result=%#v", handler.publishResults)
 	}
 	handler.mu.RUnlock()
 
