@@ -138,6 +138,7 @@ import type {
   Workspace,
   WorkspaceData,
 } from './types';
+import { emptyPerformanceInsightContext } from './generationTrace';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? '/api';
 
@@ -918,6 +919,7 @@ export async function generateContent(
       steps: [],
       warnings: [],
       retrievedKnowledgeIds: [],
+      performanceInsights: emptyPerformanceInsightContext(),
     },
   };
 }

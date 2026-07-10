@@ -199,16 +199,17 @@ type mediaAccountAuthActionRequest struct {
 }
 
 type generateContentRequest struct {
-	Keywords              []string `json:"keywords"`
-	KeywordPrompt         string   `json:"keywordPrompt"`
-	ContentType           string   `json:"contentType"`
-	KnowledgeBaseID       string   `json:"knowledgeBaseId"`
-	KnowledgeBaseIDs      []string `json:"knowledgeBaseIds"`
-	PublishFormatID       string   `json:"publishFormatId"`
-	PlatformID            string   `json:"platformId"`
-	MediaAccountID        string   `json:"mediaAccountId"`
-	SkillPackageVersionID string   `json:"skillPackageVersionId"`
-	KnowledgeScope        struct {
+	Keywords               []string `json:"keywords"`
+	KeywordPrompt          string   `json:"keywordPrompt"`
+	ContentType            string   `json:"contentType"`
+	KnowledgeBaseID        string   `json:"knowledgeBaseId"`
+	KnowledgeBaseIDs       []string `json:"knowledgeBaseIds"`
+	PublishFormatID        string   `json:"publishFormatId"`
+	PlatformID             string   `json:"platformId"`
+	MediaAccountID         string   `json:"mediaAccountId"`
+	SkillPackageVersionID  string   `json:"skillPackageVersionId"`
+	UsePerformanceInsights bool     `json:"usePerformanceInsights"`
+	KnowledgeScope         struct {
 		Mode             string   `json:"mode"`
 		KnowledgeBaseIDs []string `json:"knowledgeBaseIds"`
 	} `json:"knowledgeScope"`
@@ -300,20 +301,22 @@ const (
 )
 
 type contentGenerationInput struct {
-	Keywords              []string
-	KeywordPrompt         string
-	ContentType           string
-	KnowledgeBaseID       string
-	KnowledgeBaseIDs      []string
-	PublishFormatID       string
-	PlatformID            string
-	MediaAccountID        string
-	SkillPackageVersionID string
-	KnowledgeScopeMode    string
-	AttributionMetadata   map[string]any
-	CampaignContext       *ai.CampaignGenerationContext
-	ExecutionPlan         *ai.GenerationExecutionPlan
-	TraceObserver         func(ai.GenerationTraceStep)
+	Keywords                 []string
+	KeywordPrompt            string
+	ContentType              string
+	KnowledgeBaseID          string
+	KnowledgeBaseIDs         []string
+	PublishFormatID          string
+	PlatformID               string
+	MediaAccountID           string
+	SkillPackageVersionID    string
+	KnowledgeScopeMode       string
+	UsePerformanceInsights   bool
+	TrackPerformanceInsights bool
+	AttributionMetadata      map[string]any
+	CampaignContext          *ai.CampaignGenerationContext
+	ExecutionPlan            *ai.GenerationExecutionPlan
+	TraceObserver            func(ai.GenerationTraceStep)
 }
 
 type contentGenerationResult struct {
@@ -2329,16 +2332,18 @@ func (h *WorkspaceHandler) GenerateContent(c *gin.Context) {
 	}
 
 	result, generationErr := h.generateContentFromInput(c.Request.Context(), workspaceID, userID, contentGenerationInput{
-		Keywords:              req.Keywords,
-		KeywordPrompt:         req.KeywordPrompt,
-		ContentType:           req.ContentType,
-		KnowledgeBaseID:       req.KnowledgeBaseID,
-		KnowledgeBaseIDs:      effectiveGenerateKnowledgeBaseIDs(req),
-		PublishFormatID:       req.PublishFormatID,
-		PlatformID:            req.PlatformID,
-		MediaAccountID:        req.MediaAccountID,
-		SkillPackageVersionID: req.SkillPackageVersionID,
-		KnowledgeScopeMode:    req.KnowledgeScope.Mode,
+		Keywords:                 req.Keywords,
+		KeywordPrompt:            req.KeywordPrompt,
+		ContentType:              req.ContentType,
+		KnowledgeBaseID:          req.KnowledgeBaseID,
+		KnowledgeBaseIDs:         effectiveGenerateKnowledgeBaseIDs(req),
+		PublishFormatID:          req.PublishFormatID,
+		PlatformID:               req.PlatformID,
+		MediaAccountID:           req.MediaAccountID,
+		SkillPackageVersionID:    req.SkillPackageVersionID,
+		KnowledgeScopeMode:       req.KnowledgeScope.Mode,
+		UsePerformanceInsights:   req.UsePerformanceInsights,
+		TrackPerformanceInsights: true,
 	})
 	if generationErr != nil {
 		c.JSON(generationErr.status, gin.H{"error": generationErr.message})
@@ -2396,10 +2401,12 @@ func (h *WorkspaceHandler) CreateContentGenerationRun(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "generation run could not be created"})
 		return
 	}
+	acceptedTrace := generationTraceForPlan(executionPlan)
+	acceptedTrace.Performance = initialGenerationPerformanceInsights(req.UsePerformanceInsights, req.PlatformID, req.PublishFormatID, req.MediaAccountID, req.SkillPackageVersionID, now)
 	accepted := contentGenerationRunResponse{
 		RunID:     runID,
 		Status:    contentGenerationRunQueued,
-		Trace:     generationTraceForPlan(executionPlan),
+		Trace:     acceptedTrace,
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
@@ -2706,18 +2713,20 @@ func (h *WorkspaceHandler) executeContentGenerationRun(workspaceID string, runID
 	}
 	req := state.request
 	result, generationErr := h.generateContentFromInput(ctx, state.workspaceID, state.userID, contentGenerationInput{
-		Keywords:              req.Keywords,
-		KeywordPrompt:         req.KeywordPrompt,
-		ContentType:           req.ContentType,
-		KnowledgeBaseID:       req.KnowledgeBaseID,
-		KnowledgeBaseIDs:      effectiveGenerateKnowledgeBaseIDs(req),
-		PublishFormatID:       req.PublishFormatID,
-		PlatformID:            req.PlatformID,
-		MediaAccountID:        req.MediaAccountID,
-		SkillPackageVersionID: req.SkillPackageVersionID,
-		KnowledgeScopeMode:    req.KnowledgeScope.Mode,
-		AttributionMetadata:   map[string]any{"generationRunId": runID},
-		ExecutionPlan:         &state.executionPlan,
+		Keywords:                 req.Keywords,
+		KeywordPrompt:            req.KeywordPrompt,
+		ContentType:              req.ContentType,
+		KnowledgeBaseID:          req.KnowledgeBaseID,
+		KnowledgeBaseIDs:         effectiveGenerateKnowledgeBaseIDs(req),
+		PublishFormatID:          req.PublishFormatID,
+		PlatformID:               req.PlatformID,
+		MediaAccountID:           req.MediaAccountID,
+		SkillPackageVersionID:    req.SkillPackageVersionID,
+		KnowledgeScopeMode:       req.KnowledgeScope.Mode,
+		UsePerformanceInsights:   req.UsePerformanceInsights,
+		TrackPerformanceInsights: true,
+		AttributionMetadata:      map[string]any{"generationRunId": runID},
+		ExecutionPlan:            &state.executionPlan,
 		TraceObserver: func(step ai.GenerationTraceStep) {
 			if err := h.appendContentGenerationRunEvent(ctx, workspaceID, runID, contentGenerationRunEvent{
 				EventID:   newContentGenerationEventID(),
@@ -3144,6 +3153,20 @@ func (h *WorkspaceHandler) generateContentFromInput(ctx context.Context, workspa
 	} else {
 		chunks, retrievalWarnings = h.retrieveKnowledgeChunks(ctx, workspaceID, userID, knowledgeRetrievalBaseIDs, keywords, keywordPrompt, 8)
 	}
+	performanceContext := ai.PerformanceInsightContext{}
+	if input.TrackPerformanceInsights {
+		performanceContext = h.generationPerformanceInsights(
+			ctx,
+			workspaceID,
+			input.UsePerformanceInsights,
+			platformID,
+			publishFormat.ID,
+			attributedAccountID,
+			skillPackageVersionID,
+			knowledgeChunkIDs(chunks),
+			now,
+		)
+	}
 
 	// AI 行为边界：技能包只能在完成权益校验后作为系统侧补充合同注入，不能让租户请求直接覆盖发布格式、Schema 或事实边界。
 	aiReq := ai.GenerateRequest{
@@ -3165,6 +3188,7 @@ func (h *WorkspaceHandler) generateContentFromInput(ctx context.Context, workspa
 		PublishFormat:   publishFormat,
 		KnowledgeChunks: chunks,
 		Campaign:        input.CampaignContext,
+		Performance:     performanceContext,
 	}
 
 	provider := h.generationProvider()
@@ -3178,10 +3202,11 @@ func (h *WorkspaceHandler) generateContentFromInput(ctx context.Context, workspa
 		Pipeline:         pipeline,
 		Steps:            []ai.GenerationTraceStep{},
 		RetrievedIDs:     knowledgeChunkIDs(chunks),
+		Performance:      performanceContext,
 	}
 	recordFailedGeneration := func(generationError error) {
 		item := failedGenerationLog(now, workspaceID, userID, primaryKnowledgeBaseID, skillPackageVersionID, provider, skill, keywords, chunks, trace, generationError)
-		item.AttributionMetadata = nonNilMap(input.AttributionMetadata)
+		item.AttributionMetadata = generationPerformanceAttribution(nonNilMap(input.AttributionMetadata), input.TrackPerformanceInsights, performanceContext)
 		if errors.Is(ctx.Err(), context.Canceled) {
 			item.Status = "canceled"
 		}
@@ -3204,6 +3229,13 @@ func (h *WorkspaceHandler) generateContentFromInput(ctx context.Context, workspa
 	}
 	addStage := func(id, label string, stage ai.GenerationStageResponse) {
 		addStep(id, label, "succeeded", stage.Summary, stage.Details, stage.Warnings)
+	}
+	if input.TrackPerformanceInsights {
+		step := performanceInsightTraceStep(performanceContext)
+		trace.Steps = append(trace.Steps, step)
+		if input.TraceObserver != nil {
+			input.TraceObserver(step)
+		}
 	}
 
 	var analysis ai.GenerationStageResponse
@@ -3368,7 +3400,7 @@ func (h *WorkspaceHandler) generateContentFromInput(ctx context.Context, workspa
 		OutputTokens:          generationUsage.OutputTokens,
 		TotalTokens:           generationUsage.TotalTokens,
 		Status:                "succeeded",
-		AttributionMetadata:   nonNilMap(input.AttributionMetadata),
+		AttributionMetadata:   generationPerformanceAttribution(nonNilMap(input.AttributionMetadata), input.TrackPerformanceInsights, performanceContext),
 		CreatedAt:             now,
 	})
 	if generationUsage.TotalTokens > 0 {
@@ -7148,6 +7180,9 @@ func upsertGenerationTraceStep(trace ai.GenerationTrace, step ai.GenerationTrace
 	}
 	if trace.RetrievedIDs == nil {
 		trace.RetrievedIDs = []string{}
+	}
+	if step.PerformanceInsights != nil {
+		trace.Performance = *step.PerformanceInsights
 	}
 	for index, current := range trace.Steps {
 		if current.ID == step.ID {

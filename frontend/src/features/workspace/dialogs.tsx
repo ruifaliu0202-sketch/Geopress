@@ -13,6 +13,7 @@ import {
   DialogTitle,
   Divider,
   FormControl,
+  FormControlLabel,
   Grid,
   IconButton,
   InputLabel,
@@ -25,6 +26,7 @@ import {
   Paper,
   Select,
   Stack,
+  Switch,
   TextField,
   Tooltip,
   Typography,
@@ -62,6 +64,11 @@ import {
   streamPublishJobRunEvents,
   uploadKnowledgeAsset,
 } from '../../api';
+import {
+  normalizeGenerationTrace,
+  normalizeGenerationTraceStep,
+  normalizePerformanceInsightContext,
+} from '../../generationTrace';
 import { DialogBaseProps, FormDialog, InfoRow, SelectField, VIPFeatureButton } from '../../components/common';
 import { WorkflowDrawer } from '../../components/WorkflowDrawer';
 import type { WorkflowState, WorkflowStep, WorkflowStepStatus } from '../../components/workflowModel';
@@ -346,25 +353,19 @@ function ComposerMetaRow({ label, value }: { label: string; value: string }) {
   );
 }
 
-function normalizeGenerationTrace(trace?: GenerationTrace | null): GenerationTrace {
-  return {
-    subscriptionTier: trace?.subscriptionTier ?? '',
-    pipeline: trace?.pipeline ?? { inputAnalysis: false, contentPlan: false, qualityCheck: false, rewriteRounds: 0 },
-    steps: trace?.steps ?? [],
-    warnings: trace?.warnings ?? [],
-    retrievedKnowledgeIds: trace?.retrievedKnowledgeIds ?? [],
-  };
-}
-
 function upsertGenerationTraceStep(trace: GenerationTrace, step: GenerationTraceStep): GenerationTrace {
+  const normalizedStep = normalizeGenerationTraceStep(step);
   const steps = trace.steps ?? [];
-  const nextSteps = steps.some((item) => item.id === step.id)
-    ? steps.map((item) => (item.id === step.id ? step : item))
-    : [...steps, step];
+  const nextSteps = steps.some((item) => item.id === normalizedStep.id)
+    ? steps.map((item) => (item.id === normalizedStep.id ? normalizedStep : item))
+    : [...steps, normalizedStep];
   return {
     ...trace,
     steps: nextSteps,
     warnings: collectGenerationTraceWarnings(nextSteps),
+    performanceInsights: normalizedStep.performanceInsights
+      ? normalizePerformanceInsightContext(normalizedStep.performanceInsights)
+      : trace.performanceInsights,
   };
 }
 
@@ -2207,6 +2208,7 @@ function GenerateDialog({
   const [mediaAccountId, setMediaAccountId] = useState('');
   const [knowledgeScopeMode, setKnowledgeScopeMode] = useState<KnowledgeScopeMode>('auto');
   const [knowledgeBaseIds, setKnowledgeBaseIds] = useState<string[]>([]);
+  const [usePerformanceInsights, setUsePerformanceInsights] = useState(false);
   const [installedSkillPackages, setInstalledSkillPackages] = useState<InstalledSkillPackage[]>([]);
   const [skillPackageVersionId, setSkillPackageVersionId] = useState('');
   const [loadingSkillPackages, setLoadingSkillPackages] = useState(false);
@@ -2232,6 +2234,7 @@ function GenerateDialog({
       setMediaAccountId(defaultComposerAccountId(data, nextPlatformID));
       setKnowledgeScopeMode('auto');
       setKnowledgeBaseIds([]);
+      setUsePerformanceInsights(false);
       setError(null);
     }
   }, [data, props.open]);
@@ -2306,6 +2309,7 @@ function GenerateDialog({
         knowledgeBaseIds: knowledgeScopeMode === 'selected' ? knowledgeBaseIds : undefined,
         publishFormatId: selectedFormat?.publishFormatId ?? 'article',
         skillPackageVersionId: skillPackageVersionId || undefined,
+        usePerformanceInsights,
       };
       const payloadFingerprint = JSON.stringify(payload);
       const idempotencyKey =
@@ -2563,6 +2567,36 @@ function GenerateDialog({
                   )}
                 </ComposerSection>
 
+                <ComposerSection
+                  title="历史表现参考"
+                  helper="需要你主动启用；仅参考符合新鲜度和最小样本门槛的历史观察，不作因果判断，也不会覆盖知识、品牌或渠道约束。"
+                >
+                  <FormControlLabel
+                    control={
+                      <Switch
+                        checked={usePerformanceInsights}
+                        onChange={(event) => setUsePerformanceInsights(event.target.checked)}
+                        disabled={submitting}
+                        slotProps={{ input: { 'aria-label': '使用历史表现参考' } }}
+                      />
+                    }
+                    label={
+                      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={{ xs: 0.25, sm: 1 }} alignItems={{ xs: 'flex-start', sm: 'center' }}>
+                        <Typography variant="body2" fontWeight={700}>
+                          启用历史表现参考
+                        </Typography>
+                        <Chip
+                          label={usePerformanceInsights ? '已主动启用' : '默认关闭'}
+                          size="small"
+                          color={usePerformanceInsights ? 'success' : 'default'}
+                          variant="outlined"
+                        />
+                      </Stack>
+                    }
+                    sx={{ m: 0, alignItems: { xs: 'flex-start', sm: 'center' } }}
+                  />
+                </ComposerSection>
+
                 <ComposerSection title="关键词与素材" helper="可以输入逗号分隔关键词，也可以粘贴 Markdown 结构化提示。">
                   <TextField
                     label="关键词"
@@ -2594,6 +2628,7 @@ function GenerateDialog({
                     <ComposerMetaRow label="账号语境" value={selectedAccount?.name ?? '不指定账号'} />
                     <ComposerMetaRow label="知识库" value={selectedKnowledgeLabel} />
                     <ComposerMetaRow label="技能包" value={selectedSkillPackageLabel} />
+                    <ComposerMetaRow label="历史表现" value={usePerformanceInsights ? '参考符合门槛的观察' : '本次不参考'} />
                     <ComposerMetaRow label="关键词" value={summarizeKeywords(keywordItems)} />
                   </Stack>
                 </Paper>
@@ -2617,6 +2652,16 @@ function GenerateDialog({
                     </ListItem>
                     <ListItem disableGutters>
                       <ListItemText primary="上下文卡片" secondary="生成后会在 AI 思考抽屉中展示意图、证据、约束和缺失信息。" />
+                    </ListItem>
+                    <ListItem disableGutters>
+                      <ListItemText
+                        primary="表现参考"
+                        secondary={
+                          usePerformanceInsights
+                            ? '仅选择符合新鲜度和样本门槛的历史观察；最终决策与引用依据会记录在思考链路中'
+                            : '本次生成不使用历史表现观察'
+                        }
+                      />
                     </ListItem>
                     <ListItem disableGutters>
                       <ListItemText

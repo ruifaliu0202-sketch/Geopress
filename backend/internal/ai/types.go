@@ -12,11 +12,12 @@ import (
 )
 
 const (
-	ProviderMock         = "mock"
-	ProviderOpenAI       = "openai"
-	ProviderGemini       = "gemini"
-	PromptVersion        = "content-generation-v1"
-	VariantPromptVersion = "content-variant-generation-v1"
+	ProviderMock             = "mock"
+	ProviderOpenAI           = "openai"
+	ProviderGemini           = "gemini"
+	PromptVersion            = "content-generation-v1"
+	PerformancePromptVersion = "content-generation-v1-performance-v1"
+	VariantPromptVersion     = "content-variant-generation-v1"
 
 	CampaignPlanDraftPromptVersion              = "campaign-plan-draft-v1"
 	CampaignGoalBriefPromptVersion              = "campaign-goal-brief-v1"
@@ -29,6 +30,7 @@ const (
 
 	GenerationStageInputAnalysis = "input_analysis"
 	GenerationStageRetrieval     = "knowledge_retrieval"
+	GenerationStagePerformance   = "performance_feedback"
 	GenerationStagePlan          = "content_plan"
 	GenerationStageDraft         = "draft_generation"
 	GenerationStageQualityCheck  = "quality_check"
@@ -151,6 +153,70 @@ type GenerateRequest struct {
 	Campaign         *CampaignGenerationContext
 	MasterContent    *MasterContentContext
 	VariantTarget    *VariantTargetContext
+	Performance      PerformanceInsightContext
+}
+
+const PerformanceInsightContextVersion = "creation-performance-context-v1"
+
+const (
+	PerformanceInsightDecisionPending        = "pending"
+	PerformanceInsightDecisionDisabled       = "disabled"
+	PerformanceInsightDecisionNoEligibleData = "no_eligible_data"
+	PerformanceInsightDecisionSelected       = "selected"
+)
+
+type PerformanceInsightContext struct {
+	Requested             bool                       `json:"requested"`
+	Decision              string                     `json:"decision"`
+	Reason                string                     `json:"reason"`
+	ContextVersion        string                     `json:"contextVersion"`
+	GeneratedAt           time.Time                  `json:"generatedAt"`
+	Target                PerformanceInsightTarget   `json:"target"`
+	SelectedAggregateKeys []string                   `json:"selectedAggregateKeys"`
+	Signals               []PerformanceInsightSignal `json:"signals"`
+	Guidance              []string                   `json:"guidance"`
+	SerializedBytes       int                        `json:"serializedBytes"`
+}
+
+type PerformanceInsightTarget struct {
+	PlatformID            string   `json:"platformId"`
+	PublishFormatID       string   `json:"publishFormatId"`
+	MediaAccountID        string   `json:"mediaAccountId"`
+	SkillPackageVersionID string   `json:"skillPackageVersionId"`
+	KnowledgeEvidenceIDs  []string `json:"knowledgeEvidenceIds"`
+}
+
+type PerformanceInsightSignal struct {
+	Dimension          string                     `json:"dimension"`
+	Key                string                     `json:"key"`
+	Label              string                     `json:"label"`
+	SampleCount        int                        `json:"sampleCount"`
+	MeasuredCount      int                        `json:"measuredCount"`
+	MissingCount       int                        `json:"missingCount"`
+	StaleCount         int                        `json:"staleCount"`
+	FreshMeasuredCount int                        `json:"freshMeasuredCount"`
+	FreshnessStatus    string                     `json:"freshnessStatus"`
+	Confidence         string                     `json:"confidence"`
+	ComparisonEligible bool                       `json:"comparisonEligible"`
+	LatestCapturedAt   *time.Time                 `json:"latestCapturedAt,omitempty"`
+	Metrics            PerformanceInsightMetrics  `json:"metrics"`
+	Evidence           PerformanceInsightEvidence `json:"evidence"`
+}
+
+type PerformanceInsightMetrics struct {
+	AverageViewCount       float64 `json:"averageViewCount"`
+	AverageImpressionCount float64 `json:"averageImpressionCount"`
+	AverageEngagementCount float64 `json:"averageEngagementCount"`
+	EngagementPerView      float64 `json:"engagementPerView"`
+	AverageEngagementRate  float64 `json:"averageEngagementRate"`
+}
+
+type PerformanceInsightEvidence struct {
+	PublishJobIDs                 []string `json:"publishJobIds"`
+	MetricIDs                     []string `json:"metricIds"`
+	ContentVariantIDs             []string `json:"contentVariantIds"`
+	SourceGenerationRequestIDs    []string `json:"sourceGenerationRequestIds"`
+	RetrievedKnowledgeEvidenceIDs []string `json:"retrievedKnowledgeEvidenceIds"`
 }
 
 // MasterContentContext 是渠道变体生成时唯一可扩写的事实源；目标渠道只改变表达，不扩大事实边界。
@@ -509,20 +575,22 @@ type GenerationStageResponse struct {
 }
 
 type GenerationTrace struct {
-	SubscriptionTier string                 `json:"subscriptionTier"`
-	Pipeline         GenerationPipelinePlan `json:"pipeline"`
-	Steps            []GenerationTraceStep  `json:"steps"`
-	Warnings         []string               `json:"warnings"`
-	RetrievedIDs     []string               `json:"retrievedKnowledgeIds"`
+	SubscriptionTier string                    `json:"subscriptionTier"`
+	Pipeline         GenerationPipelinePlan    `json:"pipeline"`
+	Steps            []GenerationTraceStep     `json:"steps"`
+	Warnings         []string                  `json:"warnings"`
+	RetrievedIDs     []string                  `json:"retrievedKnowledgeIds"`
+	Performance      PerformanceInsightContext `json:"performanceInsights"`
 }
 
 type GenerationTraceStep struct {
-	ID       string   `json:"id"`
-	Label    string   `json:"label"`
-	Status   string   `json:"status"`
-	Summary  string   `json:"summary"`
-	Details  []string `json:"details"`
-	Warnings []string `json:"warnings"`
+	ID                  string                     `json:"id"`
+	Label               string                     `json:"label"`
+	Status              string                     `json:"status"`
+	Summary             string                     `json:"summary"`
+	Details             []string                   `json:"details"`
+	Warnings            []string                   `json:"warnings"`
+	PerformanceInsights *PerformanceInsightContext `json:"performanceInsights,omitempty"`
 }
 
 func (trace *GenerationTrace) AddStage(id, label string, stage GenerationStageResponse) {

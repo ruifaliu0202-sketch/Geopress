@@ -124,7 +124,7 @@ func (db *DB) CreationPerformanceEvidence(ctx context.Context, workspaceID strin
 }
 
 func scanCreationPerformanceEvidence(rows *sql.Rows, workspaceID string) (model.CreationPerformanceEvidence, error) {
-	var item model.CreationPerformanceEvidence
+	item := model.CreationPerformanceEvidence{WorkspaceID: workspaceID}
 	var retrievedKnowledgeIDs string
 	var metricCapturedAt sql.NullTime
 	var metricID string

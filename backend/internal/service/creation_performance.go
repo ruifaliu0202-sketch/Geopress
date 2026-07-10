@@ -128,6 +128,7 @@ func (CreationPerformanceService) EvidenceFromSnapshot(workspaceID string, query
 			lineage.MetricSnapshot = metricSnapshot(metric)
 		}
 		evidence = append(evidence, model.CreationPerformanceEvidence{
+			WorkspaceID:  workspaceID,
 			Lineage:      lineage,
 			Metric:       metricPointer,
 			VariantLabel: variant.Title,

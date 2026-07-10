@@ -1096,6 +1096,60 @@ export type GenerationPipelineSettings = {
   vip: GenerationPipelinePlan;
 };
 
+export type PerformanceInsightTarget = {
+  platformId: string;
+  publishFormatId: string;
+  mediaAccountId: string;
+  skillPackageVersionId: string;
+  knowledgeEvidenceIds: string[];
+};
+
+export type PerformanceInsightMetrics = {
+  averageViewCount: number;
+  averageImpressionCount: number;
+  averageEngagementCount: number;
+  engagementPerView: number;
+  averageEngagementRate: number;
+};
+
+export type PerformanceInsightEvidence = {
+  publishJobIds: string[];
+  metricIds: string[];
+  contentVariantIds: string[];
+  sourceGenerationRequestIds: string[];
+  retrievedKnowledgeEvidenceIds: string[];
+};
+
+export type PerformanceInsightSignal = {
+  dimension: string;
+  key: string;
+  label: string;
+  sampleCount: number;
+  measuredCount: number;
+  missingCount: number;
+  staleCount: number;
+  freshMeasuredCount: number;
+  freshnessStatus: string;
+  confidence: string;
+  comparisonEligible: boolean;
+  latestCapturedAt?: string;
+  metrics: PerformanceInsightMetrics;
+  evidence: PerformanceInsightEvidence;
+};
+
+export type PerformanceInsightContext = {
+  requested: boolean;
+  decision: 'pending' | 'disabled' | 'no_eligible_data' | 'selected' | string;
+  reason: string;
+  contextVersion: string;
+  generatedAt: string;
+  target: PerformanceInsightTarget;
+  selectedAggregateKeys: string[];
+  signals: PerformanceInsightSignal[];
+  guidance: string[];
+  serializedBytes: number;
+};
+
 export type GenerationTraceStep = {
   id: string;
   label: string;
@@ -1103,6 +1157,7 @@ export type GenerationTraceStep = {
   summary: string;
   details: string[];
   warnings: string[];
+  performanceInsights?: PerformanceInsightContext;
 };
 
 export type GenerationTrace = {
@@ -1111,6 +1166,7 @@ export type GenerationTrace = {
   steps: GenerationTraceStep[];
   warnings: string[];
   retrievedKnowledgeIds: string[];
+  performanceInsights: PerformanceInsightContext;
 };
 
 export type GenerateContentResponse = {
@@ -2217,6 +2273,7 @@ export type GenerateContentPayload = {
   publishFormatId?: string;
   mediaAccountId?: string;
   skillPackageVersionId?: string;
+  usePerformanceInsights: boolean;
 };
 
 export type CreateContentPayload = {

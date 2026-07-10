@@ -445,7 +445,7 @@ func (p *MockProvider) Generate(_ context.Context, req GenerateRequest) (Generat
 		Model:         p.Model(),
 		TokenUsage:    mockTokenUsage(prompt.User, body),
 		RetrievedIDs:  ids,
-		PromptVersion: PromptVersion,
+		PromptVersion: generationPromptVersion(req),
 		SkillID:       req.Skill.ID,
 		SkillVersion:  req.Skill.Version,
 	}, nil
@@ -594,7 +594,7 @@ func (p *MockProvider) RewriteGeneratedDraft(_ context.Context, req GenerateRequ
 		Model:         p.Model(),
 		TokenUsage:    mockTokenUsage(prompt.User, draft.Body),
 		RetrievedIDs:  knowledgeIDs(req.KnowledgeChunks),
-		PromptVersion: PromptVersion,
+		PromptVersion: generationPromptVersion(req),
 		SkillID:       req.Skill.ID,
 		SkillVersion:  req.Skill.Version,
 	}, nil

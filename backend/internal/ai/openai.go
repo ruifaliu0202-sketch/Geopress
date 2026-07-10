@@ -343,6 +343,9 @@ func generationPromptVersion(req GenerateRequest) string {
 	if req.MasterContent != nil {
 		return VariantPromptVersion
 	}
+	if req.Performance.Decision == PerformanceInsightDecisionSelected {
+		return PerformancePromptVersion
+	}
 	return PromptVersion
 }
 

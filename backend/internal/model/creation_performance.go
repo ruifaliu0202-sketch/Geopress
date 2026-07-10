@@ -117,6 +117,7 @@ type CreationPerformanceResponse struct {
 
 // CreationPerformanceEvidence is one succeeded publication with its latest metric snapshot.
 type CreationPerformanceEvidence struct {
+	WorkspaceID  string
 	Lineage      CreationPerformanceLineage
 	Metric       *ContentMetric
 	VariantLabel string
