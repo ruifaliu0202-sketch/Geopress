@@ -5067,6 +5067,138 @@ func TestGenerateContentTraceUsesVIPPipeline(t *testing.T) {
 	}
 }
 
+func TestContentVariantCreateListDetailAndIsolation(t *testing.T) {
+	router, handler := testWorkspaceRouterWithHandler()
+
+	listReq := httptest.NewRequest(http.MethodGet, "/api/contents/cnt_2001/variants", nil)
+	setWorkspaceHeaders(listReq)
+	listRec := httptest.NewRecorder()
+	router.ServeHTTP(listRec, listReq)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("empty variant list status = %d, body = %s", listRec.Code, listRec.Body.String())
+	}
+	var emptyList struct {
+		Items []model.ContentVariant `json:"items"`
+	}
+	if err := json.Unmarshal(listRec.Body.Bytes(), &emptyList); err != nil || emptyList.Items == nil || len(emptyList.Items) != 0 {
+		t.Fatalf("existing content should have an empty variant list: err=%v response=%#v", err, emptyList)
+	}
+
+	createBody := `{
+		"platformId":"plt_xiaohongshu",
+		"publishFormatId":"xiaohongshu_long_article",
+		"mediaAccountId":"acc_xhs_personal",
+		"title":"独立顾问内容飞轮渠道版",
+		"summary":"面向小红书渠道的内容飞轮摘要",
+		"body":"这是针对小红书长文渠道整理的正文，保留主草稿事实并调整表达结构。",
+		"keywords":["独立顾问","内容飞轮"],
+		"status":"ready",
+		"provenance":{"operatorNote":"人工渠道适配"}
+	}`
+	createReq := httptest.NewRequest(http.MethodPost, "/api/contents/cnt_2001/variants", bytes.NewBufferString(createBody))
+	setWorkspaceJSONHeaders(createReq)
+	createRec := httptest.NewRecorder()
+	router.ServeHTTP(createRec, createReq)
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("create variant status = %d, body = %s", createRec.Code, createRec.Body.String())
+	}
+	var created model.ContentVariant
+	if err := json.Unmarshal(createRec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("unmarshal created variant: %v", err)
+	}
+	if created.MasterContentID != "cnt_2001" || created.PlatformID != "plt_xiaohongshu" || created.PublishFormatID != ai.FormatXiaohongshuLongArticle || created.MediaAccountID != "acc_xhs_personal" {
+		t.Fatalf("unexpected variant target: %#v", created)
+	}
+	if created.Provenance["masterContentId"] != "cnt_2001" || created.Provenance["createdByUserId"] != "usr_demo" {
+		t.Fatalf("system provenance missing: %#v", created.Provenance)
+	}
+
+	listRec = httptest.NewRecorder()
+	listReq = httptest.NewRequest(http.MethodGet, "/api/contents/cnt_2001/variants", nil)
+	setWorkspaceHeaders(listReq)
+	router.ServeHTTP(listRec, listReq)
+	var listed struct {
+		Items []model.ContentVariant `json:"items"`
+	}
+	if listRec.Code != http.StatusOK || json.Unmarshal(listRec.Body.Bytes(), &listed) != nil || len(listed.Items) != 1 || listed.Items[0].ID != created.ID {
+		t.Fatalf("unexpected variant list: status=%d body=%s", listRec.Code, listRec.Body.String())
+	}
+
+	detailReq := httptest.NewRequest(http.MethodGet, "/api/content-variants/"+created.ID, nil)
+	setWorkspaceHeaders(detailReq)
+	detailRec := httptest.NewRecorder()
+	router.ServeHTTP(detailRec, detailReq)
+	if detailRec.Code != http.StatusOK {
+		t.Fatalf("variant detail status = %d, body = %s", detailRec.Code, detailRec.Body.String())
+	}
+
+	crossWorkspaceReq := httptest.NewRequest(http.MethodGet, "/api/content-variants/"+created.ID, nil)
+	crossWorkspaceReq.Header.Set("Authorization", "Bearer demo-token")
+	crossWorkspaceReq.Header.Set("X-Workspace-ID", "wks_acme")
+	crossWorkspaceRec := httptest.NewRecorder()
+	router.ServeHTTP(crossWorkspaceRec, crossWorkspaceReq)
+	if crossWorkspaceRec.Code != http.StatusNotFound {
+		t.Fatalf("cross-workspace detail status = %d, want %d", crossWorkspaceRec.Code, http.StatusNotFound)
+	}
+
+	duplicateReq := httptest.NewRequest(http.MethodPost, "/api/contents/cnt_2001/variants", bytes.NewBufferString(createBody))
+	setWorkspaceJSONHeaders(duplicateReq)
+	duplicateRec := httptest.NewRecorder()
+	router.ServeHTTP(duplicateRec, duplicateReq)
+	if duplicateRec.Code != http.StatusConflict {
+		t.Fatalf("duplicate target status = %d, want %d, body = %s", duplicateRec.Code, http.StatusConflict, duplicateRec.Body.String())
+	}
+
+	deleteReq := httptest.NewRequest(http.MethodDelete, "/api/media-accounts/acc_xhs_personal", nil)
+	setWorkspaceHeaders(deleteReq)
+	deleteRec := httptest.NewRecorder()
+	router.ServeHTTP(deleteRec, deleteReq)
+	if deleteRec.Code != http.StatusConflict || !strings.Contains(deleteRec.Body.String(), "content_variants=1") {
+		t.Fatalf("variant-linked account delete status=%d body=%s", deleteRec.Code, deleteRec.Body.String())
+	}
+
+	handler.mu.RLock()
+	master, masterFound := handler.contentByID("wks_personal", "cnt_2001")
+	handler.mu.RUnlock()
+	if !masterFound || master.Body != "这是一篇个人工作区示例内容。" {
+		t.Fatalf("variant creation mutated canonical content: %#v found=%v", master, masterFound)
+	}
+}
+
+func TestContentVariantRejectsTargetMismatches(t *testing.T) {
+	router, handler := testWorkspaceRouterWithHandler()
+	handler.mu.Lock()
+	handler.accounts = append(handler.accounts, model.MediaAccount{
+		ID: "acc_netease_personal", WorkspaceID: "wks_personal", PlatformID: "plt_netease", Name: "网易号测试账号", Status: "connected",
+	})
+	handler.mu.Unlock()
+
+	tests := []struct {
+		name       string
+		contentID  string
+		body       string
+		wantStatus int
+	}{
+		{name: "unknown master", contentID: "cnt_missing", body: `{"platformId":"plt_xiaohongshu","publishFormatId":"xiaohongshu_long_article","title":"标题","summary":"摘要","body":"正文","keywords":["关键词"]}`, wantStatus: http.StatusNotFound},
+		{name: "cross workspace master", contentID: "cnt_1001", body: `{"platformId":"plt_xiaohongshu","publishFormatId":"xiaohongshu_long_article","title":"标题","summary":"摘要","body":"正文","keywords":["关键词"]}`, wantStatus: http.StatusNotFound},
+		{name: "format required", contentID: "cnt_2001", body: `{"platformId":"plt_xiaohongshu","title":"标题","summary":"摘要","body":"正文","keywords":["关键词"]}`, wantStatus: http.StatusBadRequest},
+		{name: "account platform mismatch", contentID: "cnt_2001", body: `{"platformId":"plt_xiaohongshu","publishFormatId":"xiaohongshu_long_article","mediaAccountId":"acc_netease_personal","title":"标题","summary":"摘要","body":"正文","keywords":["关键词"]}`, wantStatus: http.StatusBadRequest},
+		{name: "format platform mismatch", contentID: "cnt_2001", body: `{"platformId":"plt_netease","publishFormatId":"xiaohongshu_long_article","title":"标题","summary":"摘要","body":"正文","keywords":["关键词"]}`, wantStatus: http.StatusBadRequest},
+		{name: "copy not channel ready", contentID: "cnt_2001", body: `{"platformId":"plt_xiaohongshu","publishFormatId":"xiaohongshu_long_article","title":"标题","body":"正文","keywords":["关键词"]}`, wantStatus: http.StatusBadRequest},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/api/contents/"+test.contentID+"/variants", bytes.NewBufferString(test.body))
+			setWorkspaceJSONHeaders(req)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != test.wantStatus {
+				t.Fatalf("status = %d, want %d, body = %s", rec.Code, test.wantStatus, rec.Body.String())
+			}
+		})
+	}
+}
+
 func TestContentGenerationRunAcceptanceUsesEffectiveSubscriptionPlan(t *testing.T) {
 	tests := []struct {
 		name        string

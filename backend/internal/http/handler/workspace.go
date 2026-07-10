@@ -29,6 +29,7 @@ import (
 	publishing "geopress/backend/internal/integration/publisher"
 	"geopress/backend/internal/integration/xiaohongshu"
 	"geopress/backend/internal/model"
+	"geopress/backend/internal/service"
 	"geopress/backend/internal/systemconfig"
 
 	"github.com/gin-gonic/gin"
@@ -54,6 +55,7 @@ type WorkspaceHandler struct {
 	platforms                    []model.MediaPlatform
 	accounts                     []model.MediaAccount
 	contents                     []model.Content
+	contentVariants              []model.ContentVariant
 	contentMetrics               []model.ContentMetric
 	schedules                    []model.PublishSchedule
 	jobs                         []model.PublishJob
@@ -96,6 +98,7 @@ type WorkspaceHandler struct {
 	agencyClientRelations        []model.AgencyClientRelation
 	reportPackages               []model.ReportPackage
 	strategyRecommendations      []model.StrategyRecommendation
+	contentVariantService        service.ContentVariantService
 	userSessions                 map[string]string
 	browserLogin                 xiaohongshu.BrowserLoginService
 	interactiveLoginForPlatform  func(platformType string) (interactiveLoginService, bool)
@@ -1019,6 +1022,9 @@ func (h *WorkspaceHandler) Register(router gin.IRouter, auth gin.HandlerFunc) {
 	protected.POST("/media-accounts/:accountId/auth/actions", h.MediaAccountAuthAction)
 	protected.GET("/contents", h.ListContents)
 	protected.POST("/contents", h.CreateContent)
+	protected.GET("/contents/:contentId/variants", h.ListContentVariants)
+	protected.POST("/contents/:contentId/variants", h.CreateContentVariant)
+	protected.GET("/content-variants/:variantId", h.GetContentVariant)
 	protected.POST("/contents/generation-runs", h.CreateContentGenerationRun)
 	protected.GET("/contents/generation-runs/:runId", h.GetContentGenerationRun)
 	protected.GET("/contents/generation-runs/:runId/events", h.StreamContentGenerationRunEvents)
@@ -4811,6 +4817,7 @@ func (h *WorkspaceHandler) loadDatabaseSnapshot(ctx context.Context) bool {
 	h.platforms = snapshot.Platforms
 	h.accounts = snapshot.Accounts
 	h.contents = snapshot.Contents
+	h.contentVariants = snapshot.ContentVariants
 	h.schedules = snapshot.Schedules
 	h.jobs = snapshot.Jobs
 	h.generations = snapshot.Generations
@@ -5684,6 +5691,15 @@ func (h *WorkspaceHandler) mediaAccountDeleteBlockers(ctx context.Context, works
 	}
 	if count := countPublishJobsForMediaAccount(h.jobs, workspaceID, accountID); count > 0 {
 		blockers = append(blockers, fmt.Sprintf("publish_jobs=%d", count))
+	}
+	variantCount := 0
+	for _, item := range h.contentVariants {
+		if item.WorkspaceID == workspaceID && item.MediaAccountID == accountID {
+			variantCount++
+		}
+	}
+	if variantCount > 0 {
+		blockers = append(blockers, fmt.Sprintf("content_variants=%d", variantCount))
 	}
 	return blockers, nil
 }

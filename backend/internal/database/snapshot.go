@@ -29,6 +29,7 @@ type Snapshot struct {
 	Platforms                 []model.MediaPlatform
 	Accounts                  []model.MediaAccount
 	Contents                  []model.Content
+	ContentVariants           []model.ContentVariant
 	Schedules                 []model.PublishSchedule
 	Jobs                      []model.PublishJob
 	Generations               []model.GenerationRequest
@@ -117,6 +118,9 @@ func (db *DB) LoadSnapshot(ctx context.Context) (Snapshot, error) {
 		return Snapshot{}, err
 	}
 	if snapshot.Contents, err = db.loadContents(ctx); err != nil {
+		return Snapshot{}, err
+	}
+	if snapshot.ContentVariants, err = db.loadContentVariants(ctx); err != nil {
 		return Snapshot{}, err
 	}
 	if snapshot.Schedules, err = db.loadPublishSchedules(ctx); err != nil {

@@ -578,12 +578,14 @@ func (db *DB) MediaAccountDeleteBlockers(ctx context.Context, workspaceID string
 	var publishSchedules int
 	var publishJobs int
 	var publishResults int
+	var contentVariants int
 	if err := db.conn.QueryRowContext(ctx, `
 		SELECT
 			(SELECT COUNT(*) FROM publish_schedules WHERE workspace_id = $1 AND media_account_id = $2),
 			(SELECT COUNT(*) FROM publish_jobs WHERE workspace_id = $1 AND media_account_id = $2),
-			(SELECT COUNT(*) FROM publish_results WHERE workspace_id = $1 AND media_account_id = $2)
-	`, workspaceID, accountID).Scan(&publishSchedules, &publishJobs, &publishResults); err != nil {
+			(SELECT COUNT(*) FROM publish_results WHERE workspace_id = $1 AND media_account_id = $2),
+			(SELECT COUNT(*) FROM content_variants WHERE workspace_id = $1 AND media_account_id = $2)
+	`, workspaceID, accountID).Scan(&publishSchedules, &publishJobs, &publishResults, &contentVariants); err != nil {
 		return nil, err
 	}
 
@@ -596,6 +598,9 @@ func (db *DB) MediaAccountDeleteBlockers(ctx context.Context, workspaceID string
 	}
 	if publishResults > 0 {
 		blockers = append(blockers, fmt.Sprintf("publish_results=%d", publishResults))
+	}
+	if contentVariants > 0 {
+		blockers = append(blockers, fmt.Sprintf("content_variants=%d", contentVariants))
 	}
 	return blockers, nil
 }
@@ -626,15 +631,17 @@ func (db *DB) DeleteMediaAccount(ctx context.Context, workspaceID string, accoun
 	var publishSchedules int
 	var publishJobs int
 	var publishResults int
+	var contentVariants int
 	if err = tx.QueryRowContext(ctx, `
 		SELECT
 			(SELECT COUNT(*) FROM publish_schedules WHERE workspace_id = $1 AND media_account_id = $2),
 			(SELECT COUNT(*) FROM publish_jobs WHERE workspace_id = $1 AND media_account_id = $2),
-			(SELECT COUNT(*) FROM publish_results WHERE workspace_id = $1 AND media_account_id = $2)
-	`, workspaceID, accountID).Scan(&publishSchedules, &publishJobs, &publishResults); err != nil {
+			(SELECT COUNT(*) FROM publish_results WHERE workspace_id = $1 AND media_account_id = $2),
+			(SELECT COUNT(*) FROM content_variants WHERE workspace_id = $1 AND media_account_id = $2)
+	`, workspaceID, accountID).Scan(&publishSchedules, &publishJobs, &publishResults, &contentVariants); err != nil {
 		return false, err
 	}
-	if publishSchedules > 0 || publishJobs > 0 || publishResults > 0 {
+	if publishSchedules > 0 || publishJobs > 0 || publishResults > 0 || contentVariants > 0 {
 		return false, ErrMediaAccountDeleteBlocked
 	}
 

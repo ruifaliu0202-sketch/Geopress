@@ -634,6 +634,38 @@ type Content struct {
 	UpdatedAt                time.Time      `json:"updatedAt"`
 }
 
+type ContentVariantStatus string
+
+const (
+	ContentVariantDraft     ContentVariantStatus = "draft"
+	ContentVariantReview    ContentVariantStatus = "review"
+	ContentVariantReady     ContentVariantStatus = "ready"
+	ContentVariantScheduled ContentVariantStatus = "scheduled"
+	ContentVariantPublished ContentVariantStatus = "published"
+	ContentVariantFailed    ContentVariantStatus = "failed"
+	ContentVariantArchived  ContentVariantStatus = "archived"
+)
+
+type ContentVariant struct {
+	ID                  string               `json:"id"`
+	WorkspaceID         string               `json:"workspaceId"`
+	MasterContentID     string               `json:"masterContentId"`
+	PlatformID          string               `json:"platformId"`
+	PublishFormatID     string               `json:"publishFormatId"`
+	MediaAccountID      string               `json:"mediaAccountId"`
+	Title               string               `json:"title"`
+	Summary             string               `json:"summary"`
+	Body                string               `json:"body"`
+	Keywords            []string             `json:"keywords"`
+	Status              ContentVariantStatus `json:"status"`
+	Source              string               `json:"source"`
+	GenerationRequestID string               `json:"generationRequestId"`
+	GenerationRunID     string               `json:"generationRunId"`
+	Provenance          map[string]any       `json:"provenance"`
+	CreatedAt           time.Time            `json:"createdAt"`
+	UpdatedAt           time.Time            `json:"updatedAt"`
+}
+
 type GenerationRequest struct {
 	ID                    string         `json:"id"`
 	WorkspaceID           string         `json:"workspaceId"`
