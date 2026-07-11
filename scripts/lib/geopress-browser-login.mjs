@@ -2,6 +2,8 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { resolveBrowserUserAgent } from './geopress-browser-runtime.mjs';
+
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 
 export async function runBrowserLogin(config) {
@@ -13,6 +15,10 @@ export async function runBrowserLogin(config) {
   const qrSelector = args['qr-selector'] || config.qrSelector || 'canvas,img,svg';
   const qrWaitMs = Number(args['qr-wait-ms'] || config.qrWaitMs || 15000);
   const chromePath = args['chrome-path'] || undefined;
+  const userAgent = resolveBrowserUserAgent({
+    commandLineUserAgent: args['user-agent'],
+    platformUserAgent: config.userAgent,
+  });
   const stateFile = args['state-file'] ? path.resolve(args['state-file']) : path.join(profileDir, 'geopress-login-state.json');
   const leaseFile = args['lease-file'] ? path.resolve(args['lease-file']) : path.join(profileDir, 'geopress-login-lease.json');
   const watchTimeoutMs = Number(args['watch-timeout-ms'] || 5 * 60 * 1000);
@@ -31,6 +37,7 @@ export async function runBrowserLogin(config) {
     headless,
     viewport: { width: 1280, height: 900 },
     locale: 'zh-CN',
+    userAgent,
     args: chromiumArgs,
   });
 

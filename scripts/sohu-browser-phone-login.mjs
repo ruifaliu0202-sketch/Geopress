@@ -4,6 +4,8 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { resolveBrowserUserAgent } from './lib/geopress-browser-runtime.mjs';
+
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 
 const args = parseArgs(process.argv.slice(2));
@@ -19,10 +21,10 @@ const debugDir = args['debug-dir'] ? path.resolve(args['debug-dir']) : path.join
 const watchTimeoutMs = Number(args['watch-timeout-ms'] || 10 * 60 * 1000);
 const pollMs = Number(args['poll-ms'] || 800);
 const headless = !['0', 'false', 'no'].includes(String(process.env.GEOPRESS_BROWSER_HEADLESS || 'true').toLowerCase());
-const sohuUserAgent =
-  args['user-agent'] ||
-  process.env.GEOPRESS_SOHU_USER_AGENT ||
-  'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.7827.102 Safari/537.36';
+const userAgent = resolveBrowserUserAgent({
+  commandLineUserAgent: args['user-agent'],
+  platformUserAgent: process.env.GEOPRESS_SOHU_USER_AGENT,
+});
 
 if (action !== 'watch' && action !== 'status') {
   throw new Error(`Unsupported action: ${action}`);
@@ -50,7 +52,7 @@ try {
     headless,
     viewport: { width: 1280, height: 900 },
     locale: 'zh-CN',
-    userAgent: sohuUserAgent,
+    userAgent,
     args: chromiumArgs,
   });
 } catch (error) {

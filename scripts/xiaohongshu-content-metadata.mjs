@@ -4,6 +4,12 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import {
+  browserActionPolicyOptions,
+  createBrowserActionPolicy,
+} from './lib/geopress-browser-action-policy.mjs';
+import { resolveBrowserUserAgent } from './lib/geopress-browser-runtime.mjs';
+
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const args = parseArgs(process.argv.slice(2));
 const profileDir = path.resolve(required(args, 'profile-dir'));
@@ -13,6 +19,7 @@ const title = (args.title || '').trim();
 const contentId = (args['content-id'] || '').trim();
 const publishJobId = (args['publish-job-id'] || '').trim();
 const chromePath = args['chrome-path'] || process.env.GEOPRESS_CHROME_PATH || undefined;
+const userAgent = resolveBrowserUserAgent({ commandLineUserAgent: args['user-agent'] });
 const outputFile = args.output ? path.resolve(args.output) : '';
 const debugDir = args['debug-dir'] ? path.resolve(args['debug-dir']) : '';
 const timeoutMs = Number(args['timeout-ms'] || 60000);
@@ -26,6 +33,7 @@ if (['1', 'true', 'yes'].includes(String(process.env.GEOPRESS_CHROMIUM_NO_SANDBO
 }
 
 let context;
+let actionPolicy;
 try {
   const playwright = await importPlaywright();
   await mkdir(profileDir, { recursive: true });
@@ -39,10 +47,12 @@ try {
     headless,
     viewport: { width: 1440, height: 960 },
     locale: 'zh-CN',
+    userAgent,
     args: chromiumArgs,
   });
 
   const page = context.pages()[0] ?? (await context.newPage());
+  actionPolicy = createBrowserActionPolicy(page, browserActionPolicyOptions({ args }));
   const result = await collectContentMetadata(page);
   await writeResult(result);
   process.stdout.write(`${JSON.stringify(result)}\n`);
@@ -62,6 +72,7 @@ try {
     publishJobId,
     capturedAt: new Date().toISOString(),
     error: error instanceof Error ? error.message : String(error),
+    diagnostics: { interactionPolicy: actionPolicy?.diagnostics() },
   };
   await writeResult(result).catch(() => undefined);
   process.stderr.write(`${JSON.stringify(result)}\n`);
@@ -74,7 +85,12 @@ async function collectContentMetadata(page) {
   const networkCapture = createNetworkCapture(page);
   await page.goto(noteManagerUrl, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
   await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => undefined);
-  await page.waitForTimeout(settleMs);
+  await actionPolicy.settle({
+    settleMs: 0,
+    waitForDOM: true,
+    domStableMs: Math.min(Math.max(settleMs, 0), 1000),
+    domStableTimeoutMs: Math.min(timeoutMs, Math.max(settleMs + 3000, 3000)),
+  });
 
   const loginState = await getLoginState(page);
   if (!loginState.loggedIn) {
@@ -150,7 +166,7 @@ async function findFromCapturedAndDirectRequests(page, networkCapture) {
   // 小红书后台接口对直接 fetch 的风控较敏感；这里的请求只作为补充诊断，主路径仍是页面自然触发。
   for (const tab of [0, 1, 2, 3]) {
     const url = `https://creator.xiaohongshu.com/api/galaxy/v2/creator/note/user/posted?tab=${tab}&page=0`;
-    const response = await fetchInPage(page, url);
+    const response = await actionPolicy.run('request.note_list', () => fetchInPage(page, url), { settleMs: 0 });
     if (response.parsed?.success) {
       const match = noteFromListResponse(response.parsed, {
         dataSource: 'browser_context_request_note_list',
@@ -166,7 +182,7 @@ async function findFromCapturedAndDirectRequests(page, networkCapture) {
 
 async function requestNoteBaseDetail(page) {
   const url = `https://creator.xiaohongshu.com/api/galaxy/creator/datacenter/note/base?note_id=${encodeURIComponent(externalContentId)}`;
-  const response = await fetchInPage(page, url);
+  const response = await actionPolicy.run('request.note_base', () => fetchInPage(page, url), { settleMs: 0 });
   if (!response.parsed?.success || !response.parsed?.data) {
     return null;
   }
@@ -186,7 +202,7 @@ async function requestNoteBaseDetail(page) {
 
 async function requestNoteDetail(page) {
   const url = `https://creator.xiaohongshu.com/api/galaxy/creator/data/note_detail_new?note_id=${encodeURIComponent(externalContentId)}`;
-  const response = await fetchInPage(page, url);
+  const response = await actionPolicy.run('request.note_detail', () => fetchInPage(page, url), { settleMs: 0 });
   if (!response.parsed?.success || !response.parsed?.data) {
     return null;
   }
@@ -216,11 +232,16 @@ async function searchByTitle(page, networkCapture) {
   }
 
   for (const keyword of keywords) {
-    await input.fill('').catch(() => undefined);
-    await input.fill(keyword);
-    await page.keyboard.press('Enter');
+    await actionPolicy.run('fill.search_clear', () => input.fill(''), { settleMs: 0 }).catch(() => undefined);
+    await actionPolicy.run('fill.search_keyword', () => input.fill(keyword));
+    await actionPolicy.run('press.search_submit', () => page.keyboard.press('Enter'), { waitForDOM: true });
     await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => undefined);
-    await page.waitForTimeout(settleMs);
+    await actionPolicy.settle({
+      settleMs: 0,
+      waitForDOM: true,
+      domStableMs: Math.min(Math.max(settleMs, 0), 1000),
+      domStableTimeoutMs: Math.max(settleMs + 3000, 3000),
+    });
     const events = await networkCapture.flush(1500);
     const match = noteFromEvents(events);
     if (match) {
@@ -257,6 +278,7 @@ async function finalizeResult(page, networkCapture, partial) {
       screenshotPath,
       eventCount: events.length,
       relevantEvents: events.slice(-30).map(summarizeEvent),
+      interactionPolicy: actionPolicy?.diagnostics(),
     },
   };
   if (debugDir) {

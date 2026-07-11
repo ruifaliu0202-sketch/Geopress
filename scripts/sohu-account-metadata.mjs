@@ -4,6 +4,8 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { resolveBrowserUserAgent } from './lib/geopress-browser-runtime.mjs';
+
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const args = parseArgs(process.argv.slice(2));
 const profileDir = path.resolve(required(args, 'profile-dir'));
@@ -14,10 +16,10 @@ const debugDir = args['debug-dir'] ? path.resolve(args['debug-dir']) : '';
 const timeoutMs = Number(args['timeout-ms'] || 45000);
 const settleMs = Number(args['settle-ms'] || 3000);
 const headless = !['0', 'false', 'no'].includes(String(process.env.GEOPRESS_BROWSER_HEADLESS || 'true').toLowerCase());
-const sohuUserAgent =
-  args['user-agent'] ||
-  process.env.GEOPRESS_SOHU_USER_AGENT ||
-  'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.7827.102 Safari/537.36';
+const userAgent = resolveBrowserUserAgent({
+  commandLineUserAgent: args['user-agent'],
+  platformUserAgent: process.env.GEOPRESS_SOHU_USER_AGENT,
+});
 const chromiumArgs = ['--disable-blink-features=AutomationControlled'];
 if (['1', 'true', 'yes'].includes(String(process.env.GEOPRESS_CHROMIUM_NO_SANDBOX || '').toLowerCase())) {
   chromiumArgs.push('--no-sandbox', '--disable-setuid-sandbox');
@@ -41,7 +43,7 @@ try {
     headless,
     viewport: { width: 1440, height: 1000 },
     locale: 'zh-CN',
-    userAgent: sohuUserAgent,
+    userAgent,
     args: chromiumArgs,
   });
 

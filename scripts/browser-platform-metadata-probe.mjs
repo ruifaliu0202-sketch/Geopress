@@ -4,6 +4,8 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { resolveBrowserUserAgent } from './lib/geopress-browser-runtime.mjs';
+
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const args = parseArgs(process.argv.slice(2));
 const platform = required(args, 'platform');
@@ -12,7 +14,10 @@ const startUrl = required(args, 'url');
 const debugDir = path.resolve(args['debug-dir'] || path.join(scriptDir, '..', 'runtime', `${platform}-metadata-probe`));
 const outputFile = path.resolve(args.output || path.join(debugDir, 'probe-result.json'));
 const chromePath = args['chrome-path'] || undefined;
-const userAgent = args['user-agent'] || defaultUserAgent(platform);
+const userAgent = resolveBrowserUserAgent({
+  commandLineUserAgent: args['user-agent'],
+  platformUserAgent: platformUserAgent(platform),
+});
 const headless = !['0', 'false', 'no'].includes(String(process.env.GEOPRESS_BROWSER_HEADLESS || 'true').toLowerCase());
 const settleMs = Number(args['settle-ms'] || 2500);
 const maxNavClicks = Number(args['max-nav-clicks'] || 8);
@@ -420,9 +425,9 @@ function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function defaultUserAgent(value) {
+function platformUserAgent(value) {
   if (value === 'sohu') {
-    return process.env.GEOPRESS_SOHU_USER_AGENT || 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.7827.102 Safari/537.36';
+    return process.env.GEOPRESS_SOHU_USER_AGENT;
   }
   return undefined;
 }

@@ -4,6 +4,8 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { resolveBrowserUserAgent } from './lib/geopress-browser-runtime.mjs';
+
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const args = parseArgs(process.argv.slice(2));
 const action = required(args, 'action');
@@ -12,6 +14,7 @@ const profileDir = path.resolve(required(args, 'profile-dir'));
 const loginUrl = args['login-url'] || 'https://creator.xiaohongshu.com/login';
 const qrSelector = args['qr-selector'] || 'canvas,img';
 const chromePath = args['chrome-path'] || undefined;
+const userAgent = resolveBrowserUserAgent({ commandLineUserAgent: args['user-agent'] });
 const stateFile = args['state-file'] ? path.resolve(args['state-file']) : path.join(profileDir, 'geopress-login-state.json');
 const watchTimeoutMs = Number(args['watch-timeout-ms'] || 5 * 60 * 1000);
 const pollMs = Number(args['poll-ms'] || 1000);
@@ -29,6 +32,7 @@ const context = await playwright.chromium.launchPersistentContext(profileDir, {
   headless,
   viewport: { width: 1280, height: 900 },
   locale: 'zh-CN',
+  userAgent,
   args: chromiumArgs,
 });
 

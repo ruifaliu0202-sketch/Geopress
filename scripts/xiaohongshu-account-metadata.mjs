@@ -4,11 +4,18 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import {
+  browserActionPolicyOptions,
+  createBrowserActionPolicy,
+} from './lib/geopress-browser-action-policy.mjs';
+import { resolveBrowserUserAgent } from './lib/geopress-browser-runtime.mjs';
+
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const args = parseArgs(process.argv.slice(2));
 const profileDir = path.resolve(required(args, 'profile-dir'));
 const metadataUrl = args['metadata-url'] || 'https://creator.xiaohongshu.com/new/home';
 const chromePath = args['chrome-path'] || undefined;
+const userAgent = resolveBrowserUserAgent({ commandLineUserAgent: args['user-agent'] });
 const outputFile = args.output ? path.resolve(args.output) : '';
 const debugDir = args['debug-dir'] ? path.resolve(args['debug-dir']) : '';
 const timeoutMs = Number(args['timeout-ms'] || 45000);
@@ -31,6 +38,7 @@ const selectors = {
 };
 
 let context;
+let actionPolicy;
 try {
   const playwright = await importPlaywright();
   await mkdir(profileDir, { recursive: true });
@@ -39,10 +47,12 @@ try {
     headless,
     viewport: { width: 1440, height: 960 },
     locale: 'zh-CN',
+    userAgent,
     args: chromiumArgs,
   });
 
   const page = context.pages()[0] ?? (await context.newPage());
+  actionPolicy = createBrowserActionPolicy(page, browserActionPolicyOptions({ args }));
   const result = await collectMetadata(page);
   await writeResult(result);
   process.stdout.write(`${JSON.stringify(result)}\n`);
@@ -58,6 +68,7 @@ try {
     metadataUrl,
     capturedAt: new Date().toISOString(),
     error: error instanceof Error ? error.message : String(error),
+    diagnostics: { interactionPolicy: actionPolicy?.diagnostics() },
   };
   await writeResult(result).catch(() => undefined);
   process.stderr.write(`${JSON.stringify(result)}\n`);
@@ -69,7 +80,12 @@ try {
 async function collectMetadata(page) {
   await page.goto(metadataUrl, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
   await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => undefined);
-  await page.waitForTimeout(settleMs);
+  await actionPolicy.settle({
+    settleMs: 0,
+    waitForDOM: true,
+    domStableMs: Math.min(Math.max(settleMs, 0), 1000),
+    domStableTimeoutMs: Math.min(timeoutMs, Math.max(settleMs + 3000, 3000)),
+  });
 
   const loginState = await getLoginState(page);
   if (!loginState.loggedIn) {
@@ -84,8 +100,7 @@ async function collectMetadata(page) {
       capturedAt: new Date().toISOString(),
       loginState,
     };
-    await writeDebug(page, result);
-    return result;
+    return finalizeAccountResult(page, result);
   }
 
   const hasAccountCard = await page.locator(selectors.profileBase).first().isVisible({ timeout: timeoutMs }).catch(() => false);
@@ -102,8 +117,7 @@ async function collectMetadata(page) {
       selectors,
       loginState,
     };
-    await writeDebug(page, result);
-    return result;
+    return finalizeAccountResult(page, result);
   }
 
   const payload = await page.evaluate((fixedSelectors) => {
@@ -208,8 +222,19 @@ async function collectMetadata(page) {
     loginState,
     metadata: payload,
   };
-  await writeDebug(page, result);
-  return result;
+  return finalizeAccountResult(page, result);
+}
+
+async function finalizeAccountResult(page, result) {
+  const finalized = {
+    ...result,
+    diagnostics: {
+      ...(result.diagnostics || {}),
+      interactionPolicy: actionPolicy?.diagnostics(),
+    },
+  };
+  await writeDebug(page, finalized);
+  return finalized;
 }
 
 async function getLoginState(page) {

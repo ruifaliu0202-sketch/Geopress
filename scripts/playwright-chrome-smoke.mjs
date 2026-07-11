@@ -4,10 +4,13 @@ import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { resolveBrowserUserAgent } from './lib/geopress-browser-runtime.mjs';
+
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(scriptDir, '..');
 const args = parseArgs(process.argv.slice(2));
 const chromePath = args['chrome-path'] || process.env.GEOPRESS_CHROME_PATH || undefined;
+const userAgent = resolveBrowserUserAgent({ commandLineUserAgent: args['user-agent'] });
 const profileDir = path.resolve(args['profile-dir'] || path.join(projectRoot, 'runtime', 'playwright-chrome-smoke-profile'));
 const screenshotDir = path.resolve(args['screenshot-dir'] || path.join(projectRoot, 'runtime'));
 const url = args.url || smokeTestDataURL();
@@ -29,6 +32,7 @@ const context = await playwright.chromium.launchPersistentContext(profileDir, {
   headless,
   viewport: { width: 1280, height: 800 },
   locale: 'zh-CN',
+  userAgent,
   args: chromiumArgs,
 });
 

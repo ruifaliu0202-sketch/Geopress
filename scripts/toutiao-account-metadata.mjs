@@ -4,11 +4,14 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { resolveBrowserUserAgent } from './lib/geopress-browser-runtime.mjs';
+
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const args = parseArgs(process.argv.slice(2));
 const profileDir = path.resolve(required(args, 'profile-dir'));
 const metadataUrl = args['metadata-url'] || 'https://mp.toutiao.com/profile_v4/';
 const chromePath = args['chrome-path'] || undefined;
+const userAgent = resolveBrowserUserAgent({ commandLineUserAgent: args['user-agent'] });
 const outputFile = args.output ? path.resolve(args.output) : '';
 const debugDir = args['debug-dir'] ? path.resolve(args['debug-dir']) : '';
 const timeoutMs = Number(args['timeout-ms'] || 45000);
@@ -34,6 +37,7 @@ try {
     headless,
     viewport: { width: 1440, height: 960 },
     locale: 'zh-CN',
+    userAgent,
     args: chromiumArgs,
   });
 

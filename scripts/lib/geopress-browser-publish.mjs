@@ -2,6 +2,8 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { resolveBrowserUserAgent } from './geopress-browser-runtime.mjs';
+
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 
 export async function runBrowserPublish(config) {
@@ -14,8 +16,11 @@ export async function runBrowserPublish(config) {
   const publishUrl = args['publish-url'] || config.publishUrl;
   const screenshotDir = path.resolve(args['screenshot-dir'] || path.join(scriptDir, '..', '..', 'runtime'));
   const headless = !['0', 'false', 'no'].includes(String(process.env.GEOPRESS_BROWSER_HEADLESS || 'true').toLowerCase());
-const userAgent = args['user-agent'] || config.userAgent || undefined;
-const chromiumArgs = ['--disable-blink-features=AutomationControlled'];
+  const userAgent = resolveBrowserUserAgent({
+    commandLineUserAgent: args['user-agent'],
+    platformUserAgent: config.userAgent,
+  });
+  const chromiumArgs = ['--disable-blink-features=AutomationControlled'];
   if (['1', 'true', 'yes'].includes(String(process.env.GEOPRESS_CHROMIUM_NO_SANDBOX || '').toLowerCase())) {
     chromiumArgs.push('--no-sandbox', '--disable-setuid-sandbox');
   }

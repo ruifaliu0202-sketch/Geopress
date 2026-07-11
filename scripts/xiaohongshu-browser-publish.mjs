@@ -4,6 +4,12 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import {
+  browserActionPolicyOptions,
+  createBrowserActionPolicy,
+} from './lib/geopress-browser-action-policy.mjs';
+import { resolveBrowserUserAgent } from './lib/geopress-browser-runtime.mjs';
+
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const args = parseArgs(process.argv.slice(2));
 const profileDir = path.resolve(required(args, 'profile-dir'));
@@ -12,6 +18,7 @@ const body = required(args, 'body').trim();
 const publishMode = args['publish-mode'] || 'long_article';
 const platformPayload = parsePlatformPayload(required(args, 'platform-payload-json'));
 const chromePath = args['chrome-path'] || undefined;
+const userAgent = resolveBrowserUserAgent({ commandLineUserAgent: args['user-agent'] });
 const headless = !['0', 'false', 'no'].includes(String(process.env.GEOPRESS_BROWSER_HEADLESS || 'true').toLowerCase());
 const publishUrl = args['publish-url'] || 'https://creator.xiaohongshu.com/publish/publish?from=homepage&target=article';
 const screenshotDir = path.resolve(args['screenshot-dir'] || path.join(scriptDir, '..', 'runtime'));
@@ -73,6 +80,7 @@ const context = await playwright.chromium.launchPersistentContext(profileDir, {
   headless,
   viewport: { width: 1440, height: 1000 },
   locale: 'zh-CN',
+  userAgent,
   args: chromiumArgs,
 });
 emitEvent('load_browser_profile', 'succeeded', '已加载小红书浏览器登录态', {
@@ -80,8 +88,10 @@ emitEvent('load_browser_profile', 'succeeded', '已加载小红书浏览器登�
 });
 
 let page;
+let actionPolicy;
 try {
   page = context.pages()[0] ?? (await context.newPage());
+  actionPolicy = createBrowserActionPolicy(page, browserActionPolicyOptions({ args }));
   const networkCapture = createNetworkCapture(page);
   const publishOutcome = await publishLongArticle(page);
   await page.waitForTimeout(3000);
@@ -103,6 +113,7 @@ try {
       publishIdentity,
       networkCapturePath,
       networkCandidates: publishIdentity.candidates,
+      interactionPolicy: actionPolicy.diagnostics(),
     },
   });
 } catch (error) {
@@ -122,6 +133,7 @@ try {
         stage: error.stage,
         errorCode: error.errorCode,
         details: error.details,
+        interactionPolicy: actionPolicy?.diagnostics(),
       },
     });
   } else {
@@ -136,6 +148,7 @@ async function publishLongArticle(page) {
   emitEvent('open_editor', 'running', '正在打开小红书长文发布入口', { publishUrl });
   await page.goto(publishUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
   await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => undefined);
+  await actionPolicy.settle({ settleMs: 0, waitForDOM: true });
   emitEvent('open_editor', 'succeeded', '已打开小红书创作后台', {}, { pageUrl: page.url() });
 
   await ensureLoggedIn(page);
@@ -180,7 +193,7 @@ async function openLongArticleEditor(page) {
   }
   if (await visibleCount(page.getByText('新的创作', { exact: true })) > 0) {
     await clickExactText(page, '新的创作');
-    await page.waitForTimeout(2500);
+    await page.locator('textarea[placeholder="输入标题"]').first().waitFor({ state: 'visible', timeout: 15000 }).catch(() => undefined);
   }
   if (await visibleCount(page.locator('textarea[placeholder="输入标题"]')) === 0) {
     emitEvent('open_editor', 'failed', '小红书长文编辑器未打开', {}, { pageUrl: page.url() }, 'editor_not_found');
@@ -194,11 +207,10 @@ async function fillLongArticleEditor(page) {
     titleLength: Array.from(title).length,
     bodyLength: Array.from(body).length,
   });
-  await page.locator('textarea[placeholder="输入标题"]').first().fill(title);
+  await policyFill(page.locator('textarea[placeholder="输入标题"]').first(), title, 'fill.long_article_title');
   const editor = page.locator('[contenteditable="true"]').first();
   await editor.waitFor({ state: 'visible', timeout: 15000 });
-  await editor.fill(body);
-  await page.waitForTimeout(800);
+  await policyFill(editor, body, 'fill.long_article_body', { waitForDOM: true });
   emitEvent('fill_content', 'succeeded', '小红书长文标题和正文已填写');
 }
 
@@ -215,15 +227,14 @@ async function fillFinalSettings(page) {
   });
   const titleInput = page.locator('input[placeholder*="标题"]').first();
   await titleInput.waitFor({ state: 'visible', timeout: 15000 });
-  await titleInput.fill(platformPayload.noteTitle);
+  await policyFill(titleInput, platformPayload.noteTitle, 'fill.note_title');
 
   const editor = await firstVisibleLocator(page.locator('[contenteditable="true"]'));
   if (!editor) {
     emitEvent('fill_final_content', 'failed', '未找到小红书最终笔记描述输入框', {}, { pageUrl: page.url() }, 'final_caption_editor_not_found');
     throw new Error('Xiaohongshu final caption editor was not found');
   }
-  await editor.fill(buildFinalCaption(platformPayload.caption, platformPayload.topics));
-  await page.waitForTimeout(800);
+  await policyFill(editor, buildFinalCaption(platformPayload.caption, platformPayload.topics), 'fill.note_caption', { waitForDOM: true });
   emitEvent('fill_final_content', 'succeeded', '小红书最终笔记标题和描述已填写');
 }
 
@@ -246,8 +257,7 @@ async function applyTemplateIntent(page) {
       }
       await locator.scrollIntoViewIfNeeded();
       await locator.waitFor({ state: 'visible', timeout: 3000 });
-      await locator.click();
-      await page.waitForTimeout(500);
+      await policyClick(locator, 'click.template', { waitForDOM: true });
       emitEvent('select_template', 'succeeded', `已选择小红书模板：${name}`, { intent, selectedTemplate: name });
       return;
     } catch (error) {
@@ -343,15 +353,14 @@ async function applyContentDeclaration(page) {
       if (!declarationOption) {
         throw new Error(`Visible text was not found: ${declarationText}`);
       }
-      await declarationOption.hover();
+      await actionPolicy.run('hover.content_declaration', () => declarationOption.hover(), { settleMs: 0 });
       if (!await waitForVisibleExactText(page, contentSourceText[declaration.source], 1500)) {
-        await declarationOption.click();
+        await policyClick(declarationOption, 'click.content_declaration', { waitForDOM: true });
       }
       await clickExactText(page, contentSourceText[declaration.source], 5000);
     } else {
       await clickExactText(page, declarationText, 5000);
     }
-    await page.waitForTimeout(500);
     emitEvent('apply_content_declaration', 'succeeded', '小红书内容类型声明已应用', {
       declarationType: declaration.type,
       source: declaration.source || '',
@@ -379,7 +388,6 @@ async function applyVisibility(page) {
     if (currentText !== targetText) {
       await clickExactText(page, currentText, 5000);
       await clickExactText(page, targetText, 5000);
-      await page.waitForTimeout(400);
     }
     emitEvent('apply_visibility', 'succeeded', `小红书可见范围已设置为：${targetText}`, { visibility, targetText });
   } catch (error) {
@@ -441,7 +449,7 @@ async function applyPermissions(page) {
 async function clickPublish(page) {
   emitEvent('submit_publish', 'running', '正在提交小红书长文发布');
   const beforeURL = page.url();
-  await page.keyboard.press('Escape').catch(() => undefined);
+  await actionPolicy.run('press.escape', () => page.keyboard.press('Escape'), { settleMs: 0 }).catch(() => undefined);
   await page.evaluate(() => {
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
@@ -453,7 +461,7 @@ async function clickPublish(page) {
     if (publishPage) publishPage.scrollTop = publishPage.scrollHeight;
     window.scrollTo(0, document.body.scrollHeight);
   });
-  await page.waitForTimeout(1000);
+  await actionPolicy.settle({ settleMs: 0, waitForDOM: true, domStableMs: 350, domStableTimeoutMs: 3000 });
 
   const publishAction = await findPublishAction(page);
   if (!publishAction) {
@@ -463,7 +471,7 @@ async function clickPublish(page) {
     throw new Error('Xiaohongshu final publish action was not found');
   }
   const clickTarget = publishAction.target;
-  await publishAction.locator.click();
+  await policyClick(publishAction.locator, 'click.publish', { waitForDOM: true });
   await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => undefined);
   const outcome = await waitForPublishOutcome(page, beforeURL, clickTarget);
   emitEvent('submit_publish', outcome.status === 'submitted_pending_verification' ? 'manual_required' : 'succeeded', outcome.message, {
@@ -694,7 +702,15 @@ async function clickExactText(page, text, timeout = 15000) {
   if (!locator) {
     throw new Error(`Visible text was not found: ${text}`);
   }
-  await locator.click();
+  await policyClick(locator, 'click.exact_text', { waitForDOM: true });
+}
+
+async function policyClick(locator, actionName, options = {}) {
+  return actionPolicy.click(actionName, locator, options);
+}
+
+async function policyFill(locator, value, actionName, options = {}) {
+  return actionPolicy.run(actionName, () => locator.fill(value), options);
 }
 
 async function waitForVisibleExactText(page, text, timeout) {
@@ -782,7 +798,7 @@ async function setLabeledSwitch(page, label, desired) {
       if (await checkbox.isDisabled().catch(() => false)) {
         throw new Error(`${label} switch is disabled`);
       }
-      await checkbox.setChecked(desired, { force: true });
+      await actionPolicy.run('set.checkbox', () => checkbox.setChecked(desired, { force: true }), { waitForDOM: true });
       if (await checkbox.isChecked().catch(() => null) !== desired) {
         throw new Error(`${label} switch did not retain requested value`);
       }
@@ -798,7 +814,7 @@ async function setLabeledSwitch(page, label, desired) {
       if (await roleSwitch.getAttribute('aria-disabled') === 'true') {
         throw new Error(`${label} switch is disabled`);
       }
-      await roleSwitch.click();
+      await policyClick(roleSwitch, 'click.switch', { waitForDOM: true });
       const changed = (await roleSwitch.getAttribute('aria-checked')) === 'true';
       if (changed !== desired) {
         throw new Error(`${label} switch did not retain requested value`);
@@ -820,7 +836,7 @@ async function fillCoverAuthorName(page, value) {
   for (const candidates of directCandidates) {
     const editable = await firstVisibleLocator(candidates);
     if (editable) {
-      await editable.fill(value);
+      await policyFill(editable, value, 'fill.cover_author');
       return;
     }
   }
@@ -831,7 +847,7 @@ async function fillCoverAuthorName(page, value) {
   }
   const editableAncestor = placeholder.locator('xpath=ancestor-or-self::*[@contenteditable="true" or self::input or self::textarea][1]');
   if (await editableAncestor.count().catch(() => 0)) {
-    await editableAncestor.fill(value);
+    await policyFill(editableAncestor, value, 'fill.cover_author');
     return;
   }
   throw new Error('cover author editable control was not found');

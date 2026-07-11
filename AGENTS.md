@@ -442,6 +442,12 @@ Relevant environment variables:
 - Embedding provider/model/dimensions/key are currently configured through the platform admin AI configuration and persisted in `system_settings`/`system_secrets`. The runtime supports `mock`, `openai`, and `gemini` embedding providers; environment variables only seed the generation provider path unless config loading is extended.
 - `GEOPRESS_NODE_BIN`: Node.js binary used by browser Playwright workers.
 - `GEOPRESS_CHROME_PATH`: Chromium/Chrome executable used by the Playwright worker.
+- `GEOPRESS_BROWSER_USER_AGENT`: override the default desktop Chrome user agent used by all Playwright browser contexts. Individual worker `--user-agent` values take precedence.
+- `GEOPRESS_BROWSER_MIN_ACTION_INTERVAL_MS`: minimum interval between Xiaohongshu publisher/collector actions; defaults to `350` ms.
+- `GEOPRESS_BROWSER_ACTION_WINDOW_MS`: rolling action-rate window for Xiaohongshu publisher/collector actions; defaults to `5000` ms.
+- `GEOPRESS_BROWSER_MAX_ACTIONS_PER_WINDOW`: maximum Xiaohongshu publisher/collector actions in one rolling window; defaults to `8`.
+- Xiaohongshu action cadence entropy is diagnostic only. It reports uniform or highly variable runtime timing but must not generate cursor paths, random delays, or bypass platform challenges. Each worker also accepts matching `--min-action-interval-ms`, `--action-window-ms`, and `--max-actions-per-window` overrides.
+- Xiaohongshu publish clicks use a shared preflight pipeline: wait for visibility, scroll into view, reject disabled or geometry-less targets, wait for DOM stability, then use the normal Playwright click. Preflight diagnostics store counts only and never retain element coordinates.
 - `GEOPRESS_XHS_BROWSER_LOGIN_SCRIPT`: override path for the Xiaohongshu browser login script.
 - `GEOPRESS_XHS_ACCOUNT_METADATA_SCRIPT`: override path for the Xiaohongshu account metadata script.
 - `GEOPRESS_XHS_METADATA_TIMEOUT_SECONDS`: Xiaohongshu account metadata collector timeout.
@@ -458,7 +464,7 @@ Relevant environment variables:
 - `GEOPRESS_SOHU_BROWSER_LOGIN_SCRIPT`, `GEOPRESS_SOHU_BROWSER_PUBLISH_SCRIPT`: override Sohu/搜狐号 Playwright worker scripts.
 - `GEOPRESS_SOHU_ACCOUNT_METADATA_SCRIPT`: override path for the Sohu/搜狐号 account metadata script.
 - `GEOPRESS_SOHU_METADATA_TIMEOUT_SECONDS`: Sohu/搜狐号 account metadata collector timeout.
-- `GEOPRESS_SOHU_USER_AGENT`: override the Sohu browser user agent. The default pins a full Chrome version because Sohu CDN may return HTML 403 for generic `Chrome/<major>.0.0.0` user agents, causing Chrome ORB to block JS/CSS and show a blank login page.
+- `GEOPRESS_SOHU_USER_AGENT`: override the Sohu browser user agent ahead of the global browser UA. The project default pins a full Chrome version because Sohu CDN may return HTML 403 for generic `Chrome/<major>.0.0.0` user agents, causing Chrome ORB to block JS/CSS and show a blank login page.
 - `GEOPRESS_BROWSER_HEADLESS`: set to `false` for visible local Playwright debugging.
 - `GEOPRESS_CHROMIUM_NO_SANDBOX`: set to `true` only when the runtime requires no-sandbox Chromium launch flags.
 
