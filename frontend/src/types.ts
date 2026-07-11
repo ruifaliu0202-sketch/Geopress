@@ -1326,6 +1326,9 @@ export type PublishJob = {
   externalUrl: string;
   lastMessage: string;
   attributionMetadata: Record<string, unknown>;
+  packageSnapshot?: PreparedPost | Record<string, unknown> | null;
+  packageVersion?: number;
+  packageDigest?: string;
 };
 
 export type PublishBatchTarget = {
@@ -1960,6 +1963,40 @@ export type PreparedPostCopyBlock = {
   value: string;
 };
 
+export type XiaohongshuTemplateIntent = 'auto' | 'minimal' | 'literary' | 'structured' | 'notebook' | 'visual';
+
+export type XiaohongshuContentDeclarationType =
+  | 'none'
+  | 'fictional_entertainment'
+  | 'ai_generated'
+  | 'marketing'
+  | 'content_source';
+
+export type XiaohongshuContentSource = 'self_created' | 'reposted';
+
+export type XiaohongshuVisibility = 'public' | 'private' | 'mutual';
+
+export type XiaohongshuPlatformPayload = {
+  noteTitle: string;
+  caption: string;
+  topics: string[];
+  templateIntent: XiaohongshuTemplateIntent;
+  cover: {
+    showAuthor: boolean;
+    authorName: string;
+    showReadingInfo: boolean;
+  };
+  contentDeclaration: {
+    type: XiaohongshuContentDeclarationType;
+    source?: XiaohongshuContentSource;
+  };
+  visibility: XiaohongshuVisibility;
+  allowRemix: boolean;
+  allowCopy: boolean;
+};
+
+export type PreparedPostPlatformPayload = XiaohongshuPlatformPayload | Record<string, unknown>;
+
 export type PreparedPost = {
   mode: string;
   platformType: string;
@@ -1974,6 +2011,7 @@ export type PreparedPost = {
   warnings: string[];
   characterCount: number;
   preparedAt: string;
+  platformPayload?: PreparedPostPlatformPayload;
 };
 
 export type PublishResult = {
@@ -2520,9 +2558,22 @@ export type PreparePublishPayload = {
 };
 
 export type PreparePublishResponse = {
-  job: PublishJob;
+  job?: PublishJob;
   preparedPost: PreparedPost;
   publishResult?: PublishResult;
+};
+
+export type CreatePublishJobPayload = {
+  contentId: string;
+  mediaAccountId: string;
+  preparedPost: PreparedPost;
+  scheduledAt?: string;
+};
+
+export type CreatePublishJobResponse = {
+  job: PublishJob;
+  schedule?: PublishSchedule;
+  preparedPost: PreparedPost;
 };
 
 export type ConfirmPublishPayload = {

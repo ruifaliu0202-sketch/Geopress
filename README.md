@@ -53,6 +53,13 @@ npm run dev
 
 默认监听 `http://localhost:5173`，并通过 Vite proxy 转发 `/api` 到 `http://localhost:18080`。如需改代理目标，可设置 `VITE_API_PROXY_TARGET`。
 
+## 发布 API 契约
+
+- `POST /api/publish/prepare` 只生成无副作用的发布预览，不创建 job、schedule，也不更新内容状态。
+- `POST /api/publish-jobs` 在用户确认后创建发布任务并冻结发布包；传入未来的 `scheduledAt` 时，同时创建一次性系统发布计划。
+- `POST /api/publish-jobs/:jobId/run` 和 `POST /api/publish-jobs/:jobId/runs` 只执行任务中已冻结的发布包，请求体不能覆盖快照。
+- `POST /api/publish-jobs/:jobId/confirm` 用于人工发布完成后的结果确认。
+
 ## 原生环境部署
 
 推荐的非 Docker 部署方式是构建一个单体 Go 服务：前端 `frontend/dist` 会被复制到 `backend/internal/web/dist` 并内嵌进后端 binary。运行时同一个进程同时提供前端页面和 `/api`。

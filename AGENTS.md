@@ -299,6 +299,7 @@ Main workspace APIs:
 - `GET|POST /api/publish-schedules`
 - `GET /api/publish-jobs`
 - `POST /api/publish/prepare`
+- `POST /api/publish-jobs`
 - `POST /api/publish-jobs/:jobId/run`
 - `POST /api/publish-jobs/:jobId/runs`
 - `GET /api/publish-runs/:runId`
@@ -542,9 +543,10 @@ Platform-specific login notes:
 - Xiaohongshu browser publish execution is represented by `internal/integration/xiaohongshu.BrowserLongArticlePublisher` and `scripts/xiaohongshu-browser-publish.mjs`.
 - The workspace console can prepare a platform-specific publish package from a content item and a connected media account.
 - Prepared posts contain title, body, hashtags or platform keywords where applicable, copy blocks, checklist, warnings, character count, and prepared time.
-- `POST /api/publish/prepare` creates a manual publish job and optionally runs it immediately.
-- `POST /api/publish-jobs/:jobId/run` executes the current publisher path and records the returned external URL when available.
-- `POST /api/publish-jobs/:jobId/runs` creates a durable `publish_job_runs` attempt and starts asynchronous browser publishing.
+- `POST /api/publish/prepare` only creates a side-effect-free preview. It does not create a job or schedule and does not update content state.
+- `POST /api/publish-jobs` confirms the preview, freezes the complete publish package snapshot, and optionally creates a one-time system schedule when `scheduledAt` is provided.
+- `POST /api/publish-jobs/:jobId/run` executes only the frozen job snapshot and records the returned external URL when available.
+- `POST /api/publish-jobs/:jobId/runs` creates a durable `publish_job_runs` attempt from the frozen snapshot and starts asynchronous browser publishing.
 - `GET /api/publish-runs/:runId` returns the current run, including terminal status, prepared post, publish result, and error message.
 - `GET /api/publish-runs/:runId/events` streams Server-Sent Events for all persisted run node events, then continues with live events until the run reaches a terminal state.
 - `POST /api/publish-jobs/:jobId/confirm` lets an operator paste a manually published URL and mark the job/content as published.

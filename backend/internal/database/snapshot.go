@@ -1065,7 +1065,8 @@ func (db *DB) loadPublishSchedules(ctx context.Context) ([]model.PublishSchedule
 func (db *DB) loadPublishJobs(ctx context.Context) ([]model.PublishJob, error) {
 	rows, err := db.conn.QueryContext(ctx, `
 		SELECT id, workspace_id, COALESCE(schedule_id, ''), COALESCE(content_id, ''), COALESCE(content_variant_id, ''),
-		       COALESCE(variant_publish_batch_id, ''), media_account_id, status, scheduled_at, external_url, last_message, attribution_metadata::text
+		       COALESCE(variant_publish_batch_id, ''), media_account_id, status, scheduled_at, external_url, last_message,
+		       attribution_metadata::text, package_snapshot::text, package_version, package_digest
 		FROM publish_jobs
 		ORDER BY scheduled_at DESC, id ASC
 	`)
@@ -1076,14 +1077,10 @@ func (db *DB) loadPublishJobs(ctx context.Context) ([]model.PublishJob, error) {
 
 	items := []model.PublishJob{}
 	for rows.Next() {
-		var item model.PublishJob
-		var status string
-		var attributionMetadata string
-		if err := rows.Scan(&item.ID, &item.WorkspaceID, &item.ScheduleID, &item.ContentID, &item.ContentVariantID, &item.VariantPublishBatchID, &item.MediaAccountID, &status, &item.ScheduledAt, &item.ExternalURL, &item.LastMessage, &attributionMetadata); err != nil {
+		item, err := scanPublishJob(rows)
+		if err != nil {
 			return nil, err
 		}
-		item.Status = model.PublishJobStatus(status)
-		item.AttributionMetadata = decodeAnyMap(attributionMetadata)
 		items = append(items, item)
 	}
 	return items, rows.Err()
@@ -2198,12 +2195,17 @@ func (db *DB) SavePublishJob(ctx context.Context, item model.PublishJob) error {
 	if err != nil {
 		return err
 	}
+	packageSnapshot, err := jsonText(nonNilAnyMap(item.PackageSnapshot))
+	if err != nil {
+		return err
+	}
 	_, err = db.conn.ExecContext(ctx, `
 		INSERT INTO publish_jobs (
 			id, workspace_id, schedule_id, content_id, content_variant_id, variant_publish_batch_id,
-			media_account_id, status, scheduled_at, external_url, idempotency_key, last_message, attribution_metadata, created_at, updated_at
+			media_account_id, status, scheduled_at, external_url, idempotency_key, last_message, attribution_metadata,
+			package_snapshot, package_version, package_digest, created_at, updated_at
 		)
-		VALUES ($1, $2, nullif($3, ''), nullif($4, ''), nullif($5, ''), nullif($6, ''), $7, $8, $9, $10, $11, $12, $13::jsonb, $14, $15)
+		VALUES ($1, $2, nullif($3, ''), nullif($4, ''), nullif($5, ''), nullif($6, ''), $7, $8, $9, $10, $11, $12, $13::jsonb, $14::jsonb, $15, $16, $17, $18)
 		ON CONFLICT (id) DO UPDATE SET
 			schedule_id = EXCLUDED.schedule_id,
 			content_id = EXCLUDED.content_id,
@@ -2215,8 +2217,13 @@ func (db *DB) SavePublishJob(ctx context.Context, item model.PublishJob) error {
 			external_url = EXCLUDED.external_url,
 			last_message = EXCLUDED.last_message,
 			attribution_metadata = EXCLUDED.attribution_metadata,
-			updated_at = EXCLUDED.updated_at
-	`, item.ID, item.WorkspaceID, item.ScheduleID, item.ContentID, item.ContentVariantID, item.VariantPublishBatchID, item.MediaAccountID, item.Status, scheduledAt, item.ExternalURL, item.ID, item.LastMessage, attributionMetadata, scheduledAt, time.Now().UTC())
+			package_snapshot = EXCLUDED.package_snapshot,
+			package_version = EXCLUDED.package_version,
+			package_digest = EXCLUDED.package_digest,
+		updated_at = EXCLUDED.updated_at
+	`, item.ID, item.WorkspaceID, item.ScheduleID, item.ContentID, item.ContentVariantID, item.VariantPublishBatchID,
+		item.MediaAccountID, item.Status, scheduledAt, item.ExternalURL, item.ID, item.LastMessage, attributionMetadata,
+		packageSnapshot, item.PackageVersion, item.PackageDigest, scheduledAt, time.Now().UTC())
 	return err
 }
 
@@ -2235,6 +2242,30 @@ func (db *DB) SavePublishScheduleWithJob(ctx context.Context, schedule model.Pub
 		return err
 	}
 	if err = savePublishJobTx(ctx, tx, job); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (db *DB) SavePublishScheduleWithJobAndContent(ctx context.Context, schedule model.PublishSchedule, job model.PublishJob, content model.Content) error {
+	if db == nil || db.conn == nil {
+		return nil
+	}
+	tx, err := db.conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+	// 用户确认定时发布后，计划、冻结发布包和内容状态必须在同一事务内生效。
+	if err = savePublishScheduleTx(ctx, tx, schedule); err != nil {
+		return err
+	}
+	if err = savePublishJobTx(ctx, tx, job); err != nil {
+		return err
+	}
+	if err = saveContentTx(ctx, tx, content); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -2514,12 +2545,17 @@ func savePublishJobTx(ctx context.Context, tx *sql.Tx, item model.PublishJob) er
 	if err != nil {
 		return err
 	}
+	packageSnapshot, err := jsonText(nonNilAnyMap(item.PackageSnapshot))
+	if err != nil {
+		return err
+	}
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO publish_jobs (
 			id, workspace_id, schedule_id, content_id, content_variant_id, variant_publish_batch_id,
-			media_account_id, status, scheduled_at, external_url, idempotency_key, last_message, attribution_metadata, created_at, updated_at
+			media_account_id, status, scheduled_at, external_url, idempotency_key, last_message, attribution_metadata,
+			package_snapshot, package_version, package_digest, created_at, updated_at
 		)
-		VALUES ($1, $2, nullif($3, ''), nullif($4, ''), nullif($5, ''), nullif($6, ''), $7, $8, $9, $10, $11, $12, $13::jsonb, $14, $15)
+		VALUES ($1, $2, nullif($3, ''), nullif($4, ''), nullif($5, ''), nullif($6, ''), $7, $8, $9, $10, $11, $12, $13::jsonb, $14::jsonb, $15, $16, $17, $18)
 		ON CONFLICT (id) DO UPDATE SET
 			schedule_id = EXCLUDED.schedule_id,
 			content_id = EXCLUDED.content_id,
@@ -2531,8 +2567,13 @@ func savePublishJobTx(ctx context.Context, tx *sql.Tx, item model.PublishJob) er
 			external_url = EXCLUDED.external_url,
 			last_message = EXCLUDED.last_message,
 			attribution_metadata = EXCLUDED.attribution_metadata,
-			updated_at = EXCLUDED.updated_at
-	`, item.ID, item.WorkspaceID, item.ScheduleID, item.ContentID, item.ContentVariantID, item.VariantPublishBatchID, item.MediaAccountID, item.Status, scheduledAt, item.ExternalURL, item.ID, item.LastMessage, attributionMetadata, scheduledAt, time.Now().UTC())
+			package_snapshot = EXCLUDED.package_snapshot,
+			package_version = EXCLUDED.package_version,
+			package_digest = EXCLUDED.package_digest,
+		updated_at = EXCLUDED.updated_at
+	`, item.ID, item.WorkspaceID, item.ScheduleID, item.ContentID, item.ContentVariantID, item.VariantPublishBatchID,
+		item.MediaAccountID, item.Status, scheduledAt, item.ExternalURL, item.ID, item.LastMessage, attributionMetadata,
+		packageSnapshot, item.PackageVersion, item.PackageDigest, scheduledAt, time.Now().UTC())
 	return err
 }
 
@@ -2542,6 +2583,36 @@ type publishRunSQLExecer interface {
 
 type publishRunRowScanner interface {
 	Scan(dest ...any) error
+}
+
+func scanPublishJob(row publishRunRowScanner) (model.PublishJob, error) {
+	var item model.PublishJob
+	var status string
+	var attributionMetadata string
+	var packageSnapshot string
+	if err := row.Scan(
+		&item.ID,
+		&item.WorkspaceID,
+		&item.ScheduleID,
+		&item.ContentID,
+		&item.ContentVariantID,
+		&item.VariantPublishBatchID,
+		&item.MediaAccountID,
+		&status,
+		&item.ScheduledAt,
+		&item.ExternalURL,
+		&item.LastMessage,
+		&attributionMetadata,
+		&packageSnapshot,
+		&item.PackageVersion,
+		&item.PackageDigest,
+	); err != nil {
+		return model.PublishJob{}, err
+	}
+	item.Status = model.PublishJobStatus(status)
+	item.AttributionMetadata = decodeAnyMap(attributionMetadata)
+	item.PackageSnapshot = decodeAnyMap(packageSnapshot)
+	return item, nil
 }
 
 func savePublishJobRunTx(ctx context.Context, execer publishRunSQLExecer, item model.PublishJobRun) error {

@@ -306,39 +306,29 @@ func (db *DB) GetPublishJobForMetrics(ctx context.Context, workspaceID string, j
 			workspace_id,
 			COALESCE(schedule_id, ''),
 			COALESCE(content_id, ''),
+			COALESCE(content_variant_id, ''),
+			COALESCE(variant_publish_batch_id, ''),
 			media_account_id,
 			status,
 			scheduled_at,
 			external_url,
 			last_message,
-			attribution_metadata::text
+			attribution_metadata::text,
+			package_snapshot::text,
+			package_version,
+			package_digest
 		FROM publish_jobs
 		WHERE workspace_id = $1
 		  AND id = $2
 	`, workspaceID, jobID)
 
-	var item model.PublishJob
-	var status string
-	var attributionMetadata string
-	if err := row.Scan(
-		&item.ID,
-		&item.WorkspaceID,
-		&item.ScheduleID,
-		&item.ContentID,
-		&item.MediaAccountID,
-		&status,
-		&item.ScheduledAt,
-		&item.ExternalURL,
-		&item.LastMessage,
-		&attributionMetadata,
-	); err != nil {
+	item, err := scanPublishJob(row)
+	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return model.PublishJob{}, false, nil
 		}
 		return model.PublishJob{}, false, err
 	}
-	item.Status = model.PublishJobStatus(status)
-	item.AttributionMetadata = decodeAnyMap(attributionMetadata)
 	return item, true, nil
 }
 

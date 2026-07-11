@@ -2,6 +2,7 @@ package publisher
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"geopress/backend/internal/model"
@@ -26,19 +27,20 @@ type CopyBlock struct {
 }
 
 type PreparedPost struct {
-	Mode            string      `json:"mode"`
-	PlatformType    string      `json:"platformType"`
-	PlatformName    string      `json:"platformName"`
-	PublishFormatID string      `json:"publishFormatId"`
-	PublishMode     string      `json:"publishMode"`
-	Title           string      `json:"title"`
-	Body            string      `json:"body"`
-	Hashtags        []string    `json:"hashtags"`
-	CopyBlocks      []CopyBlock `json:"copyBlocks"`
-	Checklist       []string    `json:"checklist"`
-	Warnings        []string    `json:"warnings"`
-	CharacterCount  int         `json:"characterCount"`
-	PreparedAt      time.Time   `json:"preparedAt"`
+	Mode            string          `json:"mode"`
+	PlatformType    string          `json:"platformType"`
+	PlatformName    string          `json:"platformName"`
+	PublishFormatID string          `json:"publishFormatId"`
+	PublishMode     string          `json:"publishMode"`
+	Title           string          `json:"title"`
+	Body            string          `json:"body"`
+	Hashtags        []string        `json:"hashtags"`
+	CopyBlocks      []CopyBlock     `json:"copyBlocks"`
+	Checklist       []string        `json:"checklist"`
+	Warnings        []string        `json:"warnings"`
+	CharacterCount  int             `json:"characterCount"`
+	PreparedAt      time.Time       `json:"preparedAt"`
+	PlatformPayload json.RawMessage `json:"platformPayload,omitempty"`
 }
 
 type PublishRequest struct {

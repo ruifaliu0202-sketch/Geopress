@@ -1,4 +1,4 @@
-export type WorkflowStepStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped';
+export type WorkflowStepStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped' | 'manual_required';
 
 export type WorkflowStep = {
   id: string;
@@ -87,6 +87,9 @@ export function workflowStepStatusLabel(status: string) {
   if (status === 'skipped') {
     return '跳过';
   }
+  if (status === 'manual_required') {
+    return '需接管';
+  }
   return status;
 }
 
@@ -101,6 +104,9 @@ export function workflowStepStatusColor(status: string): 'default' | 'success' |
     return 'error';
   }
   if (status === 'skipped') {
+    return 'warning';
+  }
+  if (status === 'manual_required') {
     return 'warning';
   }
   return 'default';

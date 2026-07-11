@@ -771,7 +771,9 @@ func (db *DB) loadCampaignReportJobs(ctx context.Context, workspaceID string, ca
 			WHERE workspace_id = $1
 			  AND campaign_id = $2
 		)
-		SELECT DISTINCT pj.id, pj.workspace_id, COALESCE(pj.schedule_id, ''), COALESCE(pj.content_id, ''), pj.media_account_id, pj.status, pj.scheduled_at, pj.external_url, pj.last_message, pj.attribution_metadata::text
+		SELECT DISTINCT pj.id, pj.workspace_id, COALESCE(pj.schedule_id, ''), COALESCE(pj.content_id, ''), COALESCE(pj.content_variant_id, ''),
+		       COALESCE(pj.variant_publish_batch_id, ''), pj.media_account_id, pj.status, pj.scheduled_at, pj.external_url,
+		       pj.last_message, pj.attribution_metadata::text, pj.package_snapshot::text, pj.package_version, pj.package_digest
 		FROM publish_jobs pj
 		WHERE pj.workspace_id = $1
 		  AND EXISTS (
@@ -799,15 +801,7 @@ func (db *DB) loadCampaignReportJobs(ctx context.Context, workspaceID string, ca
 }
 
 func scanCampaignReportPublishJob(row campaignRowScanner) (model.PublishJob, error) {
-	var item model.PublishJob
-	var status string
-	var attributionMetadata string
-	if err := row.Scan(&item.ID, &item.WorkspaceID, &item.ScheduleID, &item.ContentID, &item.MediaAccountID, &status, &item.ScheduledAt, &item.ExternalURL, &item.LastMessage, &attributionMetadata); err != nil {
-		return model.PublishJob{}, err
-	}
-	item.Status = model.PublishJobStatus(status)
-	item.AttributionMetadata = decodeAnyMap(attributionMetadata)
-	return item, nil
+	return scanPublishJob(row)
 }
 
 func (db *DB) loadCampaignReportAccounts(ctx context.Context, workspaceID string, campaignID string) ([]model.MediaAccount, error) {

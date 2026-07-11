@@ -18,6 +18,7 @@ import CloseIcon from '@mui/icons-material/Close';
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
 import CancelIcon from '@mui/icons-material/Cancel';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
+import PanToolAltOutlinedIcon from '@mui/icons-material/PanToolAltOutlined';
 import type { WorkflowState } from './workflowModel';
 import {
   currentWorkflowStep,
@@ -157,6 +158,9 @@ function WorkflowStatusDot({ status }: { status: string }) {
   }
   if (status === 'failed') {
     return <CancelIcon sx={{ width: 18, height: 18, flex: '0 0 auto', color: 'error.main' }} />;
+  }
+  if (status === 'manual_required') {
+    return <PanToolAltOutlinedIcon sx={{ width: 18, height: 18, flex: '0 0 auto', color: 'warning.main' }} />;
   }
   if (status === 'pending') {
     return <WaitingDots />;

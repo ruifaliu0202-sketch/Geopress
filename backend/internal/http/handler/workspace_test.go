@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"geopress/backend/internal/ai"
+	"geopress/backend/internal/database"
 	"geopress/backend/internal/domain"
 	"geopress/backend/internal/http/middleware"
 	"geopress/backend/internal/integration/browserplatform"
@@ -3359,12 +3360,12 @@ func TestDefaultManualMediaPlatformsSupportAccountBindingAndPrepare(t *testing.T
 	prepareReq.Header.Set("X-Workspace-ID", "wks_personal")
 	prepareReq.Header.Set("Content-Type", "application/json")
 	prepareRec := httptest.NewRecorder()
+	jobsBeforePrepare := len(handler.jobs)
 	router.ServeHTTP(prepareRec, prepareReq)
-	if prepareRec.Code != http.StatusCreated {
-		t.Fatalf("prepare status = %d, want %d, body = %s", prepareRec.Code, http.StatusCreated, prepareRec.Body.String())
+	if prepareRec.Code != http.StatusOK {
+		t.Fatalf("prepare status = %d, want %d, body = %s", prepareRec.Code, http.StatusOK, prepareRec.Body.String())
 	}
 	var prepareResponse struct {
-		Job          model.PublishJob        `json:"job"`
 		PreparedPost publishing.PreparedPost `json:"preparedPost"`
 	}
 	if err := json.Unmarshal(prepareRec.Body.Bytes(), &prepareResponse); err != nil {
@@ -3373,8 +3374,34 @@ func TestDefaultManualMediaPlatformsSupportAccountBindingAndPrepare(t *testing.T
 	if prepareResponse.PreparedPost.PlatformType != platformTypeToutiao || prepareResponse.PreparedPost.PublishMode != "article" || prepareResponse.PreparedPost.Mode != publishing.ModeBrowserAutomation {
 		t.Fatalf("unexpected prepared post: %#v", prepareResponse.PreparedPost)
 	}
-	if prepareResponse.Job.Status != model.PublishJobManual || prepareResponse.Job.MediaAccountID != account.ID {
-		t.Fatalf("unexpected publish job: %#v", prepareResponse.Job)
+	if len(handler.jobs) != jobsBeforePrepare {
+		t.Fatalf("preview created publish jobs: before=%d after=%d", jobsBeforePrepare, len(handler.jobs))
+	}
+
+	createBody, err := json.Marshal(map[string]any{
+		"contentId":      "cnt_2001",
+		"mediaAccountId": account.ID,
+		"preparedPost":   prepareResponse.PreparedPost,
+	})
+	if err != nil {
+		t.Fatalf("marshal create publish job request: %v", err)
+	}
+	createReq := httptest.NewRequest(http.MethodPost, "/api/publish-jobs", bytes.NewReader(createBody))
+	setWorkspaceJSONHeaders(createReq)
+	createRec := httptest.NewRecorder()
+	router.ServeHTTP(createRec, createReq)
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("create publish job status = %d, want %d, body = %s", createRec.Code, http.StatusCreated, createRec.Body.String())
+	}
+	var createResponse createPublishJobResponse
+	if err := json.Unmarshal(createRec.Body.Bytes(), &createResponse); err != nil {
+		t.Fatalf("unmarshal create publish job response: %v", err)
+	}
+	if createResponse.Job.Status != model.PublishJobManual || createResponse.Job.MediaAccountID != account.ID {
+		t.Fatalf("unexpected publish job: %#v", createResponse.Job)
+	}
+	if createResponse.Job.PackageVersion != model.PublishPackageVersionCurrent || createResponse.Job.PackageDigest == "" || len(createResponse.Job.PackageSnapshot) == 0 {
+		t.Fatalf("publish package snapshot was not frozen: %#v", createResponse.Job)
 	}
 }
 
@@ -5395,8 +5422,18 @@ func TestVariantPublishBatchQueuesManualTargetsAndReplaysIdempotently(t *testing
 	}
 }
 
-func TestPublishRunPreparesChannelVariantCopyInsteadOfMasterContent(t *testing.T) {
+func TestPublishRunUsesFrozenChannelVariantSnapshot(t *testing.T) {
 	handler := NewWorkspaceHandler(nil, ai.NewRuntimeConfig(ai.Config{Provider: ai.ProviderMock}))
+	preparedSnapshot := publishing.PreparedPost{
+		Mode: publishing.ModeBrowserAutomation, PlatformType: xiaohongshu.PlatformType, PlatformName: "小红书",
+		PublishFormatID: ai.FormatXiaohongshuLongArticle, PublishMode: "long_article",
+		Title: "渠道专用标题", Body: "渠道专用正文，不应回退到主草稿。", PreparedAt: time.Now().UTC(),
+	}
+	packageSnapshot := preparedPostAnyMap(preparedSnapshot)
+	packageDigest, err := database.PublishPackageDigest(packageSnapshot)
+	if err != nil {
+		t.Fatalf("digest channel variant package: %v", err)
+	}
 	handler.mu.Lock()
 	handler.contentVariants = append(handler.contentVariants, model.ContentVariant{
 		ID: "ctv_publish_copy", WorkspaceID: "wks_personal", MasterContentID: "cnt_2001", PlatformID: "plt_xiaohongshu",
@@ -5405,22 +5442,17 @@ func TestPublishRunPreparesChannelVariantCopyInsteadOfMasterContent(t *testing.T
 	})
 	handler.jobs = append(handler.jobs, model.PublishJob{
 		ID: "job_variant_copy", WorkspaceID: "wks_personal", ContentID: "cnt_2001", ContentVariantID: "ctv_publish_copy",
-		MediaAccountID: "acc_xhs_personal", Status: model.PublishJobQueued, ScheduledAt: time.Now().UTC().Add(time.Hour),
+		MediaAccountID: "acc_xhs_personal", Status: model.PublishJobManual, ScheduledAt: time.Now().UTC(),
+		PackageSnapshot: packageSnapshot, PackageVersion: model.PublishPackageVersionCurrent, PackageDigest: packageDigest,
 	})
 	handler.mu.Unlock()
 
-	prepared, _, _, _, _, inputErr := handler.preparePublishRunInput(context.Background(), "wks_personal", "job_variant_copy", runPublishJobRequest{})
+	prepared, _, _, _, _, inputErr := handler.preparePublishRunInput(context.Background(), "wks_personal", "job_variant_copy")
 	if inputErr != nil {
-		t.Fatalf("prepare variant publish: %#v", inputErr)
+		t.Fatalf("load frozen variant publish package: %#v", inputErr)
 	}
 	if prepared.Title != "渠道专用标题" || !strings.Contains(prepared.Body, "渠道专用正文，不应回退到主草稿。") || prepared.PublishFormatID != ai.FormatXiaohongshuLongArticle {
-		t.Fatalf("prepared variant copy = %#v", prepared)
-	}
-	_, _, _, _, _, inputErr = handler.preparePublishRunInput(context.Background(), "wks_personal", "job_variant_copy", runPublishJobRequest{
-		PreparedPost: publishing.PreparedPost{Title: "Override", Body: "Override", PublishFormatID: ai.FormatXiaohongshuImageNote},
-	})
-	if inputErr == nil || inputErr.status != http.StatusBadRequest || !strings.Contains(inputErr.message, "does not match") {
-		t.Fatalf("format mismatch error = %#v", inputErr)
+		t.Fatalf("frozen variant package = %#v", prepared)
 	}
 }
 
@@ -5856,7 +5888,7 @@ func (provider blockingGenerationProvider) block(ctx context.Context) error {
 }
 
 func TestXiaohongshuImageNoteGenerationAndPublishPreparationStayManual(t *testing.T) {
-	router := testWorkspaceRouter()
+	router, handler := testWorkspaceRouterWithHandler()
 	generateReq := httptest.NewRequest(http.MethodPost, "/api/contents/generate", bytes.NewBufferString(`{
 		"keywords": ["图文运营"],
 		"publishFormatId": "xiaohongshu_image_note",
@@ -5888,13 +5920,16 @@ func TestXiaohongshuImageNoteGenerationAndPublishPreparationStayManual(t *testin
 		"publishFormatId": "xiaohongshu_long_article"
 	}`, generated.Content.ID)))
 	setWorkspaceJSONHeaders(prepareReq)
+	handler.mu.RLock()
+	initialJobCount := len(handler.jobs)
+	initialScheduleCount := len(handler.schedules)
+	handler.mu.RUnlock()
 	prepareRec := httptest.NewRecorder()
 	router.ServeHTTP(prepareRec, prepareReq)
-	if prepareRec.Code != http.StatusCreated {
-		t.Fatalf("prepare image note status = %d, want %d, body = %s", prepareRec.Code, http.StatusCreated, prepareRec.Body.String())
+	if prepareRec.Code != http.StatusOK {
+		t.Fatalf("prepare image note status = %d, want %d, body = %s", prepareRec.Code, http.StatusOK, prepareRec.Body.String())
 	}
 	var prepared struct {
-		Job          model.PublishJob        `json:"job"`
 		PreparedPost publishing.PreparedPost `json:"preparedPost"`
 	}
 	if err := json.Unmarshal(prepareRec.Body.Bytes(), &prepared); err != nil {
@@ -5903,12 +5938,35 @@ func TestXiaohongshuImageNoteGenerationAndPublishPreparationStayManual(t *testin
 	if prepared.PreparedPost.PublishFormatID != ai.FormatXiaohongshuImageNote || prepared.PreparedPost.Mode != "manual_publish" || prepared.PreparedPost.PublishMode != "manual" {
 		t.Fatalf("image note should remain a manual publish package: %#v", prepared.PreparedPost)
 	}
-
-	runBody, err := json.Marshal(map[string]any{"preparedPost": prepared.PreparedPost})
-	if err != nil {
-		t.Fatalf("marshal image note run request: %v", err)
+	handler.mu.RLock()
+	if len(handler.jobs) != initialJobCount || len(handler.schedules) != initialScheduleCount {
+		handler.mu.RUnlock()
+		t.Fatal("publish preview must not create a job or schedule")
 	}
-	runReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/publish-jobs/%s/runs", prepared.Job.ID), bytes.NewReader(runBody))
+	handler.mu.RUnlock()
+
+	createBody, err := json.Marshal(map[string]any{
+		"contentId": generated.Content.ID, "mediaAccountId": "acc_xhs_personal", "preparedPost": prepared.PreparedPost,
+	})
+	if err != nil {
+		t.Fatalf("marshal image note job request: %v", err)
+	}
+	createReq := httptest.NewRequest(http.MethodPost, "/api/publish-jobs", bytes.NewReader(createBody))
+	setWorkspaceJSONHeaders(createReq)
+	createRec := httptest.NewRecorder()
+	router.ServeHTTP(createRec, createReq)
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("create image note job status = %d, want 201, body = %s", createRec.Code, createRec.Body.String())
+	}
+	var created createPublishJobResponse
+	if err := json.Unmarshal(createRec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("unmarshal image note job: %v", err)
+	}
+	if created.Job.Status != model.PublishJobManual || created.Job.PackageVersion != model.PublishPackageVersionCurrent {
+		t.Fatalf("manual image note job = %#v", created.Job)
+	}
+
+	runReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/publish-jobs/%s/runs", created.Job.ID), nil)
 	setWorkspaceJSONHeaders(runReq)
 	runRec := httptest.NewRecorder()
 	router.ServeHTTP(runRec, runReq)
@@ -6443,6 +6501,209 @@ func TestPublishResultSucceededTreatsLeftEditorAsSubmitted(t *testing.T) {
 	}
 }
 
+func TestScheduledPublishJobFreezesPackageAndCreatesOnceSchedule(t *testing.T) {
+	router, handler := testWorkspaceRouterWithHandler()
+	if handler.publishScheduleWorkerCancel != nil {
+		t.Fatal("in-memory test handler must not start the scheduled publish worker")
+	}
+
+	handler.mu.RLock()
+	jobsBefore := len(handler.jobs)
+	schedulesBefore := len(handler.schedules)
+	contentBefore, _ := handler.contentByID("wks_personal", "cnt_2001")
+	handler.mu.RUnlock()
+	prepareReq := httptest.NewRequest(http.MethodPost, "/api/publish/prepare", bytes.NewBufferString(`{
+		"contentId":"cnt_2001",
+		"mediaAccountId":"acc_xhs_personal",
+		"publishFormatId":"xiaohongshu_long_article"
+	}`))
+	setWorkspaceJSONHeaders(prepareReq)
+	prepareRec := httptest.NewRecorder()
+	router.ServeHTTP(prepareRec, prepareReq)
+	if prepareRec.Code != http.StatusOK {
+		t.Fatalf("prepare status = %d, body = %s", prepareRec.Code, prepareRec.Body.String())
+	}
+	var preview struct {
+		PreparedPost publishing.PreparedPost `json:"preparedPost"`
+	}
+	if err := json.Unmarshal(prepareRec.Body.Bytes(), &preview); err != nil {
+		t.Fatalf("unmarshal preview: %v", err)
+	}
+	handler.mu.RLock()
+	contentAfterPreview, _ := handler.contentByID("wks_personal", "cnt_2001")
+	if len(handler.jobs) != jobsBefore || len(handler.schedules) != schedulesBefore || contentAfterPreview.Status != contentBefore.Status {
+		handler.mu.RUnlock()
+		t.Fatalf("preview had side effects: jobs=%d/%d schedules=%d/%d content=%s/%s", len(handler.jobs), jobsBefore, len(handler.schedules), schedulesBefore, contentAfterPreview.Status, contentBefore.Status)
+	}
+	handler.mu.RUnlock()
+
+	scheduledAt := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
+	createBody, err := json.Marshal(map[string]any{
+		"contentId":      "cnt_2001",
+		"mediaAccountId": "acc_xhs_personal",
+		"preparedPost":   preview.PreparedPost,
+		"scheduledAt":    scheduledAt,
+	})
+	if err != nil {
+		t.Fatalf("marshal scheduled publish job: %v", err)
+	}
+	createReq := httptest.NewRequest(http.MethodPost, "/api/publish-jobs", bytes.NewReader(createBody))
+	setWorkspaceJSONHeaders(createReq)
+	createRec := httptest.NewRecorder()
+	router.ServeHTTP(createRec, createReq)
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("create status = %d, body = %s", createRec.Code, createRec.Body.String())
+	}
+	var created createPublishJobResponse
+	if err := json.Unmarshal(createRec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("unmarshal scheduled publish job: %v", err)
+	}
+	if created.Schedule == nil || created.Schedule.Frequency != model.PublishScheduleOnce || !created.Schedule.Enabled {
+		t.Fatalf("unexpected once schedule: %#v", created.Schedule)
+	}
+	if created.Job.Status != model.PublishJobQueued || !created.Job.ScheduledAt.Equal(scheduledAt) || created.Job.ScheduleID != created.Schedule.ID {
+		t.Fatalf("unexpected scheduled job: %#v", created.Job)
+	}
+	earlyRunReq := httptest.NewRequest(http.MethodPost, "/api/publish-jobs/"+created.Job.ID+"/run", bytes.NewBufferString(`{}`))
+	setWorkspaceJSONHeaders(earlyRunReq)
+	earlyRunRec := httptest.NewRecorder()
+	router.ServeHTTP(earlyRunRec, earlyRunReq)
+	if earlyRunRec.Code != http.StatusConflict {
+		t.Fatalf("early scheduled run status = %d, want %d, body = %s", earlyRunRec.Code, http.StatusConflict, earlyRunRec.Body.String())
+	}
+	digest, err := database.PublishPackageDigest(created.Job.PackageSnapshot)
+	if err != nil || digest != created.Job.PackageDigest || created.Job.PackageVersion != model.PublishPackageVersionCurrent {
+		t.Fatalf("invalid frozen package: digest=%s err=%v job=%#v", digest, err, created.Job)
+	}
+	handler.mu.RLock()
+	contentAfterConfirm, _ := handler.contentByID("wks_personal", "cnt_2001")
+	handler.mu.RUnlock()
+	if contentAfterConfirm.Status != model.ContentScheduled {
+		t.Fatalf("confirmed scheduled content status = %s, want %s", contentAfterConfirm.Status, model.ContentScheduled)
+	}
+}
+
+func TestLegacyPublishJobWithoutPackageDowngradesToManual(t *testing.T) {
+	router, handler := testWorkspaceRouterWithHandler()
+	legacy := model.PublishJob{
+		ID:                  "job_legacy_without_package",
+		WorkspaceID:         "wks_personal",
+		ContentID:           "cnt_2001",
+		MediaAccountID:      "acc_xhs_personal",
+		Status:              model.PublishJobQueued,
+		ScheduledAt:         time.Now().UTC().Add(-time.Minute),
+		AttributionMetadata: map[string]any{},
+		PackageSnapshot:     map[string]any{},
+	}
+	handler.mu.Lock()
+	handler.jobs = append([]model.PublishJob{legacy}, handler.jobs...)
+	handler.mu.Unlock()
+
+	runReq := httptest.NewRequest(http.MethodPost, "/api/publish-jobs/"+legacy.ID+"/runs", bytes.NewBufferString(`{}`))
+	setWorkspaceJSONHeaders(runReq)
+	runRec := httptest.NewRecorder()
+	router.ServeHTTP(runRec, runReq)
+	if runRec.Code != http.StatusConflict {
+		t.Fatalf("legacy run status = %d, want %d, body = %s", runRec.Code, http.StatusConflict, runRec.Body.String())
+	}
+	handler.mu.RLock()
+	updated, _ := handler.publishJobByID("wks_personal", legacy.ID)
+	handler.mu.RUnlock()
+	if updated.Status != model.PublishJobManual || !strings.Contains(updated.LastMessage, "重新确认") || updated.AttributionMetadata["packageFallback"] != "missing_confirmed_package" {
+		t.Fatalf("legacy job was not explicitly downgraded: %#v", updated)
+	}
+}
+
+func TestCreatePublishJobValidatesWorkspaceAccountAndPlatform(t *testing.T) {
+	router, handler := testWorkspaceRouterWithHandler()
+	prepared := publishing.PreparedPost{
+		Mode:            publishing.ModeBrowserAutomation,
+		PlatformType:    xiaohongshu.PlatformType,
+		PlatformName:    "小红书",
+		PublishFormatID: xiaohongshu.LongArticleFormatID,
+		PublishMode:     "long_article",
+		Title:           "确认标题",
+		Body:            "确认正文",
+		PreparedAt:      time.Now().UTC(),
+	}
+	jobsBefore := len(handler.jobs)
+	for _, testCase := range []struct {
+		name           string
+		accountID      string
+		platformType   string
+		expectedStatus int
+	}{
+		{name: "cross workspace account", accountID: "acc_xhs_acme", platformType: xiaohongshu.PlatformType, expectedStatus: http.StatusNotFound},
+		{name: "mismatched platform", accountID: "acc_xhs_personal", platformType: platformTypeToutiao, expectedStatus: http.StatusBadRequest},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			item := prepared
+			item.PlatformType = testCase.platformType
+			body, err := json.Marshal(map[string]any{
+				"contentId":      "cnt_2001",
+				"mediaAccountId": testCase.accountID,
+				"preparedPost":   item,
+			})
+			if err != nil {
+				t.Fatalf("marshal request: %v", err)
+			}
+			req := httptest.NewRequest(http.MethodPost, "/api/publish-jobs", bytes.NewReader(body))
+			setWorkspaceJSONHeaders(req)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != testCase.expectedStatus {
+				t.Fatalf("status = %d, want %d, body = %s", rec.Code, testCase.expectedStatus, rec.Body.String())
+			}
+		})
+	}
+	invalidOptions := prepared
+	invalidOptions.PlatformPayload = json.RawMessage(`{
+		"noteTitle":"确认标题",
+		"caption":"确认描述",
+		"topics":[],
+		"templateIntent":"auto",
+		"cover":{"showAuthor":false,"authorName":"","showReadingInfo":false},
+		"contentDeclaration":{"type":"none"},
+		"visibility":"specific",
+		"allowRemix":true,
+		"allowCopy":true
+	}`)
+	invalidOptionsBody, err := json.Marshal(map[string]any{
+		"contentId":      "cnt_2001",
+		"mediaAccountId": "acc_xhs_personal",
+		"preparedPost":   invalidOptions,
+	})
+	if err != nil {
+		t.Fatalf("marshal invalid options request: %v", err)
+	}
+	invalidOptionsReq := httptest.NewRequest(http.MethodPost, "/api/publish-jobs", bytes.NewReader(invalidOptionsBody))
+	setWorkspaceJSONHeaders(invalidOptionsReq)
+	invalidOptionsRec := httptest.NewRecorder()
+	router.ServeHTTP(invalidOptionsRec, invalidOptionsReq)
+	if invalidOptionsRec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid options status = %d, want %d, body = %s", invalidOptionsRec.Code, http.StatusBadRequest, invalidOptionsRec.Body.String())
+	}
+	pastScheduleBody, err := json.Marshal(map[string]any{
+		"contentId":      "cnt_2001",
+		"mediaAccountId": "acc_xhs_personal",
+		"preparedPost":   prepared,
+		"scheduledAt":    time.Now().UTC().Add(-time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("marshal past schedule request: %v", err)
+	}
+	pastScheduleReq := httptest.NewRequest(http.MethodPost, "/api/publish-jobs", bytes.NewReader(pastScheduleBody))
+	setWorkspaceJSONHeaders(pastScheduleReq)
+	pastScheduleRec := httptest.NewRecorder()
+	router.ServeHTTP(pastScheduleRec, pastScheduleReq)
+	if pastScheduleRec.Code != http.StatusBadRequest {
+		t.Fatalf("past schedule status = %d, want %d, body = %s", pastScheduleRec.Code, http.StatusBadRequest, pastScheduleRec.Body.String())
+	}
+	if len(handler.jobs) != jobsBefore {
+		t.Fatalf("invalid publish job requests changed jobs: before=%d after=%d", jobsBefore, len(handler.jobs))
+	}
+}
+
 func TestPublishJobRunStreamsBrowserEvents(t *testing.T) {
 	router, handler := testWorkspaceRouterWithHandler()
 	scriptPath := filepath.Join(t.TempDir(), "publish-run-events.mjs")
@@ -6472,22 +6733,39 @@ console.log(JSON.stringify({type:"result",result:{status:"published",message:"�
 	setWorkspaceJSONHeaders(prepareReq)
 	prepareRec := httptest.NewRecorder()
 	router.ServeHTTP(prepareRec, prepareReq)
-	if prepareRec.Code != http.StatusCreated {
-		t.Fatalf("prepare status = %d, want %d, body = %s", prepareRec.Code, http.StatusCreated, prepareRec.Body.String())
+	if prepareRec.Code != http.StatusOK {
+		t.Fatalf("prepare status = %d, want %d, body = %s", prepareRec.Code, http.StatusOK, prepareRec.Body.String())
 	}
 	var prepared struct {
-		Job          model.PublishJob        `json:"job"`
 		PreparedPost publishing.PreparedPost `json:"preparedPost"`
 	}
 	if err := json.Unmarshal(prepareRec.Body.Bytes(), &prepared); err != nil {
 		t.Fatalf("unmarshal prepare response: %v", err)
 	}
 
-	runBody, err := json.Marshal(map[string]any{"preparedPost": prepared.PreparedPost})
+	createBody, err := json.Marshal(map[string]any{
+		"contentId":      "cnt_2001",
+		"mediaAccountId": "acc_xhs_personal",
+		"preparedPost":   prepared.PreparedPost,
+	})
 	if err != nil {
-		t.Fatalf("marshal run body: %v", err)
+		t.Fatalf("marshal create job body: %v", err)
 	}
-	runReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/publish-jobs/%s/runs", prepared.Job.ID), bytes.NewReader(runBody))
+	createReq := httptest.NewRequest(http.MethodPost, "/api/publish-jobs", bytes.NewReader(createBody))
+	setWorkspaceJSONHeaders(createReq)
+	createRec := httptest.NewRecorder()
+	router.ServeHTTP(createRec, createReq)
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("create publish job status = %d, want %d, body = %s", createRec.Code, http.StatusCreated, createRec.Body.String())
+	}
+	var created createPublishJobResponse
+	if err := json.Unmarshal(createRec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("unmarshal create job response: %v", err)
+	}
+
+	// 即使旧客户端仍发送 preparedPost，运行时也只能读取 job 中的冻结快照。
+	runBody := bytes.NewBufferString(`{"preparedPost":{"title":"篡改标题","body":"篡改正文"}}`)
+	runReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/publish-jobs/%s/runs", created.Job.ID), runBody)
 	setWorkspaceJSONHeaders(runReq)
 	runRec := httptest.NewRecorder()
 	router.ServeHTTP(runRec, runReq)
@@ -6500,6 +6778,9 @@ console.log(JSON.stringify({type:"result",result:{status:"published",message:"�
 	}
 	if runResponse.Run.ID == "" {
 		t.Fatal("expected publish run id")
+	}
+	if runResponse.PreparedPost.Title != prepared.PreparedPost.Title || runResponse.PreparedPost.Body != prepared.PreparedPost.Body {
+		t.Fatalf("publish run did not use frozen package: %#v", runResponse.PreparedPost)
 	}
 
 	deadline := time.Now().Add(2 * time.Second)

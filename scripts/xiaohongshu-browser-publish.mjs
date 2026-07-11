@@ -10,7 +10,7 @@ const profileDir = path.resolve(required(args, 'profile-dir'));
 const title = required(args, 'title').trim();
 const body = required(args, 'body').trim();
 const publishMode = args['publish-mode'] || 'long_article';
-const caption = (args.caption || shortCaption(body)).trim();
+const platformPayload = parsePlatformPayload(required(args, 'platform-payload-json'));
 const chromePath = args['chrome-path'] || undefined;
 const headless = !['0', 'false', 'no'].includes(String(process.env.GEOPRESS_BROWSER_HEADLESS || 'true').toLowerCase());
 const publishUrl = args['publish-url'] || 'https://creator.xiaohongshu.com/publish/publish?from=homepage&target=article';
@@ -23,6 +23,42 @@ if (['1', 'true', 'yes'].includes(String(process.env.GEOPRESS_CHROMIUM_NO_SANDBO
 if (publishMode !== 'long_article') {
   throw new Error(`Unsupported publish mode: ${publishMode}`);
 }
+
+class ManualRequiredError extends Error {
+  constructor(message, stage, errorCode, details = {}) {
+    super(message);
+    this.name = 'ManualRequiredError';
+    this.stage = stage;
+    this.errorCode = errorCode;
+    this.details = details;
+  }
+}
+
+const templateCandidatesByIntent = Object.freeze({
+  minimal: ['黑白极简', '简约基础', '素雅底纹', '清晰明朗'],
+  literary: ['文艺清新', '黄昏手稿', '平实叙事', '札记集尘'],
+  structured: ['逻辑结构', '理性现代', '交叉拓扑', '优雅几何', '清晰明朗'],
+  notebook: ['灵感备忘', '手帐书写', '札记集尘', '涂鸦马克'],
+  visual: ['大图纯享', '杂志先锋', '拼接色块', '线条复古', '轻感明快'],
+});
+
+const declarationTextByType = Object.freeze({
+  fictional_entertainment: '虚构演绎，仅供娱乐',
+  ai_generated: '笔记含AI合成内容',
+  marketing: '内容包含营销广告',
+  content_source: '内容来源声明',
+});
+
+const contentSourceText = Object.freeze({
+  self_created: '自主拍摄',
+  reposted: '来源转载',
+});
+
+const visibilityTextByValue = Object.freeze({
+  public: '公开可见',
+  private: '仅自己可见',
+  mutual: '仅互关好友可见',
+});
 
 const playwright = await importPlaywright();
 await mkdir(profileDir, { recursive: true });
@@ -71,8 +107,27 @@ try {
   });
 } catch (error) {
   const screenshotPath = page ? await saveScreenshot(page, 'xhs-publish-error').catch(() => '') : '';
-  emitEvent('capture_result', 'failed', error.message, {}, { screenshotPath }, 'xiaohongshu_publish_failed', error.message);
-  throw new Error(`${error.message}${screenshotPath ? ` (screenshot: ${screenshotPath})` : ''}`);
+  if (error instanceof ManualRequiredError) {
+    emitResult({
+      status: 'manual_required',
+      message: error.message,
+      externalId: '',
+      externalUrl: '',
+      pageUrl: page?.url() || '',
+      screenshotPath,
+      submittedAt: '',
+      rawStatus: {
+        ...(page ? await pageStatus(page) : {}),
+        stoppedBeforeSubmit: true,
+        stage: error.stage,
+        errorCode: error.errorCode,
+        details: error.details,
+      },
+    });
+  } else {
+    emitEvent('capture_result', 'failed', error.message, {}, { screenshotPath }, 'xiaohongshu_publish_failed', error.message);
+    throw new Error(`${error.message}${screenshotPath ? ` (screenshot: ${screenshotPath})` : ''}`);
+  }
 } finally {
   await context.close();
 }
@@ -89,9 +144,14 @@ async function publishLongArticle(page) {
   emitEvent('platform_precheck', 'running', '正在执行小红书一键排版和发布设置校验');
   await clickExactText(page, '一键排版');
   await waitForAnyText(page, ['选择模板', '下一步'], 30000);
+  await applyTemplateIntent(page);
+  await applyCoverSettings(page);
   await clickExactText(page, '下一步');
   await waitForFinalSettings(page);
   await fillFinalSettings(page);
+  await applyContentDeclaration(page);
+  await applyVisibility(page);
+  await applyPermissions(page);
   emitEvent('platform_precheck', 'succeeded', '小红书发布设置已完成');
   return clickPublish(page);
 }
@@ -100,13 +160,13 @@ async function ensureLoggedIn(page) {
   emitEvent('check_login_state', 'running', '正在检查小红书账号登录态');
   const currentURL = page.url();
   if (/login/i.test(currentURL)) {
-    emitEvent('check_login_state', 'manual_required', '小红书登录态已失效，需要重新授权', {}, { pageUrl: currentURL }, 'login_expired');
+    emitEvent('check_login_state', 'failed', '小红书登录态已失效，需要重新授权', {}, { pageUrl: currentURL }, 'login_expired');
     throw new Error('Xiaohongshu browser profile is not logged in');
   }
   const hasLoginText = await page.getByText('登录', { exact: true }).count().catch(() => 0);
   const hasCreatorShell = await page.getByText('创作服务平台', { exact: true }).count().catch(() => 0);
   if (hasLoginText > 0 && hasCreatorShell === 0) {
-    emitEvent('check_login_state', 'manual_required', '小红书页面要求重新登录', {}, { pageUrl: page.url() }, 'login_required');
+    emitEvent('check_login_state', 'failed', '小红书页面要求重新登录', {}, { pageUrl: page.url() }, 'login_required');
     throw new Error('Xiaohongshu browser profile is not logged in');
   }
   emitEvent('check_login_state', 'succeeded', '小红书账号登录态可用', {}, { pageUrl: page.url() });
@@ -148,14 +208,234 @@ async function waitForFinalSettings(page) {
 }
 
 async function fillFinalSettings(page) {
+  emitEvent('fill_final_content', 'running', '正在填写小红书最终笔记标题和描述', {
+    noteTitleLength: Array.from(platformPayload.noteTitle).length,
+    captionLength: Array.from(platformPayload.caption).length,
+    topicCount: platformPayload.topics.length,
+  });
   const titleInput = page.locator('input[placeholder*="标题"]').first();
-  await titleInput.fill(title);
+  await titleInput.waitFor({ state: 'visible', timeout: 15000 });
+  await titleInput.fill(platformPayload.noteTitle);
 
-  const editors = page.locator('[contenteditable="true"]');
-  if (await editors.count()) {
-    await editors.first().fill(caption);
+  const editor = await firstVisibleLocator(page.locator('[contenteditable="true"]'));
+  if (!editor) {
+    emitEvent('fill_final_content', 'failed', '未找到小红书最终笔记描述输入框', {}, { pageUrl: page.url() }, 'final_caption_editor_not_found');
+    throw new Error('Xiaohongshu final caption editor was not found');
   }
+  await editor.fill(buildFinalCaption(platformPayload.caption, platformPayload.topics));
   await page.waitForTimeout(800);
+  emitEvent('fill_final_content', 'succeeded', '小红书最终笔记标题和描述已填写');
+}
+
+async function applyTemplateIntent(page) {
+  const intent = platformPayload.templateIntent;
+  if (intent === 'auto') {
+    emitEvent('select_template', 'skipped', '发布包选择自动模板，保留小红书当前默认模板', { intent });
+    return;
+  }
+
+  const candidates = templateCandidatesByIntent[intent] || [];
+  emitEvent('select_template', 'running', '正在按发布包主题选择小红书模板', { intent, candidates });
+  const failures = [];
+  for (const name of candidates) {
+    try {
+      const locator = await firstAttachedLocator(page.getByText(name, { exact: true }));
+      if (!locator) {
+        failures.push(`${name}:not_found`);
+        continue;
+      }
+      await locator.scrollIntoViewIfNeeded();
+      await locator.waitFor({ state: 'visible', timeout: 3000 });
+      await locator.click();
+      await page.waitForTimeout(500);
+      emitEvent('select_template', 'succeeded', `已选择小红书模板：${name}`, { intent, selectedTemplate: name });
+      return;
+    } catch (error) {
+      failures.push(`${name}:${error.message}`);
+    }
+  }
+
+  emitEvent('select_template', 'skipped', '未找到发布包主题对应的稳定模板，已保留平台默认模板', {
+    intent,
+    candidates,
+    warnings: failures,
+  }, { pageUrl: page.url() }, 'template_fallback');
+}
+
+async function applyCoverSettings(page) {
+  emitEvent('apply_cover_settings', 'running', '正在应用小红书封面设置', {
+    showAuthor: platformPayload.cover.showAuthor,
+    showReadingInfo: platformPayload.cover.showReadingInfo,
+  });
+
+  try {
+    await clickExactText(page, '封面设置', 5000);
+  } catch (error) {
+    if (platformPayload.cover.showAuthor || platformPayload.cover.showReadingInfo) {
+      requireManualAction(
+        'apply_cover_settings',
+        '用户明确开启的封面设置无法应用，已停止最终发布',
+        'cover_settings_not_applied',
+        { warning: error.message },
+        page,
+      );
+    }
+    emitEvent('apply_cover_settings', 'skipped', '小红书封面设置入口不可用，已保留平台默认封面', {
+      warning: error.message,
+    }, { pageUrl: page.url() }, 'cover_settings_unavailable');
+    return;
+  }
+
+  const warnings = [];
+  try {
+    await setLabeledSwitch(page, '作者', platformPayload.cover.showAuthor);
+    if (platformPayload.cover.showAuthor && platformPayload.cover.authorName) {
+      await fillCoverAuthorName(page, platformPayload.cover.authorName);
+    }
+  } catch (error) {
+    warnings.push(`author:${error.message}`);
+  }
+
+  try {
+    await setLabeledSwitch(page, '字数和时长', platformPayload.cover.showReadingInfo);
+  } catch (error) {
+    warnings.push(`reading_info:${error.message}`);
+  }
+
+  if (warnings.length > 0) {
+    if (platformPayload.cover.showAuthor || platformPayload.cover.showReadingInfo) {
+      requireManualAction(
+        'apply_cover_settings',
+        '用户明确开启的部分封面设置无法应用，已停止最终发布',
+        'cover_settings_partial_failure',
+        { warnings },
+        page,
+      );
+    }
+    emitEvent('apply_cover_settings', 'skipped', '部分封面选项无法稳定应用，已保留对应平台默认值', {
+      warnings,
+    }, { pageUrl: page.url() }, 'cover_settings_partial_fallback');
+    return;
+  }
+  emitEvent('apply_cover_settings', 'succeeded', '小红书封面设置已应用', {
+    showAuthor: platformPayload.cover.showAuthor,
+    authorName: platformPayload.cover.showAuthor ? platformPayload.cover.authorName : '',
+    showReadingInfo: platformPayload.cover.showReadingInfo,
+  });
+}
+
+async function applyContentDeclaration(page) {
+  const declaration = platformPayload.contentDeclaration;
+  if (declaration.type === 'none') {
+    emitEvent('apply_content_declaration', 'skipped', '发布包未选择内容类型声明', { declarationType: declaration.type });
+    return;
+  }
+
+  emitEvent('apply_content_declaration', 'running', '正在应用小红书内容类型声明', {
+    declarationType: declaration.type,
+    source: declaration.source || '',
+  });
+  try {
+    await clickExactText(page, '添加内容类型声明', 5000);
+    const declarationText = declarationTextByType[declaration.type];
+    if (declaration.type === 'content_source') {
+      const declarationOption = await waitForVisibleExactText(page, declarationText, 5000);
+      if (!declarationOption) {
+        throw new Error(`Visible text was not found: ${declarationText}`);
+      }
+      await declarationOption.hover();
+      if (!await waitForVisibleExactText(page, contentSourceText[declaration.source], 1500)) {
+        await declarationOption.click();
+      }
+      await clickExactText(page, contentSourceText[declaration.source], 5000);
+    } else {
+      await clickExactText(page, declarationText, 5000);
+    }
+    await page.waitForTimeout(500);
+    emitEvent('apply_content_declaration', 'succeeded', '小红书内容类型声明已应用', {
+      declarationType: declaration.type,
+      source: declaration.source || '',
+    });
+  } catch (error) {
+    requireManualAction(
+      'apply_content_declaration',
+      '用户明确选择的内容类型声明无法应用，已停止最终发布',
+      'content_declaration_not_applied',
+      { declarationType: declaration.type, source: declaration.source || '', warning: error.message },
+      page,
+    );
+  }
+}
+
+async function applyVisibility(page) {
+  const visibility = platformPayload.visibility;
+  const targetText = visibilityTextByValue[visibility];
+  emitEvent('apply_visibility', 'running', '正在应用小红书可见范围', { visibility, targetText });
+  try {
+    const currentText = await currentVisibilityText(page);
+    if (!currentText) {
+      throw new Error('visibility control was not found');
+    }
+    if (currentText !== targetText) {
+      await clickExactText(page, currentText, 5000);
+      await clickExactText(page, targetText, 5000);
+      await page.waitForTimeout(400);
+    }
+    emitEvent('apply_visibility', 'succeeded', `小红书可见范围已设置为：${targetText}`, { visibility, targetText });
+  } catch (error) {
+    if (visibility === 'public') {
+      emitEvent('apply_visibility', 'skipped', '无法稳定确认公开可见设置，已保留平台默认值', {
+        visibility,
+        warning: error.message,
+      }, { pageUrl: page.url() }, 'visibility_public_fallback');
+      return;
+    }
+    requireManualAction(
+      'apply_visibility',
+      '用户明确选择的非公开可见范围无法应用，已停止最终发布',
+      'visibility_not_applied',
+      { visibility, targetText, warning: error.message },
+      page,
+    );
+  }
+}
+
+async function applyPermissions(page) {
+  const settings = [
+    { key: 'allowRemix', label: '允许合拍', value: platformPayload.allowRemix },
+    { key: 'allowCopy', label: '允许正文复制', value: platformPayload.allowCopy },
+  ].filter((item) => typeof item.value === 'boolean');
+
+  if (settings.length === 0) {
+    emitEvent('apply_permissions', 'skipped', '旧发布包未声明互动权限，已保留平台默认值');
+    return;
+  }
+
+  emitEvent('apply_permissions', 'running', '正在应用小红书互动权限', {
+    allowRemix: platformPayload.allowRemix,
+    allowCopy: platformPayload.allowCopy,
+  });
+  const applied = [];
+  const warnings = [];
+  for (const setting of settings) {
+    try {
+      await setLabeledSwitch(page, setting.label, setting.value);
+      applied.push(setting.key);
+    } catch (error) {
+      warnings.push(`${setting.key}:${error.message}`);
+    }
+  }
+
+  if (warnings.length > 0) {
+    requireManualAction(
+      'apply_permissions',
+      '用户确认的互动权限无法完整应用，已停止最终发布',
+      'permissions_not_applied',
+      { applied, warnings },
+      page,
+    );
+  }
+  emitEvent('apply_permissions', 'succeeded', '小红书互动权限已应用', { applied });
 }
 
 async function clickPublish(page) {
@@ -176,13 +456,14 @@ async function clickPublish(page) {
   await page.waitForTimeout(1000);
 
   const publishAction = await findPublishAction(page);
-  let clickTarget;
-  if (publishAction) {
-    clickTarget = publishAction.target;
-    await publishAction.locator.click();
-  } else {
-    clickTarget = await clickBottomPublishAction(page);
+  if (!publishAction) {
+    emitEvent('submit_publish', 'failed', '未找到可确认的小红书最终发布控件', {}, {
+      pageUrl: page.url(),
+    }, 'publish_action_not_found', 'Xiaohongshu final publish action was not found');
+    throw new Error('Xiaohongshu final publish action was not found');
   }
+  const clickTarget = publishAction.target;
+  await publishAction.locator.click();
   await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => undefined);
   const outcome = await waitForPublishOutcome(page, beforeURL, clickTarget);
   emitEvent('submit_publish', outcome.status === 'submitted_pending_verification' ? 'manual_required' : 'succeeded', outcome.message, {
@@ -193,10 +474,7 @@ async function clickPublish(page) {
 
 async function findPublishAction(page) {
   const locators = [
-    page.getByRole('button', { name: /^发布$/ }).last(),
-    page.locator('button').filter({ hasText: /^发布$/ }).last(),
-    page.locator('[role="button"]').filter({ hasText: /^发布$/ }).last(),
-    page.locator('.publishBtn, .publish-btn').filter({ hasText: /^发布$/ }).last(),
+    page.getByRole('button', { name: '发布', exact: true }).last(),
     page.getByText('发布', { exact: true }).last(),
   ];
 
@@ -244,28 +522,6 @@ async function findPublishAction(page) {
   }
 
   return null;
-}
-
-async function clickBottomPublishAction(page) {
-  await assertFinalPublishSettings(page);
-  const viewport = page.viewportSize() || { width: 1440, height: 1000 };
-  const x = Math.round(viewport.width / 2 + 30);
-  const y = Math.round(viewport.height - 44);
-  await page.mouse.click(x, y);
-  return { method: 'coordinate-fallback', x, y };
-}
-
-async function assertFinalPublishSettings(page) {
-  const status = await pageStatus(page);
-  const bodyText = status.bodyText || '';
-  const requiredTexts = ['内容设置', '更多设置'];
-  const missing = requiredTexts.filter((value) => !bodyText.includes(value));
-  if (missing.length > 0) {
-    throw new Error(`Xiaohongshu publish button was not found and final settings page is not confirmed: missing ${missing.join(', ')}`);
-  }
-  if (!bodyText.includes('发布') && !bodyText.includes('暂存')) {
-    throw new Error('Xiaohongshu publish button was not found and final action bar is not confirmed');
-  }
 }
 
 async function waitVisible(locator, timeout) {
@@ -403,12 +659,26 @@ function emitResult(result) {
   }));
 }
 
+function requireManualAction(stage, message, errorCode, details, page) {
+  emitEvent(stage, 'manual_required', message, details, { pageUrl: page.url() }, errorCode, message);
+  throw new ManualRequiredError(message, stage, errorCode, {
+    ...details,
+    stoppedBeforeSubmit: true,
+  });
+}
+
 function stageTitle(stage) {
   return ({
     load_browser_profile: '加载浏览器登录态',
     check_login_state: '检查账号登录态',
     open_editor: '打开发布编辑器',
     fill_content: '填写发布内容',
+    fill_final_content: '填写最终笔记内容',
+    select_template: '选择排版模板',
+    apply_cover_settings: '应用封面设置',
+    apply_content_declaration: '应用内容类型声明',
+    apply_visibility: '应用可见范围',
+    apply_permissions: '应用互动权限',
     platform_precheck: '平台发布前校验',
     submit_publish: '提交发布',
     capture_result: '捕捉发布结果',
@@ -419,10 +689,24 @@ function firstIncluded(value, candidates) {
   return candidates.find((item) => value.includes(item)) || '';
 }
 
-async function clickExactText(page, text) {
-  const locator = page.getByText(text, { exact: true }).first();
-  await locator.waitFor({ state: 'visible', timeout: 15000 });
+async function clickExactText(page, text, timeout = 15000) {
+  const locator = await waitForVisibleExactText(page, text, timeout);
+  if (!locator) {
+    throw new Error(`Visible text was not found: ${text}`);
+  }
   await locator.click();
+}
+
+async function waitForVisibleExactText(page, text, timeout) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    const locator = await firstVisibleLocator(page.getByText(text, { exact: true }));
+    if (locator) {
+      return locator;
+    }
+    await page.waitForTimeout(250);
+  }
+  return null;
 }
 
 async function waitForAnyText(page, values, timeout) {
@@ -447,6 +731,241 @@ async function visibleCount(locator) {
     }
   }
   return visible;
+}
+
+async function firstVisibleLocator(locator) {
+  const count = await locator.count().catch(() => 0);
+  for (let index = 0; index < count; index += 1) {
+    const candidate = locator.nth(index);
+    if (await candidate.isVisible().catch(() => false)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+async function firstAttachedLocator(locator) {
+  const count = await locator.count().catch(() => 0);
+  return count > 0 ? locator.first() : null;
+}
+
+async function currentVisibilityText(page) {
+  const knownValues = [
+    '公开可见',
+    '仅自己可见',
+    '仅互关好友可见',
+    '只给谁看',
+    '不给谁看',
+  ];
+  for (const text of knownValues) {
+    if (await firstVisibleLocator(page.getByText(text, { exact: true }))) {
+      return text;
+    }
+  }
+  return '';
+}
+
+async function setLabeledSwitch(page, label, desired) {
+  const labelLocator = await waitForVisibleExactText(page, label, 5000);
+  if (!labelLocator) {
+    throw new Error(`setting label was not found: ${label}`);
+  }
+
+  let scope = labelLocator;
+  for (let depth = 0; depth < 5; depth += 1) {
+    const checkbox = scope.locator('input[type="checkbox"]').first();
+    if (await checkbox.count().catch(() => 0)) {
+      const current = await checkbox.isChecked().catch(() => null);
+      if (current === desired) {
+        return;
+      }
+      if (await checkbox.isDisabled().catch(() => false)) {
+        throw new Error(`${label} switch is disabled`);
+      }
+      await checkbox.setChecked(desired, { force: true });
+      if (await checkbox.isChecked().catch(() => null) !== desired) {
+        throw new Error(`${label} switch did not retain requested value`);
+      }
+      return;
+    }
+
+    const roleSwitch = scope.locator('[role="switch"]').first();
+    if (await roleSwitch.count().catch(() => 0)) {
+      const current = (await roleSwitch.getAttribute('aria-checked')) === 'true';
+      if (current === desired) {
+        return;
+      }
+      if (await roleSwitch.getAttribute('aria-disabled') === 'true') {
+        throw new Error(`${label} switch is disabled`);
+      }
+      await roleSwitch.click();
+      const changed = (await roleSwitch.getAttribute('aria-checked')) === 'true';
+      if (changed !== desired) {
+        throw new Error(`${label} switch did not retain requested value`);
+      }
+      return;
+    }
+    scope = scope.locator('..');
+  }
+  throw new Error(`switch control was not found for: ${label}`);
+}
+
+async function fillCoverAuthorName(page, value) {
+  const directCandidates = [
+    page.locator('input[placeholder="请输入作者信息"]'),
+    page.locator('textarea[placeholder="请输入作者信息"]'),
+    page.locator('[contenteditable="true"][data-placeholder="请输入作者信息"]'),
+    page.locator('[contenteditable="true"][aria-label="请输入作者信息"]'),
+  ];
+  for (const candidates of directCandidates) {
+    const editable = await firstVisibleLocator(candidates);
+    if (editable) {
+      await editable.fill(value);
+      return;
+    }
+  }
+
+  const placeholder = await waitForVisibleExactText(page, '请输入作者信息', 3000);
+  if (!placeholder) {
+    throw new Error('cover author placeholder was not found');
+  }
+  const editableAncestor = placeholder.locator('xpath=ancestor-or-self::*[@contenteditable="true" or self::input or self::textarea][1]');
+  if (await editableAncestor.count().catch(() => 0)) {
+    await editableAncestor.fill(value);
+    return;
+  }
+  throw new Error('cover author editable control was not found');
+}
+
+function buildFinalCaption(caption, topics) {
+  const topicLine = topics.map((topic) => `#${topic}`).join(' ');
+  if (!topicLine) {
+    return caption;
+  }
+  if (!caption) {
+    return topicLine;
+  }
+  return `${caption}\n\n${topicLine}`;
+}
+
+function parsePlatformPayload(raw) {
+  let value;
+  try {
+    value = JSON.parse(raw);
+  } catch (error) {
+    throw new Error(`Invalid --platform-payload-json: ${error.message}`);
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('Invalid --platform-payload-json: expected an object');
+  }
+
+  const noteTitle = stringField(value, 'noteTitle');
+  const caption = stringField(value, 'caption');
+  if (!noteTitle.trim()) {
+    throw new Error('Xiaohongshu noteTitle is required');
+  }
+  if (Array.from(noteTitle).length > 20) {
+    throw new Error('Xiaohongshu noteTitle must not exceed 20 characters');
+  }
+  if (Array.from(caption).length > 1000) {
+    throw new Error('Xiaohongshu caption must not exceed 1000 characters');
+  }
+  if (!Array.isArray(value.topics) || value.topics.some((item) => typeof item !== 'string')) {
+    throw new Error('Xiaohongshu topics must be a string array');
+  }
+  const topics = normalizeTopics(value.topics);
+  if (Array.from(buildFinalCaption(caption, topics)).length > 1000) {
+    throw new Error('Xiaohongshu caption and topics must not exceed 1000 characters combined');
+  }
+
+  const templateIntent = stringField(value, 'templateIntent');
+  if (!['auto', 'minimal', 'literary', 'structured', 'notebook', 'visual'].includes(templateIntent)) {
+    throw new Error(`Unsupported Xiaohongshu templateIntent: ${templateIntent}`);
+  }
+  const cover = objectField(value, 'cover');
+  const authorName = stringField(cover, 'authorName');
+  if (Array.from(authorName).length > 20) {
+    throw new Error('Xiaohongshu cover authorName must not exceed 20 characters');
+  }
+
+  const contentDeclaration = objectField(value, 'contentDeclaration');
+  const declarationType = stringField(contentDeclaration, 'type');
+  if (!['none', 'fictional_entertainment', 'ai_generated', 'marketing', 'content_source'].includes(declarationType)) {
+    throw new Error(`Unsupported Xiaohongshu content declaration: ${declarationType}`);
+  }
+  const source = contentDeclaration.source == null ? '' : stringField(contentDeclaration, 'source');
+  if (declarationType === 'content_source' && !['self_created', 'reposted'].includes(source)) {
+    throw new Error(`Unsupported Xiaohongshu content source: ${source}`);
+  }
+
+  const visibility = stringField(value, 'visibility');
+  if (!['public', 'private', 'mutual'].includes(visibility)) {
+    throw new Error(`Unsupported Xiaohongshu visibility: ${visibility}`);
+  }
+  const allowRemix = optionalBooleanField(value, 'allowRemix');
+  const allowCopy = optionalBooleanField(value, 'allowCopy');
+
+  return {
+    noteTitle,
+    caption,
+    topics,
+    templateIntent,
+    cover: {
+      showAuthor: booleanField(cover, 'showAuthor'),
+      authorName,
+      showReadingInfo: booleanField(cover, 'showReadingInfo'),
+    },
+    contentDeclaration: { type: declarationType, source },
+    visibility,
+    allowRemix,
+    allowCopy,
+  };
+}
+
+function normalizeTopics(topics) {
+  const seen = new Set();
+  const result = [];
+  for (const item of topics) {
+    const topic = item.trim().replace(/^#+/, '').replace(/\s+/g, '');
+    if (!topic || seen.has(topic)) {
+      continue;
+    }
+    seen.add(topic);
+    result.push(topic);
+    if (result.length === 5) {
+      break;
+    }
+  }
+  return result;
+}
+
+function objectField(value, key) {
+  const field = value[key];
+  if (!field || typeof field !== 'object' || Array.isArray(field)) {
+    throw new Error(`Xiaohongshu platform payload field ${key} must be an object`);
+  }
+  return field;
+}
+
+function stringField(value, key) {
+  if (typeof value[key] !== 'string') {
+    throw new Error(`Xiaohongshu platform payload field ${key} must be a string`);
+  }
+  return value[key];
+}
+
+function booleanField(value, key) {
+  if (typeof value[key] !== 'boolean') {
+    throw new Error(`Xiaohongshu platform payload field ${key} must be a boolean`);
+  }
+  return value[key];
+}
+
+function optionalBooleanField(value, key) {
+  if (value[key] == null) {
+    return null;
+  }
+  return booleanField(value, key);
 }
 
 async function saveScreenshot(page, prefix) {
@@ -648,16 +1167,6 @@ function scoreIDCandidate(candidate, url) {
   if (candidate.key.toLowerCase() === 'id') score -= 15;
   if (/user|avatar|image|file|upload|material|template/.test(target)) score -= 40;
   return score;
-}
-
-function shortCaption(value) {
-  const first = value
-    .split(/\n+/)
-    .map((item) => item.trim())
-    .find(Boolean) || value.trim();
-  const hashtags = Array.from(value.matchAll(/#[\p{L}\p{N}_-]+/gu)).map((item) => item[0]);
-  const base = first.length > 220 ? `${first.slice(0, 220)}...` : first;
-  return `${base}${hashtags.length > 0 ? `\n\n${hashtags.slice(0, 5).join(' ')}` : ''}`;
 }
 
 async function importPlaywright() {
