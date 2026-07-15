@@ -16,6 +16,7 @@ import (
 	"geopress/backend/internal/integration/browseridentity"
 	"geopress/backend/internal/integration/xiaohongshu"
 	"geopress/backend/internal/model"
+	"geopress/backend/internal/service"
 )
 
 func main() {
@@ -163,6 +164,28 @@ func main() {
 	finishedAt := time.Now().UTC()
 	job.FinishedAt = &finishedAt
 	job.UpdatedAt = finishedAt
+	riskSignals := service.PublishRiskSignals{
+		Platform:        xiaohongshu.PlatformType,
+		CollectorStatus: result.Status,
+		EvidenceSource:  "xiaohongshu_content_metadata_sync",
+		ObservedAt:      finishedAt,
+		BrowserRuntime:  mapFromAny(result.Diagnostics["browserRuntime"]),
+	}
+	if result.Metadata != nil {
+		riskSignals.ContentStatus = result.Metadata.Status
+		riskSignals.StatusText = result.Metadata.StatusText
+		riskSignals.ContentVisible = result.Metadata.ExternalContentID != ""
+	}
+	riskObservation := service.EvaluatePublishRisk(riskSignals)
+	publishJob = service.ApplyPublishRiskToJob(publishJob, riskObservation)
+	updatedAccount, accountRestricted := service.ApplyPublishRiskToAccount(item.Account, publishJob.ID, riskObservation)
+	var restrictedAccount *model.MediaAccount
+	if accountRestricted {
+		restrictedAccount = &updatedAccount
+	}
+	if err := db.SavePublishRiskObservation(ctx, *workspaceID, publishJob.ID, restrictedAccount, riskObservation.Metadata()); err != nil {
+		log.Fatalf("save publish risk observation: %v", err)
+	}
 	if collectErr != nil && result.Status != "pending_reconcile" {
 		job.Status = "failed"
 		job.ErrorMessage = collectErr.Error()
@@ -188,6 +211,7 @@ func main() {
 			"externalContentId": resolvedExternalID,
 			"syncJobId":         job.ID,
 			"message":           job.ErrorMessage,
+			"riskObservation":   riskObservation.Metadata(),
 		})
 		return
 	}
@@ -210,6 +234,7 @@ func main() {
 		"externalContentId": metric.ExternalContentID,
 		"metricId":          metric.ID,
 		"capturedAt":        metric.CapturedAt,
+		"riskObservation":   riskObservation.Metadata(),
 		"metrics": map[string]any{
 			"viewCount":     metric.ViewCount,
 			"likeCount":     metric.LikeCount,
@@ -329,6 +354,11 @@ func stringFromAny(value any) string {
 	default:
 		return ""
 	}
+}
+
+func mapFromAny(value any) map[string]any {
+	result, _ := value.(map[string]any)
+	return result
 }
 
 func firstNonEmpty(values ...string) string {

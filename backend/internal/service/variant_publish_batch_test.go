@@ -106,3 +106,39 @@ func TestVariantPublishBatchRejectsDuplicateExistingAndBoundAccountTargets(t *te
 		t.Fatalf("outcomes = %#v", build.Batch.Outcomes)
 	}
 }
+
+func TestVariantPublishBatchKeepsManualHandoffButRejectsAutomaticRestrictedTarget(t *testing.T) {
+	now := time.Date(2026, 7, 10, 8, 0, 0, 0, time.UTC)
+	platform := model.MediaPlatform{
+		ID: "plt_xhs", Type: "xiaohongshu", Enabled: true, SupportsArticle: true, SupportsImage: true,
+		Capabilities: domain.MediaPlatformCapabilities{ContentFormats: []string{"article", "image"}},
+	}
+	dependencies := VariantPublishBatchDependencies{
+		Variants: []model.ContentVariant{
+			{ID: "ctv_auto", WorkspaceID: "wks_1", MasterContentID: "cnt_1", PlatformID: platform.ID, PublishFormatID: ai.FormatXiaohongshuLongArticle, Status: model.ContentVariantReady},
+			{ID: "ctv_manual", WorkspaceID: "wks_1", MasterContentID: "cnt_1", PlatformID: platform.ID, PublishFormatID: ai.FormatXiaohongshuImageNote, Status: model.ContentVariantReady},
+		},
+		Contents:  []model.Content{{ID: "cnt_1", WorkspaceID: "wks_1"}},
+		Platforms: []model.MediaPlatform{platform},
+		Accounts: []model.MediaAccount{{
+			ID: "acc_restricted", WorkspaceID: "wks_1", PlatformID: platform.ID, Status: "connected", HealthStatus: "restricted",
+		}},
+	}
+	command := VariantPublishBatchCommand{
+		ID: "vpb_restricted", WorkspaceID: "wks_1", UserID: "usr_1", IdempotencyKey: "key", RequestHash: "hash", CreatedAt: now,
+		Targets: []VariantPublishBatchTargetCommand{
+			{VariantPublishBatchTarget: model.VariantPublishBatchTarget{VariantID: "ctv_auto", MediaAccountID: "acc_restricted", NextRunAt: now.Add(time.Hour)}, ScheduleID: "sch_auto", JobID: "job_auto"},
+			{VariantPublishBatchTarget: model.VariantPublishBatchTarget{VariantID: "ctv_manual", MediaAccountID: "acc_restricted", NextRunAt: now.Add(2 * time.Hour)}, ScheduleID: "sch_manual", JobID: "job_manual"},
+		},
+	}
+	build, err := (VariantPublishBatchService{}).Build(command, dependencies)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if build.Batch.Outcomes[0].Code != "account_publish_restricted" {
+		t.Fatalf("automatic outcome = %#v", build.Batch.Outcomes[0])
+	}
+	if build.Batch.Outcomes[1].Status != model.VariantPublishBatchManualPending || len(build.Jobs) != 1 {
+		t.Fatalf("manual handoff should remain available: %#v", build)
+	}
+}

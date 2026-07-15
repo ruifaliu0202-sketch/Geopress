@@ -113,6 +113,7 @@ try {
     network: summarizeNetwork(networkEvents),
     networkCapturePath: path.join(debugDir, 'network-capture.json'),
     interactionPolicy: interaction.diagnostics(),
+    browserRuntime: managedBrowser.descriptor,
   };
   await writeFile(result.networkCapturePath, JSON.stringify(sanitizeForOutput(networkEvents), null, 2), 'utf8');
   await writeFile(outputFile, JSON.stringify(sanitizeForOutput(result), null, 2), 'utf8');

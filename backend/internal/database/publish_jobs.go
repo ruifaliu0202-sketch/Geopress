@@ -131,6 +131,19 @@ func (db *DB) ClaimDuePublishJobRun(ctx context.Context, now time.Time, runID st
 		  AND due_job.scheduled_at <= $1
 		  AND NOT EXISTS (
 			  SELECT 1
+			  FROM media_accounts AS restricted_account
+			  WHERE restricted_account.id = due_job.media_account_id
+			    AND restricted_account.workspace_id = due_job.workspace_id
+			    AND (
+				  restricted_account.health_status = 'restricted'
+				  OR (
+					  restricted_account.health_status = ''
+					  AND restricted_account.credentials->>'publishRiskStatus' = 'restricted'
+				  )
+			    )
+		  )
+		  AND NOT EXISTS (
+			  SELECT 1
 			  FROM publish_jobs AS running_job
 			  WHERE running_job.media_account_id = due_job.media_account_id
 			    AND running_job.status = 'running'

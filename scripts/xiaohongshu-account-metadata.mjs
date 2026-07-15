@@ -61,7 +61,7 @@ try {
     metadataUrl,
     capturedAt: new Date().toISOString(),
     error: error instanceof Error ? error.message : String(error),
-    diagnostics: { interactionPolicy: actionPolicy?.diagnostics() },
+    diagnostics: { interactionPolicy: actionPolicy?.diagnostics(), browserRuntime: managedBrowser?.descriptor },
   };
   await writeResult(result).catch(() => undefined);
   process.stderr.write(`${JSON.stringify(result)}\n`);
@@ -224,6 +224,7 @@ async function finalizeAccountResult(page, result) {
     diagnostics: {
       ...(result.diagnostics || {}),
       interactionPolicy: actionPolicy?.diagnostics(),
+      browserRuntime: managedBrowser?.descriptor,
     },
   };
   await writeDebug(page, finalized);

@@ -101,6 +101,11 @@ func (h *WorkspaceHandler) CreateVariantPublishBatch(c *gin.Context) {
 		Schedules: append([]model.PublishSchedule(nil), h.schedules...),
 	}
 	h.mu.RUnlock()
+	dependencies.Accounts, err = h.refreshMediaAccountRiskStates(c.Request.Context(), workspaceID, dependencies.Accounts)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "media account risk state could not be loaded"})
+		return
+	}
 	now := time.Now().UTC()
 	command := service.VariantPublishBatchCommand{
 		ID:              batchID,

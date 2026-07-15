@@ -111,6 +111,7 @@ try {
       networkCapturePath,
       networkCandidates: publishIdentity.candidates,
       interactionPolicy: actionPolicy.diagnostics(),
+      browserRuntime: managedBrowser.descriptor,
     },
   });
 } catch (error) {

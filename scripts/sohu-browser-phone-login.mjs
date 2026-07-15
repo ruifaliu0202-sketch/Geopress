@@ -641,6 +641,7 @@ function baseState(status, message) {
     allowedActions: [],
     warnings: [],
     interactionPolicy: interaction?.diagnostics(),
+    browserRuntime: managedBrowser?.descriptor,
   };
 }
 

@@ -69,7 +69,7 @@ try {
     publishJobId,
     capturedAt: new Date().toISOString(),
     error: error instanceof Error ? error.message : String(error),
-    diagnostics: { interactionPolicy: actionPolicy?.diagnostics() },
+    diagnostics: { interactionPolicy: actionPolicy?.diagnostics(), browserRuntime: managedBrowser?.descriptor },
   };
   await writeResult(result).catch(() => undefined);
   process.stderr.write(`${JSON.stringify(result)}\n`);
@@ -282,6 +282,7 @@ async function finalizeResult(page, networkCapture, partial) {
       eventCount: events.length,
       relevantEvents: events.slice(-30).map(summarizeEvent),
       interactionPolicy: actionPolicy?.diagnostics(),
+      browserRuntime: managedBrowser?.descriptor,
     },
   };
   if (debugDir) {

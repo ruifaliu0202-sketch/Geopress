@@ -43,7 +43,7 @@ export async function runBrowserLogin(config) {
   try {
     const page = context.pages()[0] ?? (await context.newPage());
     const interaction = createBrowserInteraction(page, { args });
-    const runtime = { ...config, action, sessionId, profileDir, loginUrl, qrSelector, qrWaitMs, stateFile, leaseFile, watchTimeoutMs, pollMs, interaction };
+    const runtime = { ...config, action, sessionId, profileDir, loginUrl, qrSelector, qrWaitMs, stateFile, leaseFile, watchTimeoutMs, pollMs, interaction, browserRuntime: managedBrowser.descriptor };
     if (action === 'start') {
       const result = await startLogin(page, runtime);
       console.log(JSON.stringify(result));
@@ -314,19 +314,19 @@ async function loginStatus(page, config) {
 
   for (const cookieName of config.loggedInCookieNames || []) {
     if (names.has(cookieName) && !onLoginPage && (hasCreatorShell || !hasLoginText)) {
-      return status(true, pageUrl, title, cookieNames, bodyText, `cookie_present:${cookieName}`, interactionPolicy);
+      return status(true, pageUrl, title, cookieNames, bodyText, `cookie_present:${cookieName}`, interactionPolicy, config.browserRuntime);
     }
   }
 
   if (!onLoginPage && hasCreatorShell && !hasLoginText) {
-    return status(true, pageUrl, title, cookieNames, bodyText, 'creator_shell_text_present', interactionPolicy);
+    return status(true, pageUrl, title, cookieNames, bodyText, 'creator_shell_text_present', interactionPolicy, config.browserRuntime);
   }
 
   if (!onLoginPage && !hasLoginText) {
-    return status(true, pageUrl, title, cookieNames, bodyText, 'left_login_page', interactionPolicy);
+    return status(true, pageUrl, title, cookieNames, bodyText, 'left_login_page', interactionPolicy, config.browserRuntime);
   }
 
-  return status(false, pageUrl, title, cookieNames, bodyText, 'login_not_confirmed', interactionPolicy);
+  return status(false, pageUrl, title, cookieNames, bodyText, 'login_not_confirmed', interactionPolicy, config.browserRuntime);
 }
 
 function activeFrames(page) {
@@ -344,7 +344,7 @@ async function visiblePageText(page) {
   return chunks.join('\n');
 }
 
-function status(loggedIn, pageUrl, title, cookieNames, bodyText, reason, interactionPolicy) {
+function status(loggedIn, pageUrl, title, cookieNames, bodyText, reason, interactionPolicy, browserRuntime) {
   return {
     loggedIn,
     pageUrl,
@@ -353,6 +353,7 @@ function status(loggedIn, pageUrl, title, cookieNames, bodyText, reason, interac
     bodyText: bodyText.slice(0, 1000),
     reason,
     interactionPolicy,
+    browserRuntime,
   };
 }
 
@@ -369,6 +370,7 @@ function baseResult(page, config, overrides) {
     rawStatus: {
       url: page.url(),
       interactionPolicy: config.interaction?.diagnostics(),
+      browserRuntime: config.browserRuntime,
     },
     ...overrides,
   };

@@ -84,3 +84,74 @@ func savePublishResult(ctx context.Context, queryer repository.Queryer, item mod
 	}
 	return nil
 }
+
+// SavePublishRiskObservation updates delayed risk evidence without changing the
+// transport result. A restricted account update is committed in the same transaction.
+func (db *DB) SavePublishRiskObservation(
+	ctx context.Context,
+	workspaceID string,
+	jobID string,
+	restrictedAccount *model.MediaAccount,
+	observation map[string]any,
+) error {
+	if db == nil || db.conn == nil {
+		return nil
+	}
+	if workspaceID == "" || observation["status"] == nil {
+		return fmt.Errorf("publish risk observation requires workspace and status")
+	}
+	encoded, err := json.Marshal(nonNilAnyMap(observation))
+	if err != nil {
+		return fmt.Errorf("marshal publish risk observation: %w", err)
+	}
+	tx, err := db.conn.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin publish risk observation transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if jobID != "" {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE publish_jobs
+			SET attribution_metadata = jsonb_set(attribution_metadata, '{riskObservation}', $3::jsonb, true)
+			WHERE workspace_id = $1 AND id = $2
+		`, workspaceID, jobID, string(encoded)); err != nil {
+			return fmt.Errorf("update publish job risk observation: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE publish_results
+			SET response = jsonb_set(response, '{riskObservation}', $3::jsonb, true)
+			WHERE workspace_id = $1 AND job_id = $2
+		`, workspaceID, jobID, string(encoded)); err != nil {
+			return fmt.Errorf("update publish result risk observation: %w", err)
+		}
+	}
+	if restrictedAccount != nil {
+		if restrictedAccount.WorkspaceID != workspaceID || restrictedAccount.ID == "" {
+			return fmt.Errorf("restricted account lineage must match risk observation workspace")
+		}
+		riskCredentials := map[string]string{
+			"publishRiskStatus":     restrictedAccount.CredentialMeta["publishRiskStatus"],
+			"publishRiskObservedAt": restrictedAccount.CredentialMeta["publishRiskObservedAt"],
+			"publishRiskJobId":      restrictedAccount.CredentialMeta["publishRiskJobId"],
+		}
+		credentialsJSON, err := json.Marshal(riskCredentials)
+		if err != nil {
+			return fmt.Errorf("marshal restricted account risk metadata: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE media_accounts
+			SET health_status = $3,
+			    health_notes = $4,
+			    credentials = credentials || $5::jsonb,
+			    updated_at = $6
+			WHERE workspace_id = $1 AND id = $2
+		`, workspaceID, restrictedAccount.ID, restrictedAccount.HealthStatus, restrictedAccount.HealthNotes, string(credentialsJSON), time.Now().UTC()); err != nil {
+			return fmt.Errorf("update restricted media account: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit publish risk observation: %w", err)
+	}
+	return nil
+}

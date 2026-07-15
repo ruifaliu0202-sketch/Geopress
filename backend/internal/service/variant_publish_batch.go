@@ -184,6 +184,11 @@ func buildVariantPublishTarget(
 	}
 
 	manual := publishTargetRequiresManualHandoff(format, platform)
+	if !manual {
+		if reason := AutomaticPublishBlockReason(account); reason != "" {
+			return fail("account_publish_restricted", reason)
+		}
+	}
 	jobStatus := model.PublishJobQueued
 	outcomeStatus := model.VariantPublishBatchQueued
 	lastMessage := "Waiting for scheduled publish window."

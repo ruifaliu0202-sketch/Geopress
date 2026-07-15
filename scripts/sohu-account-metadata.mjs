@@ -66,7 +66,7 @@ try {
     metadataUrl,
     capturedAt: new Date().toISOString(),
     error: error instanceof Error ? error.message : String(error),
-    diagnostics: { interactionPolicy: interaction?.diagnostics() },
+    diagnostics: { interactionPolicy: interaction?.diagnostics(), browserRuntime: managedBrowser?.descriptor },
   };
   await writeResult(result).catch(() => undefined);
   process.stderr.write(`${JSON.stringify(result)}\n`);
@@ -94,7 +94,7 @@ async function collectMetadata(page) {
       title: await safeTitle(page),
       capturedAt: new Date().toISOString(),
       loginState,
-      diagnostics: { ...collector.diagnostics(), interactionPolicy: interaction.diagnostics() },
+      diagnostics: { ...collector.diagnostics(), interactionPolicy: interaction.diagnostics(), browserRuntime: managedBrowser.descriptor },
     };
     await writeDebug(page, result, collector);
     return result;
@@ -129,7 +129,7 @@ async function collectMetadata(page) {
     },
     loginState,
     metadata,
-    diagnostics: { ...collector.diagnostics(), interactionPolicy: interaction.diagnostics() },
+    diagnostics: { ...collector.diagnostics(), interactionPolicy: interaction.diagnostics(), browserRuntime: managedBrowser.descriptor },
   };
   await writeDebug(page, result, collector);
   return result;

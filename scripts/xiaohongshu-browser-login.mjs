@@ -194,6 +194,7 @@ async function loginStatus(page) {
       bodyText: bodyText.slice(0, 1000),
       reason: 'login_cookie_present',
       interactionPolicy: interaction?.diagnostics(),
+      browserRuntime: managedBrowser.descriptor,
     };
   }
 
@@ -207,6 +208,7 @@ async function loginStatus(page) {
         bodyText: bodyText.slice(0, 1000),
         reason: 'left_login_page',
         interactionPolicy: interaction?.diagnostics(),
+        browserRuntime: managedBrowser.descriptor,
       };
     }
   }
@@ -219,6 +221,7 @@ async function loginStatus(page) {
     bodyText: bodyText.slice(0, 1000),
     reason: 'login_not_confirmed',
     interactionPolicy: interaction?.diagnostics(),
+    browserRuntime: managedBrowser.descriptor,
   };
 }
 
@@ -232,6 +235,7 @@ function baseResult(page, overrides) {
     rawStatus: {
       url: page.url(),
       interactionPolicy: interaction?.diagnostics(),
+      browserRuntime: managedBrowser.descriptor,
     },
     ...overrides,
   };

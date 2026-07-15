@@ -3601,12 +3601,23 @@ func (h *WorkspaceHandler) PreparePublish(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "media account not found"})
 		return
 	}
+	account, err := h.refreshMediaAccountRiskState(c.Request.Context(), account)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "media account risk state could not be loaded"})
+		return
+	}
 	if !platformOK || !platform.Enabled {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "media platform is not enabled"})
 		return
 	}
 
 	publishFormatID := publishFormatForContent(content, req.PublishFormatID, defaultPublishFormatForPlatform(platform.Type))
+	if supportsAutomatedPublishFormat(platform.Type, publishFormatID) {
+		if reason := service.AutomaticPublishBlockReason(account); reason != "" {
+			c.JSON(http.StatusConflict, gin.H{"error": reason})
+			return
+		}
+	}
 	publisher, supported := publishPrepareForFormat(platform.Type, publishFormatID)
 	if !supported {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "media platform does not support publish preparation"})
@@ -3660,6 +3671,11 @@ func (h *WorkspaceHandler) CreatePublishJob(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "media account not found"})
 		return
 	}
+	account, err := h.refreshMediaAccountRiskState(c.Request.Context(), account)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "media account risk state could not be loaded"})
+		return
+	}
 	if !platformOK || !platform.Enabled {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "media platform is not enabled"})
 		return
@@ -3671,6 +3687,12 @@ func (h *WorkspaceHandler) CreatePublishJob(c *gin.Context) {
 		return
 	}
 	effectivePublishFormatID := publishFormatForContent(content, req.PreparedPost.PublishFormatID, defaultPublishFormatForPlatform(platform.Type))
+	if supportsAutomatedPublishFormat(platform.Type, effectivePublishFormatID) {
+		if reason := service.AutomaticPublishBlockReason(account); reason != "" {
+			c.JSON(http.StatusConflict, gin.H{"error": reason})
+			return
+		}
+	}
 	if req.PreparedPost.PublishFormatID != "" && req.PreparedPost.PublishFormatID != effectivePublishFormatID {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "preparedPost publish format does not match content"})
 		return
@@ -3966,6 +3988,8 @@ func (h *WorkspaceHandler) ConfirmPublishJob(c *gin.Context) {
 	var updatedJob model.PublishJob
 	var updatedContent model.Content
 	var updatedVariant model.ContentVariant
+	var platformType string
+	now := time.Now().UTC()
 	h.mu.Lock()
 	for index := range h.jobs {
 		job := &h.jobs[index]
@@ -3979,15 +4003,22 @@ func (h *WorkspaceHandler) ConfirmPublishJob(c *gin.Context) {
 		job.AttributionMetadata = mergeAnyMaps(job.AttributionMetadata, map[string]any{
 			"externalUrl":       externalURL,
 			"attributionSource": "manual_publish_confirm",
-			"attributedAt":      time.Now().UTC().Format(time.RFC3339),
+			"attributedAt":      now.Format(time.RFC3339),
 		})
+		if account, found := h.mediaAccountByID(workspaceID, job.MediaAccountID); found {
+			if platform, platformFound := h.mediaPlatformByID(account.PlatformID); platformFound {
+				platformType = platform.Type
+			}
+		}
+		observation := service.PendingPublishRiskObservation(platformType, now, nil)
+		*job = service.ApplyPublishRiskToJob(*job, observation)
 		h.updateContentStatusLocked(workspaceID, job.ContentID, model.ContentPublished)
 		updatedVariant, _ = h.updateContentVariantStatusLocked(workspaceID, job.ContentVariantID, model.ContentVariantPublished)
 		updatedJob = *job
 		updatedContent, _ = h.contentByID(workspaceID, job.ContentID)
 		if updatedContent.ID != "" {
 			updatedContent.AttributedMediaAccountID = job.MediaAccountID
-			updatedContent.AttributionMetadata = contentAttributionMetadata(updatedContent.AttributionMetadata, job.MediaAccountID, "manual_publish_confirm", time.Now().UTC())
+			updatedContent.AttributionMetadata = contentAttributionMetadata(updatedContent.AttributionMetadata, job.MediaAccountID, "manual_publish_confirm", now)
 			h.replaceContentLocked(updatedContent)
 		}
 		break
@@ -4000,8 +4031,9 @@ func (h *WorkspaceHandler) ConfirmPublishJob(c *gin.Context) {
 	}
 	publishResult := model.PublishResultRecord{
 		ID: publishResultID(updatedJob.ID), WorkspaceID: workspaceID, JobID: updatedJob.ID, MediaAccountID: updatedJob.MediaAccountID,
-		Status: "succeeded", ExternalURL: externalURL, Response: map[string]any{"source": "manual_publish_confirm", "message": updatedJob.LastMessage}, CreatedAt: time.Now().UTC(),
+		Status: "succeeded", ExternalURL: externalURL, Response: map[string]any{"source": "manual_publish_confirm", "message": updatedJob.LastMessage}, CreatedAt: now,
 	}
+	publishResult = service.ApplyPublishRiskToResult(publishResult, service.PendingPublishRiskObservation(platformType, now, nil))
 	if err := h.savePublishCompletion(c.Request.Context(), updatedJob, updatedContent, updatedVariant, publishResult); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "publish confirmation was not persisted"})
 		return
@@ -4032,8 +4064,16 @@ func (h *WorkspaceHandler) preparePublishRunInput(
 	if !contentOK || !accountOK || !platformOK || !workspaceOK {
 		return publishing.PreparedPost{}, model.PublishJob{}, model.Workspace{}, model.MediaAccount{}, model.MediaPlatform{}, &publishRunInputError{status: http.StatusBadRequest, message: "publish job references missing content, workspace, or account"}
 	}
+	refreshedAccount, err := h.refreshMediaAccountRiskState(ctx, account)
+	if err != nil {
+		return publishing.PreparedPost{}, model.PublishJob{}, model.Workspace{}, model.MediaAccount{}, model.MediaPlatform{}, &publishRunInputError{status: http.StatusInternalServerError, message: "media account risk state could not be loaded"}
+	}
+	account = refreshedAccount
 	if !platform.Enabled {
 		return publishing.PreparedPost{}, model.PublishJob{}, model.Workspace{}, model.MediaAccount{}, model.MediaPlatform{}, &publishRunInputError{status: http.StatusBadRequest, message: "media platform is not enabled"}
+	}
+	if reason := service.AutomaticPublishBlockReason(account); reason != "" {
+		return publishing.PreparedPost{}, model.PublishJob{}, model.Workspace{}, model.MediaAccount{}, model.MediaPlatform{}, &publishRunInputError{status: http.StatusConflict, message: reason}
 	}
 	if variant.ID != "" && (variant.PlatformID != platform.ID || (variant.MediaAccountID != "" && variant.MediaAccountID != account.ID)) {
 		return publishing.PreparedPost{}, model.PublishJob{}, model.Workspace{}, model.MediaAccount{}, model.MediaPlatform{}, &publishRunInputError{status: http.StatusBadRequest, message: "publish job variant does not match account platform"}
@@ -4288,6 +4328,13 @@ func (h *WorkspaceHandler) runPublishWithObserver(
 		})
 		return publishing.PublishResult{}, errors.New("publish account or platform is empty")
 	}
+	if reason := service.AutomaticPublishBlockReason(account); reason != "" {
+		emitPublishObserverEvent(observer, publishing.PublishEvent{
+			Stage: "validate_account", NodeID: "validate_account", Status: publishing.PublishEventFailed,
+			Title: "校验发布账号", Message: reason, ErrorCode: "publish_account_restricted", ErrorMessage: reason,
+		})
+		return publishing.PublishResult{}, errors.New(reason)
+	}
 	emitPublishObserverEvent(observer, publishing.PublishEvent{
 		Stage:   "validate_account",
 		NodeID:  "validate_account",
@@ -4392,6 +4439,11 @@ func (h *WorkspaceHandler) runPublishWithObserver(
 		}
 	}
 
+	attributedAt := time.Now().UTC()
+	var riskObservation service.PublishRiskObservation
+	if publishResultSucceeded(result) {
+		riskObservation = service.PendingPublishRiskObservation(platform.Type, attributedAt, service.PublishBrowserRuntime(result.RawResponse))
+	}
 	h.mu.Lock()
 	job := h.updateJobStatusLocked(workspaceID, jobID, status, result.ExternalURL, message)
 	if job.ID != "" {
@@ -4401,8 +4453,11 @@ func (h *WorkspaceHandler) runPublishWithObserver(
 			"externalId":        result.ExternalID,
 			"publishResult":     result.Status,
 			"attributionSource": "publish_run",
-			"attributedAt":      time.Now().UTC().Format(time.RFC3339),
+			"attributedAt":      attributedAt.Format(time.RFC3339),
 		})
+		if publishResultSucceeded(result) {
+			job = service.ApplyPublishRiskToJob(job, riskObservation)
+		}
 		h.replacePublishJobLocked(job)
 	}
 	var publishedContent model.Content
@@ -4413,7 +4468,7 @@ func (h *WorkspaceHandler) runPublishWithObserver(
 		publishedContent, _ = h.contentByID(workspaceID, job.ContentID)
 		if publishedContent.ID != "" {
 			publishedContent.AttributedMediaAccountID = account.ID
-			publishedContent.AttributionMetadata = contentAttributionMetadata(publishedContent.AttributionMetadata, account.ID, "publish_run", time.Now().UTC())
+			publishedContent.AttributionMetadata = contentAttributionMetadata(publishedContent.AttributionMetadata, account.ID, "publish_run", attributedAt)
 			h.replaceContentLocked(publishedContent)
 		}
 	}
@@ -4423,8 +4478,9 @@ func (h *WorkspaceHandler) runPublishWithObserver(
 			publishResult := model.PublishResultRecord{
 				ID: publishResultID(job.ID), WorkspaceID: workspaceID, JobID: job.ID, MediaAccountID: job.MediaAccountID,
 				Status: defaultString(result.Status, "succeeded"), ExternalURL: result.ExternalURL, ExternalID: result.ExternalID,
-				Response: mergeAnyMaps(result.RawResponse, map[string]any{"message": result.Message}), CreatedAt: time.Now().UTC(),
+				Response: mergeAnyMaps(result.RawResponse, map[string]any{"message": result.Message}), CreatedAt: attributedAt,
 			}
+			publishResult = service.ApplyPublishRiskToResult(publishResult, riskObservation)
 			if err := h.savePublishCompletion(ctx, job, publishedContent, publishedVariant, publishResult); err != nil {
 				return publishing.PublishResult{}, fmt.Errorf("persist publish result: %w", err)
 			}

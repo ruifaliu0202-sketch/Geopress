@@ -78,6 +78,7 @@ emitEvent('load_browser_profile', 'succeeded', `已加载${config.platformName}�
         networkCapturePath,
         networkCandidates: publishIdentity.candidates,
         interactionPolicy: interaction.diagnostics(),
+        browserRuntime: managedBrowser.descriptor,
       },
     });
   } catch (error) {
