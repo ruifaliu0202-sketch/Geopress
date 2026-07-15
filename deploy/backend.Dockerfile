@@ -17,7 +17,11 @@ ENV APP_ENV=production \
     GEOPRESS_PROJECT_ROOT=/app \
     GEOPRESS_NODE_BIN=/usr/local/bin/node \
     GEOPRESS_CHROME_PATH=/usr/bin/chromium \
+    GEOPRESS_BROWSER_ENGINE=stock_chromium \
     GEOPRESS_BROWSER_PERSONA=cn_managed_desktop \
+    GEOPRESS_BROWSER_EGRESS=datacenter_direct \
+    GEOPRESS_BROWSER_MOTOR_PROFILE=balanced_desktop_v1 \
+    GEOPRESS_FINGERPRINT_CHROMIUM_MANIFEST=/app/deploy/browser/fingerprint-chromium-linux-x64.json \
     GEOPRESS_BROWSER_HEADLESS=true \
     GEOPRESS_CHROMIUM_NO_SANDBOX=true \
     PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
@@ -29,12 +33,14 @@ RUN apt-get update \
         fonts-noto-cjk \
         fonts-noto-color-emoji \
         postgresql-client \
+        xz-utils \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
 COPY --from=build /out/geopress-api /app/geopress-api
 COPY scripts/ /app/scripts/
+COPY deploy/browser/ /app/deploy/browser/
 COPY backend/migrations/ /app/backend/migrations/
 COPY frontend/package.json /tmp/frontend-package.json
 
