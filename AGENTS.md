@@ -442,7 +442,10 @@ Relevant environment variables:
 - Embedding provider/model/dimensions/key are currently configured through the platform admin AI configuration and persisted in `system_settings`/`system_secrets`. The runtime supports `mock`, `openai`, and `gemini` embedding providers; environment variables only seed the generation provider path unless config loading is extended.
 - `GEOPRESS_NODE_BIN`: Node.js binary used by browser Playwright workers.
 - `GEOPRESS_CHROME_PATH`: Chromium/Chrome executable used by the Playwright worker.
-- `GEOPRESS_BROWSER_USER_AGENT`: override the default desktop Chrome user agent used by all Playwright browser contexts. Individual worker `--user-agent` values take precedence.
+- `GEOPRESS_BROWSER_PERSONA`: shared browser runtime policy. `cn_managed_desktop` is the Linux/Docker-compatible default; `cn_home_linux_desktop` requires a visible Linux x64 worker; `cn_home_windows_desktop` requires a visible Windows x64 worker and must not be enabled on Linux to spoof Windows.
+- `GEOPRESS_BROWSER_CHANNEL`: Playwright browser channel such as `chrome`, used only when `GEOPRESS_CHROME_PATH` is empty.
+- `GEOPRESS_BROWSER_USER_AGENT`: optional browser user-agent override used by all Playwright browser contexts. Individual worker `--user-agent` values take precedence. Managed contexts otherwise use the browser-native user agent so UA and client hints track the actual browser build.
+- `GEOPRESS_CHROMIUM_ARGS_JSON`: optional JSON string array of custom Chromium flags. Use it to pass a mounted configuration file or supported flags to a custom Chromium build. The shared runtime rejects profile, headless, locale, debugging, sandbox, screen, and automation flags that conflict with managed Playwright options.
 - `GEOPRESS_BROWSER_MIN_ACTION_INTERVAL_MS`: minimum interval between Xiaohongshu publisher/collector actions; defaults to `350` ms.
 - `GEOPRESS_BROWSER_ACTION_WINDOW_MS`: rolling action-rate window for Xiaohongshu publisher/collector actions; defaults to `5000` ms.
 - `GEOPRESS_BROWSER_MAX_ACTIONS_PER_WINDOW`: maximum Xiaohongshu publisher/collector actions in one rolling window; defaults to `8`.
@@ -464,7 +467,7 @@ Relevant environment variables:
 - `GEOPRESS_SOHU_BROWSER_LOGIN_SCRIPT`, `GEOPRESS_SOHU_BROWSER_PUBLISH_SCRIPT`: override Sohu/搜狐号 Playwright worker scripts.
 - `GEOPRESS_SOHU_ACCOUNT_METADATA_SCRIPT`: override path for the Sohu/搜狐号 account metadata script.
 - `GEOPRESS_SOHU_METADATA_TIMEOUT_SECONDS`: Sohu/搜狐号 account metadata collector timeout.
-- `GEOPRESS_SOHU_USER_AGENT`: override the Sohu browser user agent ahead of the global browser UA. The project default pins a full Chrome version because Sohu CDN may return HTML 403 for generic `Chrome/<major>.0.0.0` user agents, causing Chrome ORB to block JS/CSS and show a blank login page.
+- `GEOPRESS_SOHU_USER_AGENT`: optional Sohu browser user agent ahead of the global browser UA. If Sohu CDN returns HTML 403 for a reduced `Chrome/<major>.0.0.0` user agent, configure a full UA that exactly matches the installed Chrome build; do not use an OS/browser combination different from the worker.
 - `GEOPRESS_BROWSER_HEADLESS`: set to `false` for visible local Playwright debugging.
 - `GEOPRESS_CHROMIUM_NO_SANDBOX`: set to `true` only when the runtime requires no-sandbox Chromium launch flags.
 
@@ -526,6 +529,8 @@ Implementation direction:
 - Strategy resolution lives behind `mediaAuthStrategy`: `qr_browser` supports `qr_login`, and `phone_sms_browser` supports `phone_sms`.
 - Store the browser profile under `runtime/browser-profiles/{workspaceId}/{accountId}`.
 - Use a Playwright persistent browser context, not a mock login session.
+- All Playwright entry points must use `scripts/lib/geopress-browser-runtime.mjs`. The runtime policy owns locale, timezone, screen, viewport, DPR, browser source, headless mode, and the account-level Profile lease; platform scripts must not assemble their own launch args.
+- Profile leases are stored beside the Profile as `<profileDir>.geopress-browser-lease`. Login, publish, metadata collection, content reconciliation, smoke tests, and observation tools share the same lease, so only one sensitive browser operation can own an account at a time.
 - The backend starts a persistent Chromium context for the workspace/account profile, opens the platform login page, screenshots the visible QR/captcha element when needed, and returns that image data to the frontend.
 - The complete step must re-open/read the same persistent browser profile and confirm the platform login state before marking the media account connected.
 - Browser login session metadata is stored in `media_account_login_sessions` so the start/complete flow survives handler memory loss. Account credential metadata remains a compatibility fallback.
