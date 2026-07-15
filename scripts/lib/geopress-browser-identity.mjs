@@ -1,0 +1,93 @@
+import { createHmac } from 'node:crypto';
+import path from 'node:path';
+
+export const BROWSER_IDENTITY_SEED_VERSION = 'hmac_sha256_v1';
+
+const BOUNDED_IDENTITY_VALUE = /^[a-zA-Z0-9._:-]{1,96}$/;
+const MINIMUM_SECRET_BYTES = 16;
+
+export class BrowserIdentityError extends Error {
+  constructor(message, code, details = {}) {
+    super(message);
+    this.name = 'BrowserIdentityError';
+    this.code = code;
+    this.details = details;
+  }
+}
+
+export function resolveBrowserIdentity({
+  commandLine = {},
+  environment = process.env,
+  profileDir,
+  requireFingerprintSeed = false,
+} = {}) {
+  const workspaceID = boundedValue(commandLine['workspace-id'], 'workspace_id');
+  const accountID = boundedValue(commandLine['account-id'], 'account_id');
+  const revision = boundedValue(
+    commandLine['browser-identity-revision'] || environment.GEOPRESS_BROWSER_IDENTITY_REVISION || 'v1',
+    'identity_revision',
+  );
+  const explicit = Boolean(workspaceID && accountID);
+  if (Boolean(workspaceID) !== Boolean(accountID)) {
+    throw new BrowserIdentityError(
+      'Browser identity requires both workspace and account ids',
+      'incomplete_browser_identity',
+    );
+  }
+
+  const identityKey = explicit
+    ? JSON.stringify(['workspace_account', workspaceID, accountID])
+    : JSON.stringify(['profile', path.resolve(requiredString(profileDir, 'profileDir'))]);
+  const secret = String(environment.GEOPRESS_BROWSER_IDENTITY_SECRET || '');
+  let fingerprintSeed;
+  if (requireFingerprintSeed) {
+    if (Buffer.byteLength(secret, 'utf8') < MINIMUM_SECRET_BYTES) {
+      throw new BrowserIdentityError(
+        `Browser identity secret must contain at least ${MINIMUM_SECRET_BYTES} bytes`,
+        'browser_identity_secret_required',
+      );
+    }
+    fingerprintSeed = deriveFingerprintSeed({ secret, identityKey, revision });
+  }
+
+  return Object.freeze({
+    revision,
+    seedVersion: BROWSER_IDENTITY_SEED_VERSION,
+    fingerprintSeed,
+    descriptor: Object.freeze({
+      identityScope: explicit ? 'workspace_account' : 'profile',
+      identityRevision: revision,
+      seedDerivationVersion: BROWSER_IDENTITY_SEED_VERSION,
+      seedConfigured: fingerprintSeed !== undefined,
+    }),
+  });
+}
+
+export function deriveFingerprintSeed({ secret, identityKey, revision } = {}) {
+  const normalizedSecret = requiredString(secret, 'secret');
+  const normalizedKey = requiredString(identityKey, 'identityKey');
+  const normalizedRevision = requiredString(revision, 'revision');
+  const digest = createHmac('sha256', normalizedSecret)
+    .update(JSON.stringify(['geopress-browser-fingerprint', BROWSER_IDENTITY_SEED_VERSION, normalizedKey, normalizedRevision]))
+    .digest();
+  for (let offset = 0; offset <= digest.length - 4; offset += 4) {
+    const value = digest.readUInt32BE(offset);
+    if (value !== 0) return value;
+  }
+  return 1;
+}
+
+function boundedValue(value, field) {
+  const normalized = String(value || '').trim();
+  if (!normalized) return '';
+  if (!BOUNDED_IDENTITY_VALUE.test(normalized)) {
+    throw new BrowserIdentityError(`Invalid browser ${field}`, `invalid_browser_${field}`);
+  }
+  return normalized;
+}
+
+function requiredString(value, name) {
+  const normalized = String(value || '').trim();
+  if (normalized) return normalized;
+  throw new TypeError(`${name} is required`);
+}
