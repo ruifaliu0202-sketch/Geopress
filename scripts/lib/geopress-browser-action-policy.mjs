@@ -77,7 +77,7 @@ export class BrowserActionPolicy {
         state: 'visible',
         timeout: positive(options.preflightTimeoutMs, 5000),
       });
-      await locator.scrollIntoViewIfNeeded();
+      if (options.scrollIntoView !== false) await locator.scrollIntoViewIfNeeded();
       if (await locator.isDisabled().catch(() => false)) {
         increment(this.clickPreflightResults, 'disabled');
         throw new Error('click target is disabled');

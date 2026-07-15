@@ -52,7 +52,7 @@ export class BrowserInteractionEngine {
   async click(actionName, locator, options = {}) {
     const kind = semanticKind(options.kind);
     const timing = this.sampleTiming(kind);
-    const box = await this.actionPolicy.prepareClick(locator, options);
+    const box = await this.prepareTarget(actionName, locator, options);
     try {
       const result = await this.actionPolicy.run(actionName, async () => {
         if (timing.thinkMs > 0) await this.sleep(timing.thinkMs);
@@ -82,6 +82,23 @@ export class BrowserInteractionEngine {
     return this.click(actionName, locator, { ...options, kind: SemanticActionKind.FIELD_FOCUS });
   }
 
+  async hover(actionName, locator, options = {}) {
+    const kind = semanticKind(options.kind || SemanticActionKind.OPTION_SELECTION);
+    const timing = this.sampleTiming(kind);
+    const box = await this.prepareTarget(actionName, locator, options);
+    try {
+      const result = await this.actionPolicy.run(actionName, async () => {
+        if (timing.thinkMs > 0) await this.sleep(timing.thinkMs);
+        return this.pointerDriver.moveToBox(box);
+      }, settleOptions(options, timing));
+      increment(this.semanticCounts, kind);
+      return result;
+    } catch (error) {
+      increment(this.semanticFailures, kind);
+      throw error;
+    }
+  }
+
   async fill(actionName, locator, value, options = {}) {
     await this.focus(`${actionName}.focus`, locator, {
       ...options,
@@ -99,18 +116,35 @@ export class BrowserInteractionEngine {
   async press(actionName, key, options = {}) {
     const kind = semanticKind(options.kind || SemanticActionKind.CONFIRMATION);
     const timing = this.sampleTiming(kind);
-    const result = await this.actionPolicy.run(actionName, async () => {
-      if (timing.thinkMs > 0) await this.sleep(timing.thinkMs);
-      const pressed = await this.page.keyboard.press(key);
-      await this.checkPostcondition(options.postcondition);
-      return pressed;
-    }, settleOptions(options, timing));
-    increment(this.semanticCounts, kind);
-    return result;
+    try {
+      const result = await this.actionPolicy.run(actionName, async () => {
+        if (timing.thinkMs > 0) await this.sleep(timing.thinkMs);
+        const pressed = await this.page.keyboard.press(key);
+        await this.checkPostcondition(options.postcondition);
+        return pressed;
+      }, settleOptions(options, timing));
+      increment(this.semanticCounts, kind);
+      return result;
+    } catch (error) {
+      increment(this.semanticFailures, kind);
+      throw error;
+    }
   }
 
   async scroll(actionName, deltaY, options = {}) {
     return this.actionPolicy.run(actionName, () => this.pointerDriver.scroll(deltaY, options), options);
+  }
+
+  async scrollTarget(actionName, locator, deltaY, options = {}) {
+    const box = await this.prepareTarget(actionName, locator, options);
+    return this.actionPolicy.run(actionName, async () => {
+      await this.pointerDriver.moveToBox(box);
+      return this.pointerDriver.scroll(deltaY, options);
+    }, options);
+  }
+
+  async run(actionName, operation, options = {}) {
+    return this.actionPolicy.run(actionName, operation, options);
   }
 
   async settle(options = {}) {
@@ -156,6 +190,31 @@ export class BrowserInteractionEngine {
       this.postconditions.failed += 1;
       throw error;
     }
+  }
+
+  async prepareTarget(actionName, locator, options) {
+    const viewport = this.page.viewportSize?.();
+    if (!viewport?.width || !viewport?.height) {
+      return this.actionPolicy.prepareClick(locator, options);
+    }
+
+    await locator.waitFor({ state: 'visible', timeout: positive(options.preflightTimeoutMs, 5000) });
+    let box = await locator.boundingBox();
+    for (let attempt = 0; attempt < 3 && box && outsideViewport(box, viewport); attempt += 1) {
+      const deltaY = targetScrollDelta(box, viewport);
+      if (deltaY === 0) break;
+      await this.actionPolicy.run(`${actionName}.wheel_into_view`, () => this.pointerDriver.scroll(deltaY), {
+        settleMs: 100,
+      });
+      box = await locator.boundingBox();
+    }
+    if (box && outsideViewport(box, viewport) && options.allowLocatorFallback) {
+      increment(this.compatibilityFallbacks, 'scroll_into_view');
+      await this.actionPolicy.run(`${actionName}.scroll_compatibility_fallback`, () => locator.scrollIntoViewIfNeeded(), {
+        settleMs: 100,
+      });
+    }
+    return this.actionPolicy.prepareClick(locator, { ...options, scrollIntoView: false });
   }
 }
 
@@ -228,4 +287,24 @@ function timingSummary(samples) {
 
 function increment(target, key) {
   target[key] = (target[key] || 0) + 1;
+}
+
+function outsideViewport(box, viewport) {
+  const margin = 12;
+  return box.x < margin || box.y < margin
+    || box.x + box.width > viewport.width - margin
+    || box.y + box.height > viewport.height - margin;
+}
+
+function targetScrollDelta(box, viewport) {
+  const margin = Math.min(80, viewport.height * 0.12);
+  if (box.y < margin) return Math.round(box.y - margin);
+  const bottomLimit = viewport.height - margin;
+  if (box.y + box.height > bottomLimit) return Math.round(box.y + box.height - bottomLimit);
+  return 0;
+}
+
+function positive(value, fallback) {
+  const number = Number(value);
+  return Number.isFinite(number) && number > 0 ? number : fallback;
 }

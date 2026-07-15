@@ -5,9 +5,9 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
-  browserActionPolicyOptions,
-  createBrowserActionPolicy,
-} from './lib/geopress-browser-action-policy.mjs';
+  SemanticActionKind,
+  createBrowserInteraction,
+} from './lib/geopress-browser-interaction.mjs';
 import {
   launchPersistentBrowserContext,
   resolveBrowserRuntimePolicy,
@@ -88,7 +88,7 @@ let page;
 let actionPolicy;
 try {
   page = context.pages()[0] ?? (await context.newPage());
-  actionPolicy = createBrowserActionPolicy(page, browserActionPolicyOptions({ args }));
+  actionPolicy = createBrowserInteraction(page, { args });
   const networkCapture = createNetworkCapture(page);
   const publishOutcome = await publishLongArticle(page);
   await page.waitForTimeout(3000);
@@ -252,7 +252,6 @@ async function applyTemplateIntent(page) {
         failures.push(`${name}:not_found`);
         continue;
       }
-      await locator.scrollIntoViewIfNeeded();
       await locator.waitFor({ state: 'visible', timeout: 3000 });
       await policyClick(locator, 'click.template', { waitForDOM: true });
       emitEvent('select_template', 'succeeded', `已选择小红书模板：${name}`, { intent, selectedTemplate: name });
@@ -350,7 +349,12 @@ async function applyContentDeclaration(page) {
       if (!declarationOption) {
         throw new Error(`Visible text was not found: ${declarationText}`);
       }
-      await actionPolicy.run('hover.content_declaration', () => declarationOption.hover(), { settleMs: 0 });
+      await actionPolicy.hover('hover.content_declaration', declarationOption, {
+        kind: SemanticActionKind.OPTION_SELECTION,
+        waitForDOMBeforeClick: false,
+        waitForDOM: false,
+        settleMs: 0,
+      });
       if (!await waitForVisibleExactText(page, contentSourceText[declaration.source], 1500)) {
         await policyClick(declarationOption, 'click.content_declaration', { waitForDOM: true });
       }
@@ -446,18 +450,31 @@ async function applyPermissions(page) {
 async function clickPublish(page) {
   emitEvent('submit_publish', 'running', '正在提交小红书长文发布');
   const beforeURL = page.url();
-  await actionPolicy.run('press.escape', () => page.keyboard.press('Escape'), { settleMs: 0 }).catch(() => undefined);
+  await actionPolicy.press('press.escape', 'Escape', {
+    kind: SemanticActionKind.CONFIRMATION,
+    waitForDOM: false,
+    settleMs: 0,
+  }).catch(() => undefined);
   await page.evaluate(() => {
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
   }).catch(() => undefined);
 
-  await page.evaluate(() => {
-    const publishPage = document.querySelector('.publish-page');
-    if (publishPage) publishPage.scrollTop = publishPage.scrollHeight;
-    window.scrollTo(0, document.body.scrollHeight);
-  });
+  const publishPage = page.locator('.publish-page').first();
+  const nestedScrollDelta = await publishPage.evaluate((element) => Math.max(0, element.scrollHeight - element.scrollTop - element.clientHeight)).catch(() => 0);
+  if (nestedScrollDelta > 0 && await publishPage.isVisible().catch(() => false)) {
+    await actionPolicy.scrollTarget('scroll.publish_settings', publishPage, nestedScrollDelta, {
+      waitForDOMBeforeClick: false,
+      waitForDOM: false,
+      settleMs: 0,
+    });
+  } else {
+    const pageScrollDelta = await page.evaluate(() => Math.max(0, document.body.scrollHeight - window.scrollY - window.innerHeight));
+    if (pageScrollDelta > 0) {
+      await actionPolicy.scroll('scroll.publish_page', pageScrollDelta, { settleMs: 0 });
+    }
+  }
   await actionPolicy.settle({ settleMs: 0, waitForDOM: true, domStableMs: 350, domStableTimeoutMs: 3000 });
 
   const publishAction = await findPublishAction(page);
@@ -468,7 +485,10 @@ async function clickPublish(page) {
     throw new Error('Xiaohongshu final publish action was not found');
   }
   const clickTarget = publishAction.target;
-  await policyClick(publishAction.locator, 'click.publish', { waitForDOM: true });
+  await policyClick(publishAction.locator, 'click.publish', {
+    kind: SemanticActionKind.FINAL_SUBMISSION,
+    waitForDOM: true,
+  });
   await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => undefined);
   const outcome = await waitForPublishOutcome(page, beforeURL, clickTarget);
   emitEvent('submit_publish', outcome.status === 'submitted_pending_verification' ? 'manual_required' : 'succeeded', outcome.message, {
@@ -699,15 +719,29 @@ async function clickExactText(page, text, timeout = 15000) {
   if (!locator) {
     throw new Error(`Visible text was not found: ${text}`);
   }
-  await policyClick(locator, 'click.exact_text', { waitForDOM: true });
+  await policyClick(locator, 'click.exact_text', {
+    kind: ['一键排版', '新的创作'].includes(text)
+      ? SemanticActionKind.NAVIGATION
+      : text === '下一步'
+        ? SemanticActionKind.CONFIRMATION
+        : SemanticActionKind.OPTION_SELECTION,
+    waitForDOM: true,
+  });
 }
 
 async function policyClick(locator, actionName, options = {}) {
-  return actionPolicy.click(actionName, locator, options);
+  return actionPolicy.click(actionName, locator, {
+    allowLocatorFallback: true,
+    ...options,
+  });
 }
 
 async function policyFill(locator, value, actionName, options = {}) {
-  return actionPolicy.run(actionName, () => locator.fill(value), options);
+  return actionPolicy.fill(actionName, locator, value, {
+    allowLocatorFallback: true,
+    waitForDOMBeforeClick: false,
+    ...options,
+  });
 }
 
 async function waitForVisibleExactText(page, text, timeout) {
@@ -795,7 +829,7 @@ async function setLabeledSwitch(page, label, desired) {
       if (await checkbox.isDisabled().catch(() => false)) {
         throw new Error(`${label} switch is disabled`);
       }
-      await actionPolicy.run('set.checkbox', () => checkbox.setChecked(desired, { force: true }), { waitForDOM: true });
+      await actionPolicy.run('set.checkbox.compatibility_fallback', () => checkbox.setChecked(desired, { force: true }), { waitForDOM: true });
       if (await checkbox.isChecked().catch(() => null) !== desired) {
         throw new Error(`${label} switch did not retain requested value`);
       }

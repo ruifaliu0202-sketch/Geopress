@@ -8,6 +8,10 @@ import {
   launchPersistentBrowserContext,
   resolveBrowserRuntimePolicy,
 } from './lib/geopress-browser-runtime.mjs';
+import {
+  SemanticActionKind,
+  createBrowserInteraction,
+} from './lib/geopress-browser-interaction.mjs';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const args = parseArgs(process.argv.slice(2));
@@ -33,6 +37,7 @@ const endpointMatchers = {
 
 let managedBrowser;
 let context;
+let interaction;
 try {
   const playwright = await importPlaywright();
   await mkdir(profileDir, { recursive: true });
@@ -45,6 +50,7 @@ try {
   context = managedBrowser.context;
 
   const page = context.pages()[0] ?? (await context.newPage());
+  interaction = createBrowserInteraction(page, { args });
   const result = await collectMetadata(page);
   await writeResult(result);
   process.stdout.write(`${JSON.stringify(result)}\n`);
@@ -60,6 +66,7 @@ try {
     metadataUrl,
     capturedAt: new Date().toISOString(),
     error: error instanceof Error ? error.message : String(error),
+    diagnostics: { interactionPolicy: interaction?.diagnostics() },
   };
   await writeResult(result).catch(() => undefined);
   process.stderr.write(`${JSON.stringify(result)}\n`);
@@ -87,7 +94,7 @@ async function collectMetadata(page) {
       title: await safeTitle(page),
       capturedAt: new Date().toISOString(),
       loginState,
-      diagnostics: collector.diagnostics(),
+      diagnostics: { ...collector.diagnostics(), interactionPolicy: interaction.diagnostics() },
     };
     await writeDebug(page, result, collector);
     return result;
@@ -122,7 +129,7 @@ async function collectMetadata(page) {
     },
     loginState,
     metadata,
-    diagnostics: collector.diagnostics(),
+    diagnostics: { ...collector.diagnostics(), interactionPolicy: interaction.diagnostics() },
   };
   await writeDebug(page, result, collector);
   return result;
@@ -214,7 +221,12 @@ async function clickFirstVisible(page, labels) {
   for (const label of labels) {
     const locator = page.getByText(label, { exact: false }).first();
     if (await locator.isVisible({ timeout: 800 }).catch(() => false)) {
-      await locator.click({ timeout: 1500 }).catch(() => undefined);
+      await interaction.click('metadata.open_section', locator, {
+        kind: SemanticActionKind.NAVIGATION,
+        allowLocatorFallback: true,
+        waitForDOM: true,
+        clickOptions: { timeout: 1500 },
+      }).catch(() => undefined);
       return label;
     }
   }

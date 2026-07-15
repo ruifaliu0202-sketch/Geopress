@@ -8,6 +8,10 @@ import {
   launchPersistentBrowserContext,
   resolveBrowserRuntimePolicy,
 } from './lib/geopress-browser-runtime.mjs';
+import {
+  SemanticActionKind,
+  createBrowserInteraction,
+} from './lib/geopress-browser-interaction.mjs';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -42,6 +46,7 @@ await mkdir(profileDir, { recursive: true });
 
 let managedBrowser;
 let context;
+let interaction;
 const pageDiagnostics = createPageDiagnostics();
 try {
   managedBrowser = await launchPersistentBrowserContext({
@@ -79,6 +84,7 @@ try {
 
 try {
   const page = context.pages()[0] ?? (await context.newPage());
+  interaction = createBrowserInteraction(page, { args });
   attachPageDiagnostics(page, pageDiagnostics);
   await page.goto(loginUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
   await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => undefined);
@@ -309,23 +315,13 @@ async function handleCommand(page, command) {
 async function switchToPhoneLogin(page) {
   const phoneTab = page.getByText('手机登录', { exact: false }).first();
   if (await phoneTab.isVisible({ timeout: 5000 }).catch(() => false)) {
-    await phoneTab.click().catch(() => undefined);
+    await interaction.click('login.switch_phone', phoneTab, {
+      kind: SemanticActionKind.NAVIGATION,
+      allowLocatorFallback: true,
+      waitForDOM: true,
+    }).catch(() => undefined);
     await page.waitForTimeout(1000);
   }
-}
-
-async function fillInput(page, placeholderPattern, value) {
-  const inputs = page.locator('input');
-  const count = await inputs.count();
-  for (let index = 0; index < count; index += 1) {
-    const input = inputs.nth(index);
-    const placeholder = await input.getAttribute('placeholder').catch(() => '') || '';
-    if (placeholderPattern.test(placeholder) && await isActionableInput(input)) {
-      await input.fill(value);
-      return;
-    }
-  }
-  throw new Error(`No input found for ${placeholderPattern}`);
 }
 
 async function fillPhoneNumber(page, value) {
@@ -333,31 +329,36 @@ async function fillPhoneNumber(page, value) {
     '.phone-input-field input',
     '.phone-input-row input[placeholder*="手机号"]',
     'input[placeholder*="手机号"]',
-  ], value, 'phone number');
+  ], value, 'phone number', 'login.fill_phone');
 }
 
 async function fillCaptchaCode(page, value) {
   await fillFirstInput(page, [
     '.check-code input',
     'input[placeholder*="图形验证码"]',
-  ], value, 'graphic captcha');
+  ], value, 'graphic captcha', 'login.fill_captcha');
 }
 
 async function fillSMSCode(page, value) {
   await fillFirstInput(page, [
     '.login-code input',
     'input[placeholder*="手机验证码"]',
-  ], value, 'sms code');
+  ], value, 'sms code', 'login.fill_sms_code');
 }
 
-async function fillFirstInput(page, selectors, value, label) {
+async function fillFirstInput(page, selectors, value, label, actionName) {
   for (const selector of selectors) {
     const locator = page.locator(selector);
     const count = await locator.count();
     for (let index = 0; index < count; index += 1) {
       const input = locator.nth(index);
       if (await isActionableInput(input)) {
-        await input.fill(value);
+        await interaction.fill(actionName, input, value, {
+          allowLocatorFallback: true,
+          waitForDOMBeforeClick: false,
+          waitForDOM: false,
+          settleMs: 100,
+        });
         return;
       }
     }
@@ -378,7 +379,11 @@ async function clickByText(page, text) {
   if (!(await target.isVisible({ timeout: 5000 }).catch(() => false))) {
     throw new Error(`No visible text button found: ${text}`);
   }
-  await target.click();
+  await interaction.click('login.request_sms_code', target, {
+    kind: SemanticActionKind.CONFIRMATION,
+    allowLocatorFallback: true,
+    waitForDOM: true,
+  });
 }
 
 async function clickLoginButton(page) {
@@ -387,7 +392,11 @@ async function clickLoginButton(page) {
   for (let index = count - 1; index >= 0; index -= 1) {
     const button = buttons.nth(index);
     if (await button.isVisible().catch(() => false)) {
-      await button.click().catch(() => undefined);
+      await interaction.click('login.final_submission', button, {
+        kind: SemanticActionKind.FINAL_SUBMISSION,
+        allowLocatorFallback: true,
+        waitForDOM: true,
+      }).catch(() => undefined);
       return;
     }
   }
@@ -399,7 +408,14 @@ async function acceptAgreements(page) {
   for (let index = 0; index < visibleCount; index += 1) {
     const box = visibleBoxes.nth(index);
     if (await box.isVisible().catch(() => false)) {
-      await box.click({ force: true }).catch(() => undefined);
+      await interaction.click('login.accept_agreement', box, {
+        kind: SemanticActionKind.OPTION_SELECTION,
+        allowLocatorFallback: true,
+        waitForDOMBeforeClick: false,
+        waitForDOM: false,
+        settleMs: 100,
+        clickOptions: { force: true },
+      }).catch(() => undefined);
       break;
     }
   }
@@ -409,7 +425,9 @@ async function acceptAgreements(page) {
   for (let index = 0; index < count; index += 1) {
     const checkbox = checkboxes.nth(index);
     if (!(await checkbox.isChecked().catch(() => false))) {
-      await checkbox.check({ force: true }).catch(() => undefined);
+      await interaction.run('login.accept_agreement.compatibility_fallback', () => checkbox.check({ force: true }), {
+        settleMs: 100,
+      }).catch(() => undefined);
     }
   }
 }
@@ -426,7 +444,13 @@ async function screenshotCaptcha(page) {
 async function clickCaptchaImage(page) {
   const candidate = await findCaptchaImage(page);
   if (candidate) {
-    await candidate.click().catch(() => undefined);
+    await interaction.click('login.refresh_captcha', candidate, {
+      kind: SemanticActionKind.OPTION_SELECTION,
+      allowLocatorFallback: true,
+      waitForDOMBeforeClick: false,
+      waitForDOM: false,
+      settleMs: 200,
+    }).catch(() => undefined);
   }
 }
 
@@ -616,6 +640,7 @@ function baseState(status, message) {
     startedAt: new Date().toISOString(),
     allowedActions: [],
     warnings: [],
+    interactionPolicy: interaction?.diagnostics(),
   };
 }
 

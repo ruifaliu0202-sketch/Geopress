@@ -89,6 +89,77 @@ test('uses locator fallback only for a pre-click pointer failure when explicitly
   assert.equal(engine.diagnostics().compatibilityFallbacks.option_selection, 1);
 });
 
+test('routes hover and target scrolling through the stateful pointer driver', async () => {
+  const events = [];
+  const page = { waitForTimeout: async () => undefined };
+  const pointerDriver = {
+    async moveToBox(box) { events.push(['move', box]); },
+    async scroll(delta) { events.push(['wheel', delta]); },
+    diagnostics: () => ({ driver: 'fixture' }),
+  };
+  const engine = new BrowserInteractionEngine(page, {
+    actionPolicy: fixturePolicy(page),
+    motorProfile,
+    pointerDriver,
+    random: () => 0,
+    sleep: async () => undefined,
+  });
+  const locator = fixtureLocator(events);
+  await engine.hover('hover.option', locator, {
+    waitForDOMBeforeClick: false,
+    waitForDOM: false,
+    settleMs: 0,
+  });
+  await engine.scrollTarget('scroll.panel', locator, 640, {
+    waitForDOMBeforeClick: false,
+    waitForDOM: false,
+    settleMs: 0,
+  });
+  assert.equal(events.filter((event) => Array.isArray(event) && event[0] === 'move').length, 2);
+  assert.equal(events.some((event) => Array.isArray(event) && event[0] === 'wheel' && event[1] === 640), true);
+  assert.equal(engine.diagnostics().semanticCounts.option_selection, 1);
+});
+
+test('uses wheel input before the scroll-into-view compatibility slot', async () => {
+  const events = [];
+  let box = { x: 30, y: 900, width: 100, height: 40 };
+  const page = {
+    viewportSize: () => ({ width: 1280, height: 720 }),
+    waitForTimeout: async () => undefined,
+  };
+  const locator = {
+    waitFor: async () => undefined,
+    scrollIntoViewIfNeeded: async () => events.push('compatibility-scroll'),
+    isDisabled: async () => false,
+    boundingBox: async () => box,
+    click: async () => undefined,
+  };
+  const pointerDriver = {
+    async scroll(delta) {
+      events.push(['wheel', delta]);
+      box = { ...box, y: 500 };
+    },
+    async clickBox() { events.push('pointer-click'); },
+    diagnostics: () => ({ driver: 'fixture' }),
+  };
+  const engine = new BrowserInteractionEngine(page, {
+    actionPolicy: fixturePolicy(page),
+    motorProfile,
+    pointerDriver,
+    random: () => 0,
+    sleep: async () => undefined,
+  });
+  await engine.click('click.offscreen', locator, {
+    waitForDOMBeforeClick: false,
+    waitForDOM: false,
+    settleMs: 0,
+    allowLocatorFallback: true,
+  });
+  assert.equal(events.some((event) => Array.isArray(event) && event[0] === 'wheel'), true);
+  assert.equal(events.includes('compatibility-scroll'), false);
+  assert.equal(events.includes('pointer-click'), true);
+});
+
 test('does not repeat a click after an ambiguous pointer release failure', async () => {
   const events = [];
   const page = { waitForTimeout: async () => undefined };

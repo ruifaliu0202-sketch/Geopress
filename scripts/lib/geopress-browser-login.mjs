@@ -6,6 +6,10 @@ import {
   launchPersistentBrowserContext,
   resolveBrowserRuntimePolicy,
 } from './geopress-browser-runtime.mjs';
+import {
+  SemanticActionKind,
+  createBrowserInteraction,
+} from './geopress-browser-interaction.mjs';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -38,7 +42,8 @@ export async function runBrowserLogin(config) {
 
   try {
     const page = context.pages()[0] ?? (await context.newPage());
-    const runtime = { ...config, action, sessionId, profileDir, loginUrl, qrSelector, qrWaitMs, stateFile, leaseFile, watchTimeoutMs, pollMs };
+    const interaction = createBrowserInteraction(page, { args });
+    const runtime = { ...config, action, sessionId, profileDir, loginUrl, qrSelector, qrWaitMs, stateFile, leaseFile, watchTimeoutMs, pollMs, interaction };
     if (action === 'start') {
       const result = await startLogin(page, runtime);
       console.log(JSON.stringify(result));
@@ -156,7 +161,13 @@ async function switchToQRLogin(page, config) {
     for (const text of texts) {
       const locator = frame.getByText(text, { exact: false }).first();
       if (await locator.isVisible({ timeout: 1000 }).catch(() => false)) {
-        await locator.click().catch(() => undefined);
+        await config.interaction.click('login.switch_qr_text', locator, {
+          kind: SemanticActionKind.NAVIGATION,
+          waitForDOMBeforeClick: false,
+          waitForDOM: false,
+          settleMs: 0,
+          allowLocatorFallback: true,
+        }).catch(() => undefined);
         await page.waitForTimeout(1200);
         if (await findVisibleQR(page, config.qrSelector, { throwOnMissing: false })) {
           return;
@@ -176,7 +187,13 @@ async function switchToQRLogin(page, config) {
     for (const selector of selectors) {
       const locator = frame.locator(selector).first();
       if (await locator.isVisible({ timeout: 1000 }).catch(() => false)) {
-        await locator.click().catch(() => undefined);
+        await config.interaction.click('login.switch_qr_selector', locator, {
+          kind: SemanticActionKind.NAVIGATION,
+          waitForDOMBeforeClick: false,
+          waitForDOM: false,
+          settleMs: 0,
+          allowLocatorFallback: true,
+        }).catch(() => undefined);
         await page.waitForTimeout(1200);
         if (await findVisibleQR(page, config.qrSelector, { throwOnMissing: false })) {
           return;
@@ -293,22 +310,23 @@ async function loginStatus(page, config) {
   const onLoginPage = /login|signin|passport|sso/i.test(pageUrl);
   const hasLoginText = loginPattern.test(bodyText);
   const hasCreatorShell = loggedInPattern.test(bodyText);
+  const interactionPolicy = config.interaction?.diagnostics();
 
   for (const cookieName of config.loggedInCookieNames || []) {
     if (names.has(cookieName) && !onLoginPage && (hasCreatorShell || !hasLoginText)) {
-      return status(true, pageUrl, title, cookieNames, bodyText, `cookie_present:${cookieName}`);
+      return status(true, pageUrl, title, cookieNames, bodyText, `cookie_present:${cookieName}`, interactionPolicy);
     }
   }
 
   if (!onLoginPage && hasCreatorShell && !hasLoginText) {
-    return status(true, pageUrl, title, cookieNames, bodyText, 'creator_shell_text_present');
+    return status(true, pageUrl, title, cookieNames, bodyText, 'creator_shell_text_present', interactionPolicy);
   }
 
   if (!onLoginPage && !hasLoginText) {
-    return status(true, pageUrl, title, cookieNames, bodyText, 'left_login_page');
+    return status(true, pageUrl, title, cookieNames, bodyText, 'left_login_page', interactionPolicy);
   }
 
-  return status(false, pageUrl, title, cookieNames, bodyText, 'login_not_confirmed');
+  return status(false, pageUrl, title, cookieNames, bodyText, 'login_not_confirmed', interactionPolicy);
 }
 
 function activeFrames(page) {
@@ -326,7 +344,7 @@ async function visiblePageText(page) {
   return chunks.join('\n');
 }
 
-function status(loggedIn, pageUrl, title, cookieNames, bodyText, reason) {
+function status(loggedIn, pageUrl, title, cookieNames, bodyText, reason, interactionPolicy) {
   return {
     loggedIn,
     pageUrl,
@@ -334,6 +352,7 @@ function status(loggedIn, pageUrl, title, cookieNames, bodyText, reason) {
     cookieNames,
     bodyText: bodyText.slice(0, 1000),
     reason,
+    interactionPolicy,
   };
 }
 
@@ -349,6 +368,7 @@ function baseResult(page, config, overrides) {
     startedAt: new Date().toISOString(),
     rawStatus: {
       url: page.url(),
+      interactionPolicy: config.interaction?.diagnostics(),
     },
     ...overrides,
   };

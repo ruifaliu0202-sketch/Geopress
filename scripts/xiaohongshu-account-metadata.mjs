@@ -4,10 +4,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import {
-  browserActionPolicyOptions,
-  createBrowserActionPolicy,
-} from './lib/geopress-browser-action-policy.mjs';
+import { createBrowserInteraction } from './lib/geopress-browser-interaction.mjs';
 import {
   launchPersistentBrowserContext,
   resolveBrowserRuntimePolicy,
@@ -48,7 +45,7 @@ try {
   context = managedBrowser.context;
 
   const page = context.pages()[0] ?? (await context.newPage());
-  actionPolicy = createBrowserActionPolicy(page, browserActionPolicyOptions({ args }));
+  actionPolicy = createBrowserInteraction(page, { args });
   const result = await collectMetadata(page);
   await writeResult(result);
   process.stdout.write(`${JSON.stringify(result)}\n`);

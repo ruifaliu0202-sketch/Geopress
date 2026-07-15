@@ -8,6 +8,10 @@ import {
   launchPersistentBrowserContext,
   resolveBrowserRuntimePolicy,
 } from './lib/geopress-browser-runtime.mjs';
+import {
+  SemanticActionKind,
+  createBrowserInteraction,
+} from './lib/geopress-browser-interaction.mjs';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const args = parseArgs(process.argv.slice(2));
@@ -30,9 +34,11 @@ const managedBrowser = await launchPersistentBrowserContext({
   runtimePolicy,
 });
 const { context } = managedBrowser;
+let interaction;
 
 try {
   const page = context.pages()[0] ?? (await context.newPage());
+  interaction = createBrowserInteraction(page, { args });
   if (action === 'start') {
     const result = await startLogin(page);
     console.log(JSON.stringify(result));
@@ -141,7 +147,13 @@ async function switchToQRLogin(page) {
   if (!(await switcher.isVisible({ timeout: 5000 }).catch(() => false))) {
     return;
   }
-  await switcher.click();
+  await interaction.click('login.switch_qr', switcher, {
+    kind: SemanticActionKind.NAVIGATION,
+    allowLocatorFallback: true,
+    waitForDOMBeforeClick: false,
+    waitForDOM: false,
+    settleMs: 0,
+  });
   await page.waitForTimeout(1200);
 }
 
@@ -181,6 +193,7 @@ async function loginStatus(page) {
       cookieNames: [...names].sort(),
       bodyText: bodyText.slice(0, 1000),
       reason: 'login_cookie_present',
+      interactionPolicy: interaction?.diagnostics(),
     };
   }
 
@@ -193,6 +206,7 @@ async function loginStatus(page) {
         cookieNames: [...names].sort(),
         bodyText: bodyText.slice(0, 1000),
         reason: 'left_login_page',
+        interactionPolicy: interaction?.diagnostics(),
       };
     }
   }
@@ -204,6 +218,7 @@ async function loginStatus(page) {
     cookieNames: [...names].sort(),
     bodyText: bodyText.slice(0, 1000),
     reason: 'login_not_confirmed',
+    interactionPolicy: interaction?.diagnostics(),
   };
 }
 
@@ -216,6 +231,7 @@ function baseResult(page, overrides) {
     startedAt: new Date().toISOString(),
     rawStatus: {
       url: page.url(),
+      interactionPolicy: interaction?.diagnostics(),
     },
     ...overrides,
   };

@@ -8,6 +8,10 @@ import {
   launchPersistentBrowserContext,
   resolveBrowserRuntimePolicy,
 } from './lib/geopress-browser-runtime.mjs';
+import {
+  SemanticActionKind,
+  createBrowserInteraction,
+} from './lib/geopress-browser-interaction.mjs';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const args = parseArgs(process.argv.slice(2));
@@ -68,8 +72,10 @@ const managedBrowser = await launchPersistentBrowserContext({
 const { context } = managedBrowser;
 
 let page;
+let interaction;
 try {
   page = context.pages()[0] ?? (await context.newPage());
+  interaction = createBrowserInteraction(page, { args });
   const capture = createNetworkCapture(page, config);
   const observations = [];
 
@@ -106,6 +112,7 @@ try {
     observations,
     network: summarizeNetwork(networkEvents),
     networkCapturePath: path.join(debugDir, 'network-capture.json'),
+    interactionPolicy: interaction.diagnostics(),
   };
   await writeFile(result.networkCapturePath, JSON.stringify(sanitizeForOutput(networkEvents), null, 2), 'utf8');
   await writeFile(outputFile, JSON.stringify(sanitizeForOutput(result), null, 2), 'utf8');
@@ -162,7 +169,11 @@ async function clickVisibleNavText(page, text, clicked) {
     if (clicked.has(key)) {
       continue;
     }
-    await locator.click().catch(() => undefined);
+    await interaction.click('observation.open_navigation', locator, {
+      kind: SemanticActionKind.NAVIGATION,
+      allowLocatorFallback: true,
+      waitForDOM: true,
+    }).catch(() => undefined);
     return key;
   }
   return '';

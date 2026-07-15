@@ -6,6 +6,10 @@ import {
   launchPersistentBrowserContext,
   resolveBrowserRuntimePolicy,
 } from './geopress-browser-runtime.mjs';
+import {
+  SemanticActionKind,
+  createBrowserInteraction,
+} from './geopress-browser-interaction.mjs';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -47,9 +51,11 @@ emitEvent('load_browser_profile', 'succeeded', `已加载${config.platformName}�
 });
 
   let page;
+  let interaction;
   try {
     page = context.pages()[0] ?? (await context.newPage());
-    const runtime = { ...config, profileDir, title, body, publishMode, publishUrl, screenshotDir };
+    interaction = createBrowserInteraction(page, { args });
+    const runtime = { ...config, profileDir, title, body, publishMode, publishUrl, screenshotDir, interaction };
     const networkCapture = createNetworkCapture(page, runtime);
     const publishOutcome = await publishArticle(page, runtime);
     await page.waitForTimeout(Number(config.postPublishNetworkSettleMs || 3000));
@@ -71,11 +77,15 @@ emitEvent('load_browser_profile', 'succeeded', `已加载${config.platformName}�
         publishIdentity,
         networkCapturePath,
         networkCandidates: publishIdentity.candidates,
+        interactionPolicy: interaction.diagnostics(),
       },
     });
   } catch (error) {
     const screenshotPath = page ? await saveScreenshot(page, { screenshotDir }, `${config.platform}-publish-error`).catch(() => '') : '';
-    emitEvent('capture_result', 'failed', error.message, {}, { screenshotPath }, 'browser_publish_failed', error.message);
+    emitEvent('capture_result', 'failed', error.message, {}, {
+      screenshotPath,
+      interactionPolicy: interaction?.diagnostics(),
+    }, 'browser_publish_failed', error.message);
     throw new Error(`${error.message}${screenshotPath ? ` (screenshot: ${screenshotPath})` : ''}`);
   } finally {
     await managedBrowser.close();
@@ -120,7 +130,11 @@ async function openArticleEditor(page, config) {
   for (const text of config.editorEntryTexts || []) {
     const locator = page.getByText(text, { exact: false }).first();
     if (await locator.isVisible({ timeout: 2000 }).catch(() => false)) {
-      await locator.click();
+      await config.interaction.click('publish.open_editor', locator, {
+        kind: SemanticActionKind.NAVIGATION,
+        allowLocatorFallback: true,
+        waitForDOM: true,
+      });
       await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => undefined);
       await page.waitForTimeout(1500);
       if (await hasEditor(page, config)) {
@@ -148,14 +162,14 @@ async function fillArticleEditor(page, config) {
     emitEvent('fill_content', 'failed', `${config.platformName}标题输入框未找到`, {}, { pageUrl: page.url() }, 'title_input_not_found');
     throw new Error(`${config.platformName} title input was not found`);
   }
-  await fillLocator(titleTarget, config.title);
+  await fillLocator(titleTarget, config.title, config, 'publish.fill_title');
 
   const bodyTarget = await firstVisible(page, config.bodySelectors || []);
   if (!bodyTarget) {
     emitEvent('fill_content', 'failed', `${config.platformName}正文编辑器未找到`, {}, { pageUrl: page.url() }, 'body_editor_not_found');
     throw new Error(`${config.platformName} body editor was not found`);
   }
-  await fillLocator(bodyTarget, config.body);
+  await fillLocator(bodyTarget, config.body, config, 'publish.fill_body');
   await page.waitForTimeout(800);
   emitEvent('fill_content', 'succeeded', `${config.platformName}标题和正文已填写`);
 }
@@ -170,10 +184,15 @@ async function firstVisible(page, selectors) {
   return null;
 }
 
-async function fillLocator(locator, value) {
-  await locator.click().catch(() => undefined);
-  await locator.fill(value).catch(async () => {
-    await locator.evaluate((element, nextValue) => {
+async function fillLocator(locator, value, config, actionName) {
+  await config.interaction.focus(`${actionName}.focus`, locator, {
+    allowLocatorFallback: true,
+    waitForDOMBeforeClick: false,
+    waitForDOM: false,
+    settleMs: 80,
+  });
+  await config.interaction.run(actionName, () => locator.fill(value), { settleMs: 120 }).catch(async () => {
+    await config.interaction.run(`${actionName}.dom_compatibility_fallback`, () => locator.evaluate((element, nextValue) => {
       if ('value' in element) {
         element.value = nextValue;
         element.dispatchEvent(new Event('input', { bubbles: true }));
@@ -182,20 +201,27 @@ async function fillLocator(locator, value) {
       }
       element.textContent = nextValue;
       element.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: nextValue }));
-    }, value);
+    }, value), { settleMs: 120 });
   });
 }
 
 async function clickPublish(page, config) {
   emitEvent('platform_precheck', 'running', `正在执行${config.platformName}发布前页面校验`);
   const beforeURL = page.url();
-  await page.keyboard.press('Escape').catch(() => undefined);
-  await page.evaluate(() => {
+  await config.interaction.press('publish.dismiss_overlay', 'Escape', {
+    kind: SemanticActionKind.CONFIRMATION,
+    waitForDOM: false,
+    settleMs: 0,
+  }).catch(() => undefined);
+  const scrollDelta = await page.evaluate(() => {
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
-    window.scrollTo(0, document.body.scrollHeight);
-  }).catch(() => undefined);
+    return Math.max(0, document.body.scrollHeight - window.scrollY - window.innerHeight);
+  }).catch(() => 0);
+  if (scrollDelta > 0) {
+    await config.interaction.scroll('publish.scroll_to_actions', scrollDelta, { settleMs: 0 }).catch(() => undefined);
+  }
   await page.waitForTimeout(800);
 
   const action = await findPublishAction(page, config);
@@ -205,7 +231,11 @@ async function clickPublish(page, config) {
   }
   emitEvent('platform_precheck', 'succeeded', `${config.platformName}发布前校验通过`, { clickTarget: action.target });
   emitEvent('submit_publish', 'running', `正在提交到${config.platformName}`, { clickTarget: action.target });
-  await action.locator.click();
+  await config.interaction.click('publish.final_submission', action.locator, {
+    kind: SemanticActionKind.FINAL_SUBMISSION,
+    allowLocatorFallback: true,
+    waitForDOM: true,
+  });
   await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => undefined);
   const outcome = await waitForPublishOutcome(page, config, beforeURL, action.target);
   emitEvent('submit_publish', outcome.status === 'submitted_pending_verification' ? 'manual_required' : 'succeeded', outcome.message, {

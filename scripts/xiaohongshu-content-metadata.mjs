@@ -5,9 +5,9 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
-  browserActionPolicyOptions,
-  createBrowserActionPolicy,
-} from './lib/geopress-browser-action-policy.mjs';
+  SemanticActionKind,
+  createBrowserInteraction,
+} from './lib/geopress-browser-interaction.mjs';
 import {
   launchPersistentBrowserContext,
   resolveBrowserRuntimePolicy,
@@ -49,7 +49,7 @@ try {
   context = managedBrowser.context;
 
   const page = context.pages()[0] ?? (await context.newPage());
-  actionPolicy = createBrowserActionPolicy(page, browserActionPolicyOptions({ args }));
+  actionPolicy = createBrowserInteraction(page, { args });
   const result = await collectContentMetadata(page);
   await writeResult(result);
   process.stdout.write(`${JSON.stringify(result)}\n`);
@@ -229,9 +229,15 @@ async function searchByTitle(page, networkCapture) {
   }
 
   for (const keyword of keywords) {
-    await actionPolicy.run('fill.search_clear', () => input.fill(''), { settleMs: 0 }).catch(() => undefined);
-    await actionPolicy.run('fill.search_keyword', () => input.fill(keyword));
-    await actionPolicy.run('press.search_submit', () => page.keyboard.press('Enter'), { waitForDOM: true });
+    await actionPolicy.fill('fill.search_keyword', input, keyword, {
+      allowLocatorFallback: true,
+      waitForDOMBeforeClick: false,
+      settleMs: 100,
+    });
+    await actionPolicy.press('press.search_submit', 'Enter', {
+      kind: SemanticActionKind.CONFIRMATION,
+      waitForDOM: true,
+    });
     await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => undefined);
     await actionPolicy.settle({
       settleMs: 0,
