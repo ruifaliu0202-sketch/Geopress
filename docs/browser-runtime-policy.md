@@ -89,6 +89,48 @@ GEOPRESS_BROWSER_HEADLESS=false
 
 The runtime also contains `cn_home_windows_desktop`, but the pinned fingerprint artifact in this delivery is Linux x64. A UA override does not change the host contract.
 
+A native Windows x64 worker may select the Windows persona with stock Chrome:
+
+```text
+GEOPRESS_BROWSER_ENGINE=stock_chromium
+GEOPRESS_BROWSER_PERSONA=cn_home_windows_desktop
+GEOPRESS_BROWSER_CHANNEL=chrome
+GEOPRESS_BROWSER_HEADLESS=false
+```
+
+The Windows persona belongs on a real Windows worker. Linux fonts, Mesa, TLS, audio, and process behavior remain Linux signals even when a Windows UA string is supplied.
+
+## Worker-Owned Signals
+
+The following signals come from the worker environment instead of Playwright context options:
+
+- network egress country, region, ASN class, and route stability
+- installed browser build and codecs
+- real Linux x64 or Windows x64 host
+- platform fonts, audio stack, GPU, TLS, HTTP/2, Canvas, WebGL, and audio output
+- persistent Profile age and account history
+
+Geopress does not persist observed Canvas, WebGL, audio, Client Hint, hardware, or transport fingerprints. The selected worker host should match the selected persona.
+
+Managed stock Chromium contexts include `--disable-blink-features=AutomationControlled`, which makes the page-visible WebDriver declaration consistent across workers. Slider verification and platform review remain explicit manual-intervention workflow states.
+
+## Generic Chromium Arguments
+
+Stock Chromium may receive bounded build-specific flags through a JSON array:
+
+```bash
+GEOPRESS_CHROME_PATH=/opt/custom-chromium/chrome \
+GEOPRESS_BROWSER_PERSONA=cn_home_linux_desktop \
+GEOPRESS_BROWSER_HEADLESS=false \
+GEOPRESS_CHROMIUM_ARGS_JSON='["--custom-browser-feature=enabled"]' \
+node scripts/playwright-chrome-smoke.mjs \
+  --profile-dir runtime/custom-chromium-smoke
+```
+
+The one-run `--chromium-args-json` value takes precedence over the environment. Each entry uses `--flag` or `--flag=value` form and is passed to Playwright without shell parsing.
+
+The runtime retains ownership of user-data-dir, profile selection, headless mode, locale, screen/DPR, remote debugging, sandbox flags, fingerprint flags, and `AutomationControlled`. A conflicting custom argument fails before launch. Diagnostics report only the argument source and count; referenced configuration files stay outside the repository and should be mounted read-only.
+
 ## Account Binding
 
 Engine and route selections are stored in the existing `media_accounts.credentials` JSONB value and exposed as non-secret `credentialMeta` fields:
