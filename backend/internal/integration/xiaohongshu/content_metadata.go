@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"geopress/backend/internal/integration/browseridentity"
 )
 
 const DefaultContentMetadataURL = "https://creator.xiaohongshu.com/new/note-manager"
@@ -33,6 +35,7 @@ type ContentMetadataCollectRequest struct {
 	ScreenshotDir     string
 	SettleDelay       time.Duration
 	ActionTimeout     time.Duration
+	RuntimeBinding    browseridentity.Binding
 }
 
 type ContentMetadataCollectResult struct {
@@ -118,6 +121,7 @@ func (c PlaywrightContentMetadataCollector) CollectContent(ctx context.Context, 
 		"--profile-dir", profileDir,
 		"--external-content-id", externalContentID,
 	}
+	args = browseridentity.AppendArgs(args, req.RuntimeBinding)
 	if externalURL := strings.TrimSpace(req.ExternalURL); externalURL != "" {
 		args = append(args, "--external-url", externalURL)
 	}

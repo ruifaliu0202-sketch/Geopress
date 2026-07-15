@@ -13,6 +13,7 @@ import (
 
 	"geopress/backend/internal/config"
 	"geopress/backend/internal/database"
+	"geopress/backend/internal/integration/browseridentity"
 	"geopress/backend/internal/integration/browserplatform"
 	"geopress/backend/internal/integration/toutiao"
 	"geopress/backend/internal/model"
@@ -53,6 +54,10 @@ func main() {
 	if item.Platform.Type != toutiao.PlatformType {
 		log.Fatalf("media account platform is %s, not toutiao", item.Platform.Type)
 	}
+	runtimeBinding, err := browseridentity.FromAccount(*workspaceID, item.Account)
+	if err != nil {
+		log.Fatalf("resolve browser runtime binding: %v", err)
+	}
 
 	profile := strings.TrimSpace(*profileDir)
 	if profile == "" {
@@ -92,13 +97,14 @@ func main() {
 
 	collector := toutiao.NewPlaywrightAccountMetadataCollector()
 	result, collectErr := collector.Collect(ctx, toutiao.AccountMetadataCollectRequest{
-		WorkspaceID:   *workspaceID,
-		AccountID:     *accountID,
-		ProfileDir:    profile,
-		OutputFile:    out,
-		DebugDir:      dbg,
-		ActionTimeout: *timeout,
-		SettleDelay:   3 * time.Second,
+		WorkspaceID:    *workspaceID,
+		AccountID:      *accountID,
+		ProfileDir:     profile,
+		OutputFile:     out,
+		DebugDir:       dbg,
+		ActionTimeout:  *timeout,
+		SettleDelay:    3 * time.Second,
+		RuntimeBinding: runtimeBinding,
 	})
 
 	finishedAt := time.Now().UTC()

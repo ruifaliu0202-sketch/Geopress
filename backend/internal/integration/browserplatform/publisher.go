@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"geopress/backend/internal/integration/browseridentity"
 	"geopress/backend/internal/integration/publisher"
 	"geopress/backend/internal/model"
 )
@@ -143,6 +144,11 @@ func (p Publisher) Publish(ctx context.Context, req publisher.PublishRequest) (p
 		"--publish-mode", p.config.PublishMode,
 		"--publish-url", p.config.PublishURL,
 	}
+	runtimeBinding, err := browseridentity.FromAccount(req.Workspace.ID, req.Account)
+	if err != nil {
+		return publisher.PublishResult{}, fmt.Errorf("resolve browser runtime binding: %w", err)
+	}
+	args = browseridentity.AppendArgs(args, runtimeBinding)
 	if chromePath := strings.TrimSpace(p.ChromePath); chromePath != "" {
 		args = append(args, "--chrome-path", chromePath)
 	}

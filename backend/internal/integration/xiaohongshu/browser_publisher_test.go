@@ -90,6 +90,16 @@ printf '%s\n' '{"type":"result","result":{"status":"submitted","message":"ok","r
 		ActionTimeout: 5 * time.Second,
 	}
 	result, err := publisherUnderTest.Publish(context.Background(), publisher.PublishRequest{
+		Workspace: model.Workspace{ID: "wks_test"},
+		Account: model.MediaAccount{
+			ID: "acc_test",
+			CredentialMeta: map[string]string{
+				"browserEngine":           "fingerprint_desktop_chromium",
+				"browserPersona":          "cn_home_linux_desktop",
+				"browserIdentityRevision": "v2",
+				"browserEgress":           "datacenter_direct",
+			},
+		},
 		PreparedPost: publisher.PreparedPost{
 			PublishFormatID: LongArticleFormatID,
 			Title:           "长文标题",
@@ -127,4 +137,23 @@ printf '%s\n' '{"type":"result","result":{"status":"submitted","message":"ok","r
 	if passed.NoteTitle != payload.NoteTitle || passed.Caption != payload.Caption || passed.Visibility != payload.Visibility {
 		t.Fatalf("passed payload = %#v, want %#v", passed, payload)
 	}
+	assertArgumentPair(t, args, "--workspace-id", "wks_test")
+	assertArgumentPair(t, args, "--account-id", "acc_test")
+	assertArgumentPair(t, args, "--browser-engine", "fingerprint_desktop_chromium")
+	assertArgumentPair(t, args, "--browser-persona", "cn_home_linux_desktop")
+	assertArgumentPair(t, args, "--browser-identity-revision", "v2")
+	assertArgumentPair(t, args, "--browser-egress", "datacenter_direct")
+}
+
+func assertArgumentPair(t *testing.T, args []string, key string, want string) {
+	t.Helper()
+	for index := 0; index+1 < len(args); index++ {
+		if args[index] == key {
+			if args[index+1] != want {
+				t.Fatalf("%s = %q, want %q", key, args[index+1], want)
+			}
+			return
+		}
+	}
+	t.Fatalf("argument %s missing from %#v", key, args)
 }

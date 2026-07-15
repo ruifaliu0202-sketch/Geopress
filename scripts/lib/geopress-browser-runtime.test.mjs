@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -235,6 +235,82 @@ test('managed context releases its profile lease after context close', async () 
 
     const next = await acquireBrowserProfileLease({ profileDir, purpose: 'content_metadata' });
     await next.release();
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('composes fingerprint engine, account identity, and egress without exposing secrets', async () => {
+  const tempDir = await mkdtemp(path.join(os.tmpdir(), 'geopress-browser-composed-'));
+  const profileDir = path.join(tempDir, 'profile');
+  const executable = path.join(tempDir, 'chrome');
+  const identitySecret = 'identity-secret-with-enough-bytes';
+  const proxyPassword = 'proxy-secret';
+  let egressHealthChecks = 0;
+  let egressCloseCount = 0;
+  const launches = [];
+
+  try {
+    await writeFile(executable, '#!/bin/sh\nexit 0\n');
+    await chmod(executable, 0o755);
+    const runtimePolicy = resolveBrowserRuntimePolicy({
+      commandLine: {
+        'workspace-id': 'wks_1',
+        'account-id': 'acc_1',
+        'browser-identity-revision': 'v2',
+      },
+      environment: {
+        GEOPRESS_BROWSER_ENGINE: 'fingerprint_desktop_chromium',
+        GEOPRESS_BROWSER_PERSONA: LINUX_HOME_BROWSER_PERSONA,
+        GEOPRESS_FINGERPRINT_CHROMIUM_PATH: executable,
+        GEOPRESS_BROWSER_IDENTITY_SECRET: identitySecret,
+      },
+      hostPlatform: 'linux',
+      hostArchitecture: 'x64',
+    });
+    const managed = await launchPersistentBrowserContext({
+      playwright: {
+        chromium: {
+          async launchPersistentContext(actualProfileDir, options) {
+            launches.push({ actualProfileDir, options });
+            return { async close() {} };
+          },
+        },
+      },
+      profileDir,
+      purpose: 'publish',
+      runtimePolicy,
+      egressAdapters: [{
+        id: 'datacenter_direct',
+        async openSession({ identity, purpose }) {
+          assert.equal(identity.identityRevision, 'v2');
+          assert.equal(purpose, 'publish');
+          return {
+            contextOptions: { proxy: { server: 'http://proxy.test', password: proxyPassword } },
+            descriptor: { mode: 'direct', region: 'cn-east', password: proxyPassword },
+            async assertHealthy() { egressHealthChecks += 1; },
+            async close() { egressCloseCount += 1; },
+          };
+        },
+      }],
+    });
+
+    assert.equal(launches.length, 1);
+    assert.equal(launches[0].options.executablePath, executable);
+    assert.equal(launches[0].options.proxy.password, proxyPassword);
+    assert.equal(launches[0].options.args.some((value) => value.startsWith('--fingerprint=')), true);
+    const descriptor = JSON.stringify(managed.descriptor);
+    assert.equal(descriptor.includes(identitySecret), false);
+    assert.equal(descriptor.includes(proxyPassword), false);
+    assert.equal(descriptor.includes(executable), false);
+    assert.equal(managed.descriptor.identityRevision, 'v2');
+    assert.equal(managed.descriptor.fingerprintConfigured, true);
+    assert.equal(managed.descriptor.proxyConfigured, true);
+    await managed.assertEgressHealthy();
+    await managed.close();
+    await managed.close();
+    assert.equal(egressHealthChecks, 2);
+    assert.equal(egressCloseCount, 1);
   } finally {
     await rm(tempDir, { recursive: true, force: true });
   }

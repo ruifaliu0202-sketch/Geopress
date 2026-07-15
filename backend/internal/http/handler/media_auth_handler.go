@@ -8,6 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"geopress/backend/internal/integration/browseridentity"
 	"geopress/backend/internal/integration/browserplatform"
 	"geopress/backend/internal/model"
 )
@@ -70,14 +71,20 @@ func (h *WorkspaceHandler) StartMediaAccountAuth(c *gin.Context) {
 
 	expiresAt := loginSessionExpiresAt(now, authStrategy)
 	sessionID := authSessionID(platform.Type, now)
+	runtimeBinding, err := browseridentity.FromAccount(workspaceID, account)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
 	state, err := authStrategy.StartInteractiveLogin(c.Request.Context(), browserplatform.InteractiveLoginStartRequest{
-		WorkspaceID: workspaceID,
-		AccountID:   accountID,
-		SessionID:   sessionID,
-		ProfileDir:  profileDir,
-		StateFile:   stateFile,
-		CommandFile: commandFile,
-		LeaseFile:   leaseFile,
+		WorkspaceID:    workspaceID,
+		AccountID:      accountID,
+		SessionID:      sessionID,
+		ProfileDir:     profileDir,
+		StateFile:      stateFile,
+		CommandFile:    commandFile,
+		LeaseFile:      leaseFile,
+		RuntimeBinding: runtimeBinding,
 	})
 	if err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})

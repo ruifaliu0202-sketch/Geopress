@@ -66,6 +66,9 @@ func FromAccount(workspaceID string, account model.MediaAccount) (Binding, error
 
 func AppendArgs(args []string, binding Binding) []string {
 	result := append([]string(nil), args...)
+	if binding.IsZero() {
+		return result
+	}
 	result = append(result,
 		"--workspace-id", binding.WorkspaceID,
 		"--account-id", binding.AccountID,
@@ -77,6 +80,10 @@ func AppendArgs(args []string, binding Binding) []string {
 		result = append(result, "--browser-persona", binding.Persona)
 	}
 	return result
+}
+
+func (binding Binding) IsZero() bool {
+	return binding == (Binding{})
 }
 
 func metadataValue(metadata map[string]string, key, fallback string) string {

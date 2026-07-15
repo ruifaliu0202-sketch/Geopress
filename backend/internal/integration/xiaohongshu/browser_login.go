@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"geopress/backend/internal/integration/browseridentity"
 )
 
 const (
@@ -26,13 +28,14 @@ type BrowserLoginService interface {
 }
 
 type BrowserLoginStartRequest struct {
-	WorkspaceID string
-	AccountID   string
-	SessionID   string
-	ProfileDir  string
-	LoginURL    string
-	StateFile   string
-	LeaseFile   string
+	WorkspaceID    string
+	AccountID      string
+	SessionID      string
+	ProfileDir     string
+	LoginURL       string
+	StateFile      string
+	LeaseFile      string
+	RuntimeBinding browseridentity.Binding
 }
 
 type BrowserLoginStartResult struct {
@@ -98,12 +101,13 @@ func ReadBrowserLoginStartState(stateFile string, profileDir string) (BrowserLog
 }
 
 type BrowserLoginCompleteRequest struct {
-	WorkspaceID string
-	AccountID   string
-	SessionID   string
-	ProfileDir  string
-	LoginURL    string
-	StateFile   string
+	WorkspaceID    string
+	AccountID      string
+	SessionID      string
+	ProfileDir     string
+	LoginURL       string
+	StateFile      string
+	RuntimeBinding browseridentity.Binding
 }
 
 type BrowserLoginCompleteResult struct {
@@ -147,7 +151,7 @@ func (s PlaywrightBrowserLoginService) Start(ctx context.Context, req BrowserLog
 	if strings.TrimSpace(req.ProfileDir) == "" {
 		return BrowserLoginStartResult{}, errors.New("browser profile dir is required")
 	}
-	args := s.baseArgs("watch", req.SessionID, req.ProfileDir, firstNonEmpty(req.LoginURL, s.LoginURL, DefaultLoginURL), req.StateFile, req.LeaseFile)
+	args := browseridentity.AppendArgs(s.baseArgs("watch", req.SessionID, req.ProfileDir, firstNonEmpty(req.LoginURL, s.LoginURL, DefaultLoginURL), req.StateFile, req.LeaseFile), req.RuntimeBinding)
 	out, err := s.startWatcher(ctx, args...)
 	if err != nil {
 		return BrowserLoginStartResult{}, err
@@ -209,7 +213,7 @@ func (s PlaywrightBrowserLoginService) Complete(ctx context.Context, req Browser
 		return result, nil
 	}
 
-	args := s.baseArgs("complete", req.SessionID, req.ProfileDir, firstNonEmpty(req.LoginURL, s.LoginURL, DefaultLoginURL), req.StateFile, "")
+	args := browseridentity.AppendArgs(s.baseArgs("complete", req.SessionID, req.ProfileDir, firstNonEmpty(req.LoginURL, s.LoginURL, DefaultLoginURL), req.StateFile, ""), req.RuntimeBinding)
 	out, err := s.run(ctx, args...)
 	if err != nil {
 		return BrowserLoginCompleteResult{}, err

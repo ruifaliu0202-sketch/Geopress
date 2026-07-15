@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"geopress/backend/internal/integration/browseridentity"
 	"geopress/backend/internal/integration/publisher"
 	"geopress/backend/internal/model"
 )
@@ -139,6 +140,11 @@ func (p BrowserLongArticlePublisher) Publish(ctx context.Context, req publisher.
 		"--publish-mode", "long_article",
 		"--platform-payload-json", string(platformPayloadJSON),
 	}
+	runtimeBinding, err := browseridentity.FromAccount(req.Workspace.ID, req.Account)
+	if err != nil {
+		return publisher.PublishResult{}, fmt.Errorf("resolve browser runtime binding: %w", err)
+	}
+	args = browseridentity.AppendArgs(args, runtimeBinding)
 	if stateFile := strings.TrimSpace(req.StateFile); stateFile != "" {
 		args = append(args, "--state-file", stateFile)
 	}

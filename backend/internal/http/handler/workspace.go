@@ -25,6 +25,7 @@ import (
 	"geopress/backend/internal/database"
 	"geopress/backend/internal/domain"
 	"geopress/backend/internal/http/middleware"
+	"geopress/backend/internal/integration/browseridentity"
 	"geopress/backend/internal/integration/browserplatform"
 	"geopress/backend/internal/integration/manual"
 	publishing "geopress/backend/internal/integration/publisher"
@@ -2048,14 +2049,20 @@ func (h *WorkspaceHandler) startMediaAccountBrowserLogin(c *gin.Context) {
 	}
 
 	sessionID := fmt.Sprintf("%s_login_%d", strings.ReplaceAll(platform.Type, "-", "_"), now.UnixNano())
+	runtimeBinding, err := browseridentity.FromAccount(workspaceID, account)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
 
 	loginResult, err := authStrategy.StartBrowserLogin(c.Request.Context(), xiaohongshu.BrowserLoginStartRequest{
-		WorkspaceID: workspaceID,
-		AccountID:   accountID,
-		SessionID:   sessionID,
-		ProfileDir:  profileDir,
-		StateFile:   stateFile,
-		LeaseFile:   leaseFile,
+		WorkspaceID:    workspaceID,
+		AccountID:      accountID,
+		SessionID:      sessionID,
+		ProfileDir:     profileDir,
+		StateFile:      stateFile,
+		LeaseFile:      leaseFile,
+		RuntimeBinding: runtimeBinding,
 	})
 	if err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
@@ -2190,14 +2197,20 @@ func (h *WorkspaceHandler) completeMediaAccountBrowserLogin(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "qr login session is invalid"})
 		return
 	}
+	runtimeBinding, err := browseridentity.FromAccount(workspaceID, account)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
 
 	loginResult, err := authStrategy.CompleteBrowserLogin(c.Request.Context(), xiaohongshu.BrowserLoginCompleteRequest{
-		WorkspaceID: workspaceID,
-		AccountID:   accountID,
-		SessionID:   sessionID,
-		ProfileDir:  loginSession.ProfileDir,
-		LoginURL:    loginSession.LoginURL,
-		StateFile:   loginSession.StateFile,
+		WorkspaceID:    workspaceID,
+		AccountID:      accountID,
+		SessionID:      sessionID,
+		ProfileDir:     loginSession.ProfileDir,
+		LoginURL:       loginSession.LoginURL,
+		StateFile:      loginSession.StateFile,
+		RuntimeBinding: runtimeBinding,
 	})
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})

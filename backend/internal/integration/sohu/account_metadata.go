@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"geopress/backend/internal/integration/browseridentity"
 	"geopress/backend/internal/integration/browserplatform"
 )
 
@@ -24,14 +25,15 @@ type AccountMetadataCollector interface {
 }
 
 type AccountMetadataCollectRequest struct {
-	WorkspaceID   string
-	AccountID     string
-	ProfileDir    string
-	MetadataURL   string
-	OutputFile    string
-	DebugDir      string
-	SettleDelay   time.Duration
-	ActionTimeout time.Duration
+	WorkspaceID    string
+	AccountID      string
+	ProfileDir     string
+	MetadataURL    string
+	OutputFile     string
+	DebugDir       string
+	SettleDelay    time.Duration
+	ActionTimeout  time.Duration
+	RuntimeBinding browseridentity.Binding
 }
 
 type AccountMetadataCollectResult struct {
@@ -116,6 +118,7 @@ func (c PlaywrightAccountMetadataCollector) Collect(ctx context.Context, req Acc
 		"--profile-dir", profileDir,
 		"--metadata-url", firstNonEmpty(req.MetadataURL, c.MetadataURL, DefaultAccountMetadataURL),
 	}
+	args = browseridentity.AppendArgs(args, req.RuntimeBinding)
 	if chromePath := strings.TrimSpace(c.ChromePath); chromePath != "" {
 		args = append(args, "--chrome-path", chromePath)
 	}

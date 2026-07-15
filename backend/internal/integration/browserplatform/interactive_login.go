@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"geopress/backend/internal/integration/browseridentity"
 )
 
 type InteractiveLoginService struct {
@@ -30,13 +32,14 @@ func (s InteractiveLoginService) LoginURLValue() string {
 }
 
 type InteractiveLoginStartRequest struct {
-	WorkspaceID string
-	AccountID   string
-	SessionID   string
-	ProfileDir  string
-	StateFile   string
-	CommandFile string
-	LeaseFile   string
+	WorkspaceID    string
+	AccountID      string
+	SessionID      string
+	ProfileDir     string
+	StateFile      string
+	CommandFile    string
+	LeaseFile      string
+	RuntimeBinding browseridentity.Binding
 }
 
 type InteractiveLoginActionRequest struct {
@@ -80,7 +83,7 @@ func (s InteractiveLoginService) Start(ctx context.Context, req InteractiveLogin
 	stateFile := firstNonEmpty(req.StateFile, BrowserLoginStateFile(req.ProfileDir))
 	commandFile := firstNonEmpty(req.CommandFile, BrowserLoginCommandFile(req.ProfileDir))
 	leaseFile := firstNonEmpty(req.LeaseFile, BrowserLoginLeaseFile(req.ProfileDir))
-	args := s.baseArgs("watch", req.SessionID, req.ProfileDir, stateFile, commandFile, leaseFile)
+	args := browseridentity.AppendArgs(s.baseArgs("watch", req.SessionID, req.ProfileDir, stateFile, commandFile, leaseFile), req.RuntimeBinding)
 	out, err := s.startWatcher(ctx, args...)
 	if err != nil {
 		return InteractiveLoginState{}, err

@@ -13,6 +13,7 @@ import (
 
 	"geopress/backend/internal/config"
 	"geopress/backend/internal/database"
+	"geopress/backend/internal/integration/browseridentity"
 	"geopress/backend/internal/integration/xiaohongshu"
 	"geopress/backend/internal/model"
 )
@@ -56,6 +57,10 @@ func main() {
 	}
 	if item.Platform.Type != xiaohongshu.PlatformType {
 		log.Fatalf("media account platform is %s, not xiaohongshu", item.Platform.Type)
+	}
+	runtimeBinding, err := browseridentity.FromAccount(*workspaceID, item.Account)
+	if err != nil {
+		log.Fatalf("resolve browser runtime binding: %v", err)
 	}
 
 	var publishJob model.PublishJob
@@ -152,6 +157,7 @@ func main() {
 		ScreenshotDir:     dbg,
 		ActionTimeout:     *timeout,
 		SettleDelay:       2500 * time.Millisecond,
+		RuntimeBinding:    runtimeBinding,
 	})
 
 	finishedAt := time.Now().UTC()

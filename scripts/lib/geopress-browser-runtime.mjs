@@ -4,6 +4,17 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
+import {
+  FINGERPRINT_DESKTOP_CHROMIUM_ENGINE,
+  STOCK_CHROMIUM_ENGINE,
+  resolveBrowserEngine,
+} from './geopress-browser-engine.mjs';
+import { resolveBrowserIdentity } from './geopress-browser-identity.mjs';
+import {
+  DATACENTER_DIRECT_EGRESS,
+  openNetworkEgressSession,
+} from './geopress-network-egress.mjs';
+
 export const DEFAULT_BROWSER_PERSONA = 'cn_managed_desktop';
 export const LINUX_HOME_BROWSER_PERSONA = 'cn_home_linux_desktop';
 export const WINDOWS_HOME_BROWSER_PERSONA = 'cn_home_windows_desktop';
@@ -50,6 +61,11 @@ const RUNTIME_OWNED_CHROMIUM_ARGS = new Set([
   '--disable-blink-features',
   '--disable-setuid-sandbox',
   '--force-device-scale-factor',
+  '--fingerprint',
+  '--fingerprint-brand',
+  '--fingerprint-brand-version',
+  '--fingerprint-platform',
+  '--fingerprint-platform-version',
   '--headless',
   '--lang',
   '--no-sandbox',
@@ -166,6 +182,8 @@ export function resolveBrowserRuntimePolicy({
   hostArchitecture = process.arch,
 } = {}) {
   const personaID = firstNonEmpty(commandLine['browser-persona'], environment.GEOPRESS_BROWSER_PERSONA, DEFAULT_BROWSER_PERSONA);
+  const engineID = firstNonEmpty(commandLine['browser-engine'], environment.GEOPRESS_BROWSER_ENGINE, STOCK_CHROMIUM_ENGINE);
+  const egressID = firstNonEmpty(commandLine['browser-egress'], environment.GEOPRESS_BROWSER_EGRESS, DATACENTER_DIRECT_EGRESS);
   const persona = browserPersonas[personaID];
   if (!persona) {
     throw new BrowserRuntimePolicyError(
@@ -214,11 +232,17 @@ export function resolveBrowserRuntimePolicy({
 
   return Object.freeze({
     persona: persona.id,
+    engineID,
+    egressID,
     hostPlatform,
     hostArchitecture,
+    commandLine: Object.freeze({ ...commandLine }),
+    environment,
     launchOptions: Object.freeze(launchOptions),
     descriptor: Object.freeze({
       persona: persona.id,
+      engine: engineID,
+      egress: egressID,
       hostPlatform,
       hostArchitecture,
       headless,
@@ -240,47 +264,90 @@ export async function launchPersistentBrowserContext({
   profileDir,
   purpose,
   runtimePolicy = resolveBrowserRuntimePolicy(),
+  egressAdapters,
 } = {}) {
   if (!playwright?.chromium?.launchPersistentContext) {
     throw new TypeError('playwright.chromium.launchPersistentContext is required');
   }
   const resolvedProfileDir = path.resolve(requiredString(profileDir, 'profileDir'));
   const resolvedPurpose = requiredString(purpose, 'purpose');
+  const fingerprintEngine = runtimePolicy.engineID === FINGERPRINT_DESKTOP_CHROMIUM_ENGINE;
+  const identity = resolveBrowserIdentity({
+    commandLine: runtimePolicy.commandLine,
+    environment: runtimePolicy.environment,
+    profileDir: resolvedProfileDir,
+    requireFingerprintSeed: fingerprintEngine,
+  });
+  const engine = await resolveBrowserEngine({
+    engineID: runtimePolicy.engineID,
+    commandLine: runtimePolicy.commandLine,
+    environment: runtimePolicy.environment,
+    hostPlatform: runtimePolicy.hostPlatform,
+    hostArchitecture: runtimePolicy.hostArchitecture,
+    persona: runtimePolicy.persona,
+    identity,
+    baseLaunchOptions: runtimePolicy.launchOptions,
+  });
   const lease = await acquireBrowserProfileLease({
     profileDir: resolvedProfileDir,
     purpose: resolvedPurpose,
     persona: runtimePolicy.persona,
+    engine: engine.id,
+    egress: runtimePolicy.egressID,
+    identityRevision: identity.revision,
   });
 
+  let egress;
   let context;
   try {
-    context = await playwright.chromium.launchPersistentContext(resolvedProfileDir, runtimePolicy.launchOptions);
+    egress = await openNetworkEgressSession({
+      adapterID: runtimePolicy.egressID,
+      identity: identity.descriptor,
+      purpose: resolvedPurpose,
+      adapters: egressAdapters,
+    });
+    await egress.assertHealthy();
+    if (engine.launchOptions.proxy && egress.contextOptions.proxy) {
+      throw new BrowserRuntimePolicyError('Browser engine and network egress both own proxy configuration', 'browser_proxy_conflict');
+    }
+    const effectiveLaunchOptions = Object.freeze({ ...engine.launchOptions, ...egress.contextOptions });
+    context = await playwright.chromium.launchPersistentContext(resolvedProfileDir, effectiveLaunchOptions);
   } catch (error) {
+    await egress?.close().catch(() => undefined);
     await lease.release();
     throw error;
   }
 
+  const effectiveDescriptor = Object.freeze({
+    ...runtimePolicy.descriptor,
+    ...identity.descriptor,
+    ...engine.descriptor,
+    ...egress.descriptor,
+    purpose: resolvedPurpose,
+  });
   let closePromise;
   return Object.freeze({
     context,
-    descriptor: Object.freeze({ ...runtimePolicy.descriptor, purpose: resolvedPurpose }),
+    descriptor: effectiveDescriptor,
     leasePath: lease.leasePath,
+    assertEgressHealthy: () => egress.assertHealthy(),
     close() {
       if (!closePromise) {
-        closePromise = (async () => {
-          try {
-            await context.close();
-          } finally {
-            await lease.release();
-          }
-        })();
+        closePromise = closeManagedBrowserResources(context, egress, lease);
       }
       return closePromise;
     },
   });
 }
 
-export async function acquireBrowserProfileLease({ profileDir, purpose, persona = DEFAULT_BROWSER_PERSONA } = {}) {
+export async function acquireBrowserProfileLease({
+  profileDir,
+  purpose,
+  persona = DEFAULT_BROWSER_PERSONA,
+  engine = STOCK_CHROMIUM_ENGINE,
+  egress = DATACENTER_DIRECT_EGRESS,
+  identityRevision = 'v1',
+} = {}) {
   const resolvedProfileDir = path.resolve(requiredString(profileDir, 'profileDir'));
   const resolvedPurpose = requiredString(purpose, 'purpose');
   const leasePath = `${resolvedProfileDir}.geopress-browser-lease`;
@@ -291,6 +358,9 @@ export async function acquireBrowserProfileLease({ profileDir, purpose, persona 
     hostname: os.hostname(),
     purpose: resolvedPurpose,
     persona,
+    engine,
+    egress,
+    identityRevision,
     startedAt: new Date().toISOString(),
   };
 
@@ -332,6 +402,22 @@ export async function acquireBrowserProfileLease({ profileDir, purpose, persona 
       activeProfileLeases.delete(leasePath);
     },
   });
+}
+
+async function closeManagedBrowserResources(context, egress, lease) {
+  let primaryError;
+  for (const close of [
+    () => context.close(),
+    () => egress.close(),
+    () => lease.release(),
+  ]) {
+    try {
+      await close();
+    } catch (error) {
+      primaryError ||= error;
+    }
+  }
+  if (primaryError) throw primaryError;
 }
 
 export async function readBrowserProfileLease(leasePath) {

@@ -66,3 +66,10 @@ func TestFromAccountRejectsUnknownOrUnsafeSelections(t *testing.T) {
 		}
 	}
 }
+
+func TestAppendArgsLeavesManualWorkerArgsUntouchedForZeroBinding(t *testing.T) {
+	input := []string{"worker.mjs", "--profile-dir", "/tmp/profile"}
+	if got := AppendArgs(input, Binding{}); !reflect.DeepEqual(got, input) {
+		t.Fatalf("args = %#v, want %#v", got, input)
+	}
+}

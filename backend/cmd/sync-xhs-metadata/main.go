@@ -13,6 +13,7 @@ import (
 
 	"geopress/backend/internal/config"
 	"geopress/backend/internal/database"
+	"geopress/backend/internal/integration/browseridentity"
 	"geopress/backend/internal/integration/xiaohongshu"
 	"geopress/backend/internal/model"
 )
@@ -52,6 +53,10 @@ func main() {
 	if item.Platform.Type != xiaohongshu.PlatformType {
 		log.Fatalf("media account platform is %s, not xiaohongshu", item.Platform.Type)
 	}
+	runtimeBinding, err := browseridentity.FromAccount(*workspaceID, item.Account)
+	if err != nil {
+		log.Fatalf("resolve browser runtime binding: %v", err)
+	}
 
 	profile := strings.TrimSpace(*profileDir)
 	if profile == "" {
@@ -89,13 +94,14 @@ func main() {
 
 	collector := xiaohongshu.NewPlaywrightAccountMetadataCollector()
 	result, collectErr := collector.Collect(ctx, xiaohongshu.AccountMetadataCollectRequest{
-		WorkspaceID:   *workspaceID,
-		AccountID:     *accountID,
-		ProfileDir:    profile,
-		OutputFile:    out,
-		DebugDir:      dbg,
-		ActionTimeout: *timeout,
-		SettleDelay:   3 * time.Second,
+		WorkspaceID:    *workspaceID,
+		AccountID:      *accountID,
+		ProfileDir:     profile,
+		OutputFile:     out,
+		DebugDir:       dbg,
+		ActionTimeout:  *timeout,
+		SettleDelay:    3 * time.Second,
+		RuntimeBinding: runtimeBinding,
 	})
 
 	finishedAt := time.Now().UTC()
