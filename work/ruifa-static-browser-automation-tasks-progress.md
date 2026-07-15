@@ -1,0 +1,11 @@
+# Browser Automation Runtime Progress
+
+| Node | Status | Owner | Branch / Worktree | Commit | Verification | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| T01 | completed | root | `main` | `732e723` | `node --test scripts/lib/*.test.mjs`; `go test ./internal/integration/browseridentity`; commit checks | Accepted contracts, redaction, deterministic seed derivation, and direct-egress lifecycle. |
+| T02 | completed | root | `main` | `5302ff4` | installer and artifact tests; Node syntax; commit checks | Pinned source/release provenance and external installer. Full 141 MB download remains an operator install action. |
+| T03 | completed | root | `main` | `39a3671` | runtime/engine/identity/egress tests; focused Go integration, handler, and command packages | All managed login, publish, account metadata, and content metadata workers resolve account identity, browser engine, and egress through the shared runtime. |
+| T04 | completed | root | `main` | `b353c6c` | trajectory, pointer event sequence, motor profile, semantic timing, and fallback tests | Platform-neutral motor profile, minimum-jerk trajectory, Playwright pointer driver, semantic timing, postcondition, diagnostics, and guarded fallback components are separated. |
+| T05 | completed | root | `main` | `57c191e` | cross-platform worker contract and all Node library tests | NetEase, Toutiao, Sohu, and Xiaohongshu login/publish/metadata paths share semantic pointer, timing, scroll, diagnostics, and named compatibility behavior. |
+| T06 | completed | root | `main` | `e437456` | publish-risk service/database/handler tests; full handler package; content sync command compile | Submission success remains transport state; delayed evidence advances risk metadata and strong restrictions suspend automatic paths while preserving manual handoff and operator restoration. |
+| T07 | completed | root | `main`; implementation worktree removed | `da445db`, `2744114` | `go test ./...`; 62 Node/installer tests; Compose parse; frontend production build; stock Chrome smoke; commit checks | Deployment config and rollout/rollback documentation integrated. `/home/ruifa/Project/Geopress-browser-automation` and `plan/browser-automation-runtime` were removed. |
