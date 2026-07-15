@@ -96,6 +96,7 @@ export class BrowserActionPolicy {
         });
       }
       increment(this.clickPreflightResults, 'ready');
+      return box;
     } catch (error) {
       increment(this.clickPreflightResults, 'failed');
       throw error;
