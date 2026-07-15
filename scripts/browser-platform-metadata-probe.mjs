@@ -4,7 +4,10 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { resolveBrowserUserAgent } from './lib/geopress-browser-runtime.mjs';
+import {
+  launchPersistentBrowserContext,
+  resolveBrowserRuntimePolicy,
+} from './lib/geopress-browser-runtime.mjs';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const args = parseArgs(process.argv.slice(2));
@@ -13,15 +16,12 @@ const profileDir = path.resolve(required(args, 'profile-dir'));
 const startUrl = required(args, 'url');
 const debugDir = path.resolve(args['debug-dir'] || path.join(scriptDir, '..', 'runtime', `${platform}-metadata-probe`));
 const outputFile = path.resolve(args.output || path.join(debugDir, 'probe-result.json'));
-const chromePath = args['chrome-path'] || undefined;
-const userAgent = resolveBrowserUserAgent({
-  commandLineUserAgent: args['user-agent'],
+const runtimePolicy = resolveBrowserRuntimePolicy({
+  commandLine: args,
   platformUserAgent: platformUserAgent(platform),
 });
-const headless = !['0', 'false', 'no'].includes(String(process.env.GEOPRESS_BROWSER_HEADLESS || 'true').toLowerCase());
 const settleMs = Number(args['settle-ms'] || 2500);
 const maxNavClicks = Number(args['max-nav-clicks'] || 8);
-const viewport = { width: 1440, height: 1000 };
 
 const platformConfigs = {
   netease: {
@@ -59,19 +59,13 @@ const playwright = await importPlaywright();
 await mkdir(profileDir, { recursive: true });
 await mkdir(debugDir, { recursive: true });
 
-const chromiumArgs = ['--disable-blink-features=AutomationControlled'];
-if (['1', 'true', 'yes'].includes(String(process.env.GEOPRESS_CHROMIUM_NO_SANDBOX || '').toLowerCase())) {
-  chromiumArgs.push('--no-sandbox', '--disable-setuid-sandbox');
-}
-
-const context = await playwright.chromium.launchPersistentContext(profileDir, {
-  executablePath: chromePath,
-  headless,
-  viewport,
-  locale: 'zh-CN',
-  userAgent,
-  args: chromiumArgs,
+const managedBrowser = await launchPersistentBrowserContext({
+  playwright,
+  profileDir,
+  purpose: 'observation',
+  runtimePolicy,
 });
+const { context } = managedBrowser;
 
 let page;
 try {
@@ -117,7 +111,7 @@ try {
   await writeFile(outputFile, JSON.stringify(sanitizeForOutput(result), null, 2), 'utf8');
   console.log(JSON.stringify(sanitizeForOutput(result)));
 } finally {
-  await context.close();
+  await managedBrowser.close();
 }
 
 async function observePage(page, label, directory) {

@@ -2,7 +2,10 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { resolveBrowserUserAgent } from './geopress-browser-runtime.mjs';
+import {
+  launchPersistentBrowserContext,
+  resolveBrowserRuntimePolicy,
+} from './geopress-browser-runtime.mjs';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -14,32 +17,24 @@ export async function runBrowserLogin(config) {
   const loginUrl = args['login-url'] || config.loginUrl;
   const qrSelector = args['qr-selector'] || config.qrSelector || 'canvas,img,svg';
   const qrWaitMs = Number(args['qr-wait-ms'] || config.qrWaitMs || 15000);
-  const chromePath = args['chrome-path'] || undefined;
-  const userAgent = resolveBrowserUserAgent({
-    commandLineUserAgent: args['user-agent'],
+  const runtimePolicy = resolveBrowserRuntimePolicy({
+    commandLine: args,
     platformUserAgent: config.userAgent,
   });
   const stateFile = args['state-file'] ? path.resolve(args['state-file']) : path.join(profileDir, 'geopress-login-state.json');
   const leaseFile = args['lease-file'] ? path.resolve(args['lease-file']) : path.join(profileDir, 'geopress-login-lease.json');
   const watchTimeoutMs = Number(args['watch-timeout-ms'] || 5 * 60 * 1000);
   const pollMs = Number(args['poll-ms'] || 1000);
-  const headless = !['0', 'false', 'no'].includes(String(process.env.GEOPRESS_BROWSER_HEADLESS || 'true').toLowerCase());
-  const chromiumArgs = ['--disable-blink-features=AutomationControlled'];
-  if (['1', 'true', 'yes'].includes(String(process.env.GEOPRESS_CHROMIUM_NO_SANDBOX || '').toLowerCase())) {
-    chromiumArgs.push('--no-sandbox', '--disable-setuid-sandbox');
-  }
-
   const playwright = await importPlaywright();
   await mkdir(profileDir, { recursive: true });
 
-  const context = await playwright.chromium.launchPersistentContext(profileDir, {
-    executablePath: chromePath,
-    headless,
-    viewport: { width: 1280, height: 900 },
-    locale: 'zh-CN',
-    userAgent,
-    args: chromiumArgs,
+  const managedBrowser = await launchPersistentBrowserContext({
+    playwright,
+    profileDir,
+    purpose: 'login',
+    runtimePolicy,
   });
+  const { context } = managedBrowser;
 
   try {
     const page = context.pages()[0] ?? (await context.newPage());
@@ -56,7 +51,7 @@ export async function runBrowserLogin(config) {
       throw new Error(`Unsupported action: ${action}`);
     }
   } finally {
-    await context.close();
+    await managedBrowser.close();
   }
 }
 

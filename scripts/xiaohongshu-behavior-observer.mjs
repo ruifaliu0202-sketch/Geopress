@@ -13,7 +13,10 @@ import {
   summarizeClipboardEvent,
   summarizePayload,
 } from './lib/geopress-behavior-observer.mjs';
-import { resolveBrowserUserAgent } from './lib/geopress-browser-runtime.mjs';
+import {
+  launchPersistentBrowserContext,
+  resolveBrowserRuntimePolicy,
+} from './lib/geopress-browser-runtime.mjs';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(scriptDir, '..');
@@ -26,10 +29,11 @@ if (args.help) {
 
 const profileDir = path.resolve(required(args, 'profile-dir'));
 const startUrl = args.url || 'https://creator.xiaohongshu.com/new/home';
-const chromePath = args['chrome-path'] || process.env.GEOPRESS_CHROME_PATH || '/usr/bin/google-chrome';
+const runtimeCommandLine = { ...args };
+if (args.headless === undefined) runtimeCommandLine.headed = 'true';
+const runtimePolicy = resolveBrowserRuntimePolicy({ commandLine: runtimeCommandLine });
 const logDir = path.resolve(args['log-dir'] || path.join(projectRoot, 'runtime', 'debug', 'xhs-behavior-observer'));
 const phaseKey = args['phase-key'] || 'F8';
-const headless = truthy(args.headless);
 const autoCloseMs = nonNegativeNumber(args['auto-close-ms']);
 const runId = String(Date.now());
 const eventLogFile = path.join(logDir, `events-${runId}.jsonl`);
@@ -77,19 +81,13 @@ function advancePhase() {
 }
 
 const playwright = await importPlaywright();
-const chromiumArgs = ['--disable-blink-features=AutomationControlled'];
-if (truthy(process.env.GEOPRESS_CHROMIUM_NO_SANDBOX)) {
-  chromiumArgs.push('--no-sandbox', '--disable-setuid-sandbox');
-}
-
-const context = await playwright.chromium.launchPersistentContext(profileDir, {
-  executablePath: chromePath,
-  headless,
-  viewport: { width: 1440, height: 1000 },
-  locale: 'zh-CN',
-  userAgent: resolveBrowserUserAgent({ commandLineUserAgent: args['user-agent'] }),
-  args: chromiumArgs,
+const managedBrowser = await launchPersistentBrowserContext({
+  playwright,
+  profileDir,
+  purpose: 'observation',
+  runtimePolicy,
 });
+const { context } = managedBrowser;
 
 await context.exposeBinding('__geopressBehaviorObserve', ({ page, frame }, detail) => {
   if (detail?.kind === 'phase_advance') return advancePhase();
@@ -239,7 +237,7 @@ async function closeObserver(reason) {
   if (closing) return;
   closing = true;
   emit({ kind: 'observer_stopping', reason, eventLogFile, summaryFile }, { console: true });
-  await context.close().catch(() => undefined);
+  await managedBrowser.close().catch(() => undefined);
   await writeQueue;
   await writeFile(summaryFile, JSON.stringify({
     runId,
@@ -607,10 +605,6 @@ function required(values, key) {
   const value = values[key];
   if (!value) throw new Error(`Missing required argument --${key}`);
   return value;
-}
-
-function truthy(value) {
-  return ['1', 'true', 'yes'].includes(String(value || '').toLowerCase());
 }
 
 function nonNegativeNumber(value) {

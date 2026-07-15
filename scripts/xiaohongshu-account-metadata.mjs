@@ -8,24 +8,20 @@ import {
   browserActionPolicyOptions,
   createBrowserActionPolicy,
 } from './lib/geopress-browser-action-policy.mjs';
-import { resolveBrowserUserAgent } from './lib/geopress-browser-runtime.mjs';
+import {
+  launchPersistentBrowserContext,
+  resolveBrowserRuntimePolicy,
+} from './lib/geopress-browser-runtime.mjs';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const args = parseArgs(process.argv.slice(2));
 const profileDir = path.resolve(required(args, 'profile-dir'));
 const metadataUrl = args['metadata-url'] || 'https://creator.xiaohongshu.com/new/home';
-const chromePath = args['chrome-path'] || undefined;
-const userAgent = resolveBrowserUserAgent({ commandLineUserAgent: args['user-agent'] });
+const runtimePolicy = resolveBrowserRuntimePolicy({ commandLine: args });
 const outputFile = args.output ? path.resolve(args.output) : '';
 const debugDir = args['debug-dir'] ? path.resolve(args['debug-dir']) : '';
 const timeoutMs = Number(args['timeout-ms'] || 45000);
 const settleMs = Number(args['settle-ms'] || 3000);
-const headless = !['0', 'false', 'no'].includes(String(process.env.GEOPRESS_BROWSER_HEADLESS || 'true').toLowerCase());
-const chromiumArgs = ['--disable-blink-features=AutomationControlled'];
-if (['1', 'true', 'yes'].includes(String(process.env.GEOPRESS_CHROMIUM_NO_SANDBOX || '').toLowerCase())) {
-  chromiumArgs.push('--no-sandbox', '--disable-setuid-sandbox');
-}
-
 const selectors = {
   accountCard: '.home-card-wrapper .personal',
   profileBase: '.home-card-wrapper .personal .base',
@@ -37,19 +33,19 @@ const selectors = {
   overviewBlocks: '.home-card-wrapper .statics .datas.grouped-note-data .creator-block',
 };
 
+let managedBrowser;
 let context;
 let actionPolicy;
 try {
   const playwright = await importPlaywright();
   await mkdir(profileDir, { recursive: true });
-  context = await playwright.chromium.launchPersistentContext(profileDir, {
-    executablePath: chromePath,
-    headless,
-    viewport: { width: 1440, height: 960 },
-    locale: 'zh-CN',
-    userAgent,
-    args: chromiumArgs,
+  managedBrowser = await launchPersistentBrowserContext({
+    playwright,
+    profileDir,
+    purpose: 'account_metadata',
+    runtimePolicy,
   });
+  context = managedBrowser.context;
 
   const page = context.pages()[0] ?? (await context.newPage());
   actionPolicy = createBrowserActionPolicy(page, browserActionPolicyOptions({ args }));
@@ -74,7 +70,7 @@ try {
   process.stderr.write(`${JSON.stringify(result)}\n`);
   process.exitCode = 1;
 } finally {
-  await context?.close().catch(() => undefined);
+  await managedBrowser?.close().catch(() => undefined);
 }
 
 async function collectMetadata(page) {

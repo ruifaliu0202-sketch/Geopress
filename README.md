@@ -183,7 +183,9 @@ GEOPRESS_INSTALL_ROOT=/opt/geopress
 GEOPRESS_RUNTIME_ROOT=/var/lib/geopress
 GEOPRESS_NODE_BIN=/usr/bin/node
 GEOPRESS_CHROME_PATH=/usr/bin/google-chrome
+GEOPRESS_BROWSER_PERSONA=cn_managed_desktop
 GEOPRESS_BROWSER_HEADLESS=true
+GEOPRESS_CHROMIUM_ARGS_JSON=[]
 ```
 
 systemd unit `/etc/systemd/system/geopress.service`：

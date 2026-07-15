@@ -4,7 +4,10 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { resolveBrowserUserAgent } from './lib/geopress-browser-runtime.mjs';
+import {
+  launchPersistentBrowserContext,
+  resolveBrowserRuntimePolicy,
+} from './lib/geopress-browser-runtime.mjs';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const args = parseArgs(process.argv.slice(2));
@@ -13,28 +16,20 @@ const sessionId = required(args, 'session-id');
 const profileDir = path.resolve(required(args, 'profile-dir'));
 const loginUrl = args['login-url'] || 'https://creator.xiaohongshu.com/login';
 const qrSelector = args['qr-selector'] || 'canvas,img';
-const chromePath = args['chrome-path'] || undefined;
-const userAgent = resolveBrowserUserAgent({ commandLineUserAgent: args['user-agent'] });
+const runtimePolicy = resolveBrowserRuntimePolicy({ commandLine: args });
 const stateFile = args['state-file'] ? path.resolve(args['state-file']) : path.join(profileDir, 'geopress-login-state.json');
 const watchTimeoutMs = Number(args['watch-timeout-ms'] || 5 * 60 * 1000);
 const pollMs = Number(args['poll-ms'] || 1000);
-const headless = !['0', 'false', 'no'].includes(String(process.env.GEOPRESS_BROWSER_HEADLESS || 'true').toLowerCase());
-const chromiumArgs = ['--disable-blink-features=AutomationControlled'];
-if (['1', 'true', 'yes'].includes(String(process.env.GEOPRESS_CHROMIUM_NO_SANDBOX || '').toLowerCase())) {
-  chromiumArgs.push('--no-sandbox', '--disable-setuid-sandbox');
-}
-
 const playwright = await importPlaywright();
 await mkdir(profileDir, { recursive: true });
 
-const context = await playwright.chromium.launchPersistentContext(profileDir, {
-  executablePath: chromePath,
-  headless,
-  viewport: { width: 1280, height: 900 },
-  locale: 'zh-CN',
-  userAgent,
-  args: chromiumArgs,
+const managedBrowser = await launchPersistentBrowserContext({
+  playwright,
+  profileDir,
+  purpose: 'login',
+  runtimePolicy,
 });
+const { context } = managedBrowser;
 
 try {
   const page = context.pages()[0] ?? (await context.newPage());
@@ -50,7 +45,7 @@ try {
     throw new Error(`Unsupported action: ${action}`);
   }
 } finally {
-  await context.close();
+  await managedBrowser.close();
 }
 
 async function startLogin(page) {

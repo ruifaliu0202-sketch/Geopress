@@ -17,6 +17,7 @@ ENV APP_ENV=production \
     GEOPRESS_PROJECT_ROOT=/app \
     GEOPRESS_NODE_BIN=/usr/local/bin/node \
     GEOPRESS_CHROME_PATH=/usr/bin/chromium \
+    GEOPRESS_BROWSER_PERSONA=cn_managed_desktop \
     GEOPRESS_BROWSER_HEADLESS=true \
     GEOPRESS_CHROMIUM_NO_SANDBOX=true \
     PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1

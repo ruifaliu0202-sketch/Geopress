@@ -8,7 +8,10 @@ import {
   browserActionPolicyOptions,
   createBrowserActionPolicy,
 } from './lib/geopress-browser-action-policy.mjs';
-import { resolveBrowserUserAgent } from './lib/geopress-browser-runtime.mjs';
+import {
+  launchPersistentBrowserContext,
+  resolveBrowserRuntimePolicy,
+} from './lib/geopress-browser-runtime.mjs';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const args = parseArgs(process.argv.slice(2));
@@ -18,20 +21,15 @@ const externalUrl = (args['external-url'] || '').trim();
 const title = (args.title || '').trim();
 const contentId = (args['content-id'] || '').trim();
 const publishJobId = (args['publish-job-id'] || '').trim();
-const chromePath = args['chrome-path'] || process.env.GEOPRESS_CHROME_PATH || undefined;
-const userAgent = resolveBrowserUserAgent({ commandLineUserAgent: args['user-agent'] });
+const runtimePolicy = resolveBrowserRuntimePolicy({ commandLine: args });
 const outputFile = args.output ? path.resolve(args.output) : '';
 const debugDir = args['debug-dir'] ? path.resolve(args['debug-dir']) : '';
 const timeoutMs = Number(args['timeout-ms'] || 60000);
 const settleMs = Number(args['settle-ms'] || 2500);
 const screenshotDir = path.resolve(args['screenshot-dir'] || debugDir || path.join(scriptDir, '..', 'runtime'));
-const headless = !['0', 'false', 'no'].includes(String(process.env.GEOPRESS_BROWSER_HEADLESS || 'true').toLowerCase());
 const noteManagerUrl = args['note-manager-url'] || 'https://creator.xiaohongshu.com/new/note-manager';
-const chromiumArgs = ['--disable-blink-features=AutomationControlled'];
-if (['1', 'true', 'yes'].includes(String(process.env.GEOPRESS_CHROMIUM_NO_SANDBOX || '').toLowerCase())) {
-  chromiumArgs.push('--no-sandbox', '--disable-setuid-sandbox');
-}
 
+let managedBrowser;
 let context;
 let actionPolicy;
 try {
@@ -42,14 +40,13 @@ try {
     await mkdir(debugDir, { recursive: true });
   }
 
-  context = await playwright.chromium.launchPersistentContext(profileDir, {
-    executablePath: chromePath,
-    headless,
-    viewport: { width: 1440, height: 960 },
-    locale: 'zh-CN',
-    userAgent,
-    args: chromiumArgs,
+  managedBrowser = await launchPersistentBrowserContext({
+    playwright,
+    profileDir,
+    purpose: 'content_metadata',
+    runtimePolicy,
   });
+  context = managedBrowser.context;
 
   const page = context.pages()[0] ?? (await context.newPage());
   actionPolicy = createBrowserActionPolicy(page, browserActionPolicyOptions({ args }));
@@ -78,7 +75,7 @@ try {
   process.stderr.write(`${JSON.stringify(result)}\n`);
   process.exitCode = 1;
 } finally {
-  await context?.close().catch(() => undefined);
+  await managedBrowser?.close().catch(() => undefined);
 }
 
 async function collectContentMetadata(page) {

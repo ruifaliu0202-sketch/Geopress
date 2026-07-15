@@ -8,7 +8,10 @@ import {
   browserActionPolicyOptions,
   createBrowserActionPolicy,
 } from './lib/geopress-browser-action-policy.mjs';
-import { resolveBrowserUserAgent } from './lib/geopress-browser-runtime.mjs';
+import {
+  launchPersistentBrowserContext,
+  resolveBrowserRuntimePolicy,
+} from './lib/geopress-browser-runtime.mjs';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const args = parseArgs(process.argv.slice(2));
@@ -17,15 +20,9 @@ const title = required(args, 'title').trim();
 const body = required(args, 'body').trim();
 const publishMode = args['publish-mode'] || 'long_article';
 const platformPayload = parsePlatformPayload(required(args, 'platform-payload-json'));
-const chromePath = args['chrome-path'] || undefined;
-const userAgent = resolveBrowserUserAgent({ commandLineUserAgent: args['user-agent'] });
-const headless = !['0', 'false', 'no'].includes(String(process.env.GEOPRESS_BROWSER_HEADLESS || 'true').toLowerCase());
+const runtimePolicy = resolveBrowserRuntimePolicy({ commandLine: args });
 const publishUrl = args['publish-url'] || 'https://creator.xiaohongshu.com/publish/publish?from=homepage&target=article';
 const screenshotDir = path.resolve(args['screenshot-dir'] || path.join(scriptDir, '..', 'runtime'));
-const chromiumArgs = ['--disable-blink-features=AutomationControlled'];
-if (['1', 'true', 'yes'].includes(String(process.env.GEOPRESS_CHROMIUM_NO_SANDBOX || '').toLowerCase())) {
-  chromiumArgs.push('--no-sandbox', '--disable-setuid-sandbox');
-}
 
 if (publishMode !== 'long_article') {
   throw new Error(`Unsupported publish mode: ${publishMode}`);
@@ -73,16 +70,16 @@ await mkdir(screenshotDir, { recursive: true });
 
 emitEvent('load_browser_profile', 'running', '正在加载小红书浏览器登录态', {
   profileDir,
-  headless,
+  headless: runtimePolicy.descriptor.headless,
+  persona: runtimePolicy.persona,
 });
-const context = await playwright.chromium.launchPersistentContext(profileDir, {
-  executablePath: chromePath,
-  headless,
-  viewport: { width: 1440, height: 1000 },
-  locale: 'zh-CN',
-  userAgent,
-  args: chromiumArgs,
+const managedBrowser = await launchPersistentBrowserContext({
+  playwright,
+  profileDir,
+  purpose: 'publish',
+  runtimePolicy,
 });
+const { context } = managedBrowser;
 emitEvent('load_browser_profile', 'succeeded', '已加载小红书浏览器登录态', {
   profileDir,
 });
@@ -141,7 +138,7 @@ try {
     throw new Error(`${error.message}${screenshotPath ? ` (screenshot: ${screenshotPath})` : ''}`);
   }
 } finally {
-  await context.close();
+  await managedBrowser.close();
 }
 
 async function publishLongArticle(page) {

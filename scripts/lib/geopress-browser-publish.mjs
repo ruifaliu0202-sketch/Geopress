@@ -2,7 +2,10 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { resolveBrowserUserAgent } from './geopress-browser-runtime.mjs';
+import {
+  launchPersistentBrowserContext,
+  resolveBrowserRuntimePolicy,
+} from './geopress-browser-runtime.mjs';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -12,18 +15,12 @@ export async function runBrowserPublish(config) {
   const title = required(args, 'title').trim();
   const body = required(args, 'body').trim();
   const publishMode = args['publish-mode'] || 'article';
-  const chromePath = args['chrome-path'] || undefined;
   const publishUrl = args['publish-url'] || config.publishUrl;
   const screenshotDir = path.resolve(args['screenshot-dir'] || path.join(scriptDir, '..', '..', 'runtime'));
-  const headless = !['0', 'false', 'no'].includes(String(process.env.GEOPRESS_BROWSER_HEADLESS || 'true').toLowerCase());
-  const userAgent = resolveBrowserUserAgent({
-    commandLineUserAgent: args['user-agent'],
+  const runtimePolicy = resolveBrowserRuntimePolicy({
+    commandLine: args,
     platformUserAgent: config.userAgent,
   });
-  const chromiumArgs = ['--disable-blink-features=AutomationControlled'];
-  if (['1', 'true', 'yes'].includes(String(process.env.GEOPRESS_CHROMIUM_NO_SANDBOX || '').toLowerCase())) {
-    chromiumArgs.push('--no-sandbox', '--disable-setuid-sandbox');
-  }
 
   if (publishMode !== 'article') {
     throw new Error(`Unsupported publish mode: ${publishMode}`);
@@ -35,16 +32,16 @@ await mkdir(screenshotDir, { recursive: true });
 
 emitEvent('load_browser_profile', 'running', `正在加载${config.platformName}浏览器登录态`, {
   profileDir,
-  headless,
+  headless: runtimePolicy.descriptor.headless,
+  persona: runtimePolicy.persona,
 });
-const context = await playwright.chromium.launchPersistentContext(profileDir, {
-  executablePath: chromePath,
-  headless,
-  viewport: { width: 1440, height: 1000 },
-  locale: 'zh-CN',
-  userAgent,
-  args: chromiumArgs,
+const managedBrowser = await launchPersistentBrowserContext({
+  playwright,
+  profileDir,
+  purpose: 'publish',
+  runtimePolicy,
 });
+const { context } = managedBrowser;
 emitEvent('load_browser_profile', 'succeeded', `已加载${config.platformName}浏览器登录态`, {
   profileDir,
 });
@@ -81,7 +78,7 @@ emitEvent('load_browser_profile', 'succeeded', `已加载${config.platformName}�
     emitEvent('capture_result', 'failed', error.message, {}, { screenshotPath }, 'browser_publish_failed', error.message);
     throw new Error(`${error.message}${screenshotPath ? ` (screenshot: ${screenshotPath})` : ''}`);
   } finally {
-    await context.close();
+    await managedBrowser.close();
   }
 }
 

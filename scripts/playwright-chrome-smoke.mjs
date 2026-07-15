@@ -4,37 +4,31 @@ import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { resolveBrowserUserAgent } from './lib/geopress-browser-runtime.mjs';
+import {
+  launchPersistentBrowserContext,
+  resolveBrowserRuntimePolicy,
+} from './lib/geopress-browser-runtime.mjs';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(scriptDir, '..');
 const args = parseArgs(process.argv.slice(2));
-const chromePath = args['chrome-path'] || process.env.GEOPRESS_CHROME_PATH || undefined;
-const userAgent = resolveBrowserUserAgent({ commandLineUserAgent: args['user-agent'] });
+const runtimePolicy = resolveBrowserRuntimePolicy({ commandLine: args });
 const profileDir = path.resolve(args['profile-dir'] || path.join(projectRoot, 'runtime', 'playwright-chrome-smoke-profile'));
 const screenshotDir = path.resolve(args['screenshot-dir'] || path.join(projectRoot, 'runtime'));
 const url = args.url || smokeTestDataURL();
 const keepOpenMs = Number(args['keep-open-ms'] || 0);
-const headless = resolveHeadless(args);
-const chromiumArgs = ['--disable-blink-features=AutomationControlled'];
-
-if (['1', 'true', 'yes'].includes(String(process.env.GEOPRESS_CHROMIUM_NO_SANDBOX || '').toLowerCase())) {
-  chromiumArgs.push('--no-sandbox', '--disable-setuid-sandbox');
-}
-
 const playwright = await importPlaywright();
 await mkdir(profileDir, { recursive: true });
 await mkdir(screenshotDir, { recursive: true });
 
 const startedAt = Date.now();
-const context = await playwright.chromium.launchPersistentContext(profileDir, {
-  executablePath: chromePath,
-  headless,
-  viewport: { width: 1280, height: 800 },
-  locale: 'zh-CN',
-  userAgent,
-  args: chromiumArgs,
+const managedBrowser = await launchPersistentBrowserContext({
+  playwright,
+  profileDir,
+  purpose: 'smoke',
+  runtimePolicy,
 });
+const { context } = managedBrowser;
 
 try {
   const page = context.pages()[0] ?? (await context.newPage());
@@ -48,11 +42,24 @@ try {
     await page.waitForTimeout(keepOpenMs);
   }
 
+  const observedRuntime = await page.evaluate(() => ({
+    language: navigator.language,
+    languages: navigator.languages,
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    viewport: { width: window.innerWidth, height: window.innerHeight },
+    screen: { width: window.screen.width, height: window.screen.height },
+    devicePixelRatio: window.devicePixelRatio,
+    maxTouchPoints: navigator.maxTouchPoints,
+  }));
+
   const result = {
     ok: true,
-    browser: chromePath ? 'chrome_or_chromium_from_executable_path' : 'playwright_bundled_chromium',
-    chromePath: chromePath || '',
-    headless,
+    browser: runtimePolicy.descriptor.browserSource,
+    chromePath: runtimePolicy.launchOptions.executablePath || '',
+    headless: runtimePolicy.descriptor.headless,
+    persona: runtimePolicy.persona,
+    runtime: managedBrowser.descriptor,
+    observedRuntime,
     pageUrl: page.url(),
     title: await page.title().catch(() => ''),
     heading: await page.locator('h1').first().innerText({ timeout: 3000 }).catch(() => ''),
@@ -64,7 +71,7 @@ try {
 
   console.log(JSON.stringify(result, null, 2));
 } finally {
-  await context.close();
+  await managedBrowser.close();
 }
 
 async function importPlaywright() {
@@ -80,20 +87,6 @@ async function importPlaywright() {
       throw firstError;
     }
   }
-}
-
-function resolveHeadless(values) {
-  if (truthy(values.headed)) {
-    return false;
-  }
-  if (values.headless !== undefined) {
-    return truthy(values.headless);
-  }
-  return !['0', 'false', 'no'].includes(String(process.env.GEOPRESS_BROWSER_HEADLESS || 'true').toLowerCase());
-}
-
-function truthy(value) {
-  return ['1', 'true', 'yes'].includes(String(value).toLowerCase());
 }
 
 function smokeTestDataURL() {

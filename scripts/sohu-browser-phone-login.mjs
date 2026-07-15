@@ -4,7 +4,10 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { resolveBrowserUserAgent } from './lib/geopress-browser-runtime.mjs';
+import {
+  launchPersistentBrowserContext,
+  resolveBrowserRuntimePolicy,
+} from './lib/geopress-browser-runtime.mjs';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -13,16 +16,14 @@ const action = required(args, 'action');
 const sessionId = required(args, 'session-id');
 const profileDir = path.resolve(required(args, 'profile-dir'));
 const loginUrl = args['login-url'] || process.env.GEOPRESS_SOHU_LOGIN_URL || 'https://mp.sohu.com/mpfe/v4/login';
-const chromePath = args['chrome-path'] || undefined;
 const stateFile = args['state-file'] ? path.resolve(args['state-file']) : path.join(profileDir, 'geopress-login-state.json');
 const commandFile = args['command-file'] ? path.resolve(args['command-file']) : path.join(profileDir, 'geopress-login-command.json');
 const leaseFile = args['lease-file'] ? path.resolve(args['lease-file']) : path.join(profileDir, 'geopress-login-lease.json');
 const debugDir = args['debug-dir'] ? path.resolve(args['debug-dir']) : path.join(profileDir, 'debug-screenshots');
 const watchTimeoutMs = Number(args['watch-timeout-ms'] || 10 * 60 * 1000);
 const pollMs = Number(args['poll-ms'] || 800);
-const headless = !['0', 'false', 'no'].includes(String(process.env.GEOPRESS_BROWSER_HEADLESS || 'true').toLowerCase());
-const userAgent = resolveBrowserUserAgent({
-  commandLineUserAgent: args['user-agent'],
+const runtimePolicy = resolveBrowserRuntimePolicy({
+  commandLine: args,
   platformUserAgent: process.env.GEOPRESS_SOHU_USER_AGENT,
 });
 
@@ -39,22 +40,17 @@ if (action === 'status') {
 const playwright = await importPlaywright();
 await mkdir(profileDir, { recursive: true });
 
-const chromiumArgs = ['--disable-blink-features=AutomationControlled'];
-if (['1', 'true', 'yes'].includes(String(process.env.GEOPRESS_CHROMIUM_NO_SANDBOX || '').toLowerCase())) {
-  chromiumArgs.push('--no-sandbox', '--disable-setuid-sandbox');
-}
-
+let managedBrowser;
 let context;
 const pageDiagnostics = createPageDiagnostics();
 try {
-  context = await playwright.chromium.launchPersistentContext(profileDir, {
-    executablePath: chromePath,
-    headless,
-    viewport: { width: 1280, height: 900 },
-    locale: 'zh-CN',
-    userAgent,
-    args: chromiumArgs,
+  managedBrowser = await launchPersistentBrowserContext({
+    playwright,
+    profileDir,
+    purpose: 'login',
+    runtimePolicy,
   });
+  context = managedBrowser.context;
 } catch (error) {
   if (!isProfileInUseError(error)) {
     throw error;
@@ -138,7 +134,7 @@ try {
     await writeAndPrintState(page, 'expired', '搜狐号登录会话已超时，请重新发起登录', { timedOut: true }, false);
   }
 } finally {
-  await context.close();
+  await managedBrowser.close();
 }
 
 async function handleCommandSafely(page, command) {
