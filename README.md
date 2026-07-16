@@ -182,11 +182,13 @@ AI_REQUEST_TIMEOUT_SECONDS=45
 GEOPRESS_INSTALL_ROOT=/opt/geopress
 GEOPRESS_RUNTIME_ROOT=/var/lib/geopress
 GEOPRESS_NODE_BIN=/usr/bin/node
-GEOPRESS_CHROME_PATH=/usr/bin/google-chrome
-GEOPRESS_BROWSER_ENGINE=stock_chromium
-GEOPRESS_BROWSER_PERSONA=cn_managed_desktop
+GEOPRESS_BROWSER_ENGINE=fingerprint_desktop_chromium
+GEOPRESS_BROWSER_PERSONA=cn_home_linux_desktop
 GEOPRESS_BROWSER_EGRESS=datacenter_direct
-GEOPRESS_BROWSER_HEADLESS=true
+GEOPRESS_BROWSER_HEADLESS=false
+GEOPRESS_BROWSER_IDENTITY_SECRET=replace-with-at-least-16-random-bytes
+GEOPRESS_FINGERPRINT_CHROMIUM_INSTALL_ROOT=/var/lib/geopress/runtime/browser-engines
+GEOPRESS_FINGERPRINT_CHROMIUM_MANIFEST=/opt/geopress/deploy/browser/fingerprint-chromium-linux-x64.json
 GEOPRESS_BROWSER_MOTOR_PROFILE=balanced_desktop_v1
 GEOPRESS_CHROMIUM_ARGS_JSON=[]
 ```
