@@ -24,7 +24,6 @@ const LongArticleFormatID = "xiaohongshu_long_article"
 type BrowserLongArticlePublisher struct {
 	NodeBin       string
 	ScriptPath    string
-	ChromePath    string
 	ActionTimeout time.Duration
 }
 
@@ -32,7 +31,6 @@ func NewBrowserLongArticlePublisher() BrowserLongArticlePublisher {
 	return BrowserLongArticlePublisher{
 		NodeBin:       defaultNodeBin(),
 		ScriptPath:    defaultBrowserPublishScriptPath(),
-		ChromePath:    defaultChromePath(),
 		ActionTimeout: 3 * time.Minute,
 	}
 }
@@ -148,10 +146,6 @@ func (p BrowserLongArticlePublisher) Publish(ctx context.Context, req publisher.
 	if stateFile := strings.TrimSpace(req.StateFile); stateFile != "" {
 		args = append(args, "--state-file", stateFile)
 	}
-	if chromePath := strings.TrimSpace(p.ChromePath); chromePath != "" {
-		args = append(args, "--chrome-path", chromePath)
-	}
-
 	out, err := p.run(ctx, req.EventSink, args...)
 	if err != nil {
 		return publisher.PublishResult{}, err

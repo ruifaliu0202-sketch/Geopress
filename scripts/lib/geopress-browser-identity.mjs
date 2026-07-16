@@ -23,6 +23,7 @@ export function resolveBrowserIdentity({
 } = {}) {
   const workspaceID = boundedValue(commandLine['workspace-id'], 'workspace_id');
   const accountID = boundedValue(commandLine['account-id'], 'account_id');
+  const configuredIdentityGroup = boundedValue(commandLine['browser-identity-group'], 'identity_group');
   const revision = boundedValue(
     commandLine['browser-identity-revision'] || environment.GEOPRESS_BROWSER_IDENTITY_REVISION || 'v1',
     'identity_revision',
@@ -34,13 +35,26 @@ export function resolveBrowserIdentity({
       'incomplete_browser_identity',
     );
   }
+  if (configuredIdentityGroup && !workspaceID) {
+    throw new BrowserIdentityError(
+      'Browser identity group requires an explicit workspace and account identity',
+      'orphan_browser_identity_group',
+    );
+  }
 
+  const identityGroup = configuredIdentityGroup || accountID;
   const identityKey = explicit
-    ? JSON.stringify(['workspace_account', workspaceID, accountID])
+    ? JSON.stringify(['workspace_identity_group', workspaceID, identityGroup])
     : JSON.stringify(['profile', path.resolve(requiredString(profileDir, 'profileDir'))]);
   const secret = String(environment.GEOPRESS_BROWSER_IDENTITY_SECRET || '');
   let fingerprintSeed;
   if (requireFingerprintSeed) {
+    if (!explicit) {
+      throw new BrowserIdentityError(
+        'Fingerprint browser identity requires an explicit workspace and account',
+        'browser_account_identity_required',
+      );
+    }
     if (Buffer.byteLength(secret, 'utf8') < MINIMUM_SECRET_BYTES) {
       throw new BrowserIdentityError(
         `Browser identity secret must contain at least ${MINIMUM_SECRET_BYTES} bytes`,
@@ -55,7 +69,8 @@ export function resolveBrowserIdentity({
     seedVersion: BROWSER_IDENTITY_SEED_VERSION,
     fingerprintSeed,
     descriptor: Object.freeze({
-      identityScope: explicit ? 'workspace_account' : 'profile',
+      identityScope: explicit && configuredIdentityGroup ? 'workspace_group' : explicit ? 'workspace_account' : 'profile',
+      identityGrouping: explicit && configuredIdentityGroup ? 'configured_group' : explicit ? 'account_default' : 'profile_fallback',
       identityRevision: revision,
       seedDerivationVersion: BROWSER_IDENTITY_SEED_VERSION,
       seedConfigured: fingerprintSeed !== undefined,

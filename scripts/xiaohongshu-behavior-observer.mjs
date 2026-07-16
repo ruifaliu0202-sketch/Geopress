@@ -616,9 +616,11 @@ function printHelp() {
   process.stdout.write(`Usage: node scripts/xiaohongshu-behavior-observer.mjs --profile-dir <path> [options]\n\n`);
   process.stdout.write(`Options:\n`);
   process.stdout.write(`  --url <url>             Start URL (default: Xiaohongshu creator home)\n`);
-  process.stdout.write(`  --chrome-path <path>    Chrome/Chromium executable\n`);
+  process.stdout.write(`  --workspace-id <id>     Workspace identity scope (required for launch)\n`);
+  process.stdout.write(`  --account-id <id>       Media account identity scope (required for launch)\n`);
+  process.stdout.write(`  --browser-identity-group <id> Optional shared operator-device group\n`);
+  process.stdout.write(`  --fingerprint-chrome-path <path> Explicit fingerprint Chromium executable\n`);
   process.stdout.write(`  --log-dir <path>        Sanitized JSONL and summary output directory\n`);
   process.stdout.write(`  --phase-key <key>       Local phase marker key (default: F8)\n`);
-  process.stdout.write(`  --headless              Run headless for isolated validation only\n`);
   process.stdout.write(`  --auto-close-ms <ms>    Close automatically for isolated validation\n`);
 }

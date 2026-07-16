@@ -23,7 +23,6 @@ const timeoutMs = Number(args['timeout-ms'] || 45000);
 const settleMs = Number(args['settle-ms'] || 3000);
 const runtimePolicy = resolveBrowserRuntimePolicy({
   commandLine: args,
-  platformUserAgent: process.env.GEOPRESS_SOHU_USER_AGENT,
 });
 
 const endpointMatchers = {

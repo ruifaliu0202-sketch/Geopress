@@ -32,7 +32,6 @@ type Config struct {
 type Publisher struct {
 	config        Config
 	NodeBin       string
-	ChromePath    string
 	ActionTimeout time.Duration
 }
 
@@ -49,7 +48,6 @@ func NewPublisher(config Config) Publisher {
 	return Publisher{
 		config:        config,
 		NodeBin:       defaultNodeBin(),
-		ChromePath:    defaultChromePath(),
 		ActionTimeout: 3 * time.Minute,
 	}
 }
@@ -149,10 +147,6 @@ func (p Publisher) Publish(ctx context.Context, req publisher.PublishRequest) (p
 		return publisher.PublishResult{}, fmt.Errorf("resolve browser runtime binding: %w", err)
 	}
 	args = browseridentity.AppendArgs(args, runtimeBinding)
-	if chromePath := strings.TrimSpace(p.ChromePath); chromePath != "" {
-		args = append(args, "--chrome-path", chromePath)
-	}
-
 	out, err := p.run(ctx, req.EventSink, args...)
 	if err != nil {
 		return publisher.PublishResult{}, err
@@ -441,23 +435,6 @@ func defaultNodeBin() string {
 		return value
 	}
 	return "node"
-}
-
-func defaultChromePath() string {
-	if value := strings.TrimSpace(os.Getenv("GEOPRESS_CHROME_PATH")); value != "" {
-		return value
-	}
-	candidates := []string{
-		"/usr/bin/google-chrome",
-		"/usr/bin/chromium",
-		"/usr/bin/chromium-browser",
-	}
-	for _, candidate := range candidates {
-		if _, err := os.Stat(candidate); err == nil {
-			return candidate
-		}
-	}
-	return ""
 }
 
 func installRoot() string {

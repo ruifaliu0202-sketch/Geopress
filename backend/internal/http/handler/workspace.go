@@ -7159,7 +7159,6 @@ func (h *WorkspaceHandler) browserLoginServiceForPlatform(platformType string) (
 	return xiaohongshu.PlaywrightBrowserLoginService{
 		NodeBin:             defaultNodeBinForBrowserPlatform(),
 		ScriptPath:          config.LoginScript,
-		ChromePath:          defaultChromePathForBrowserPlatform(),
 		LoginURL:            config.LoginURL,
 		QRSelector:          "canvas,img,svg,[class*=\"qrcode\"],[class*=\"qr-code\"],[class*=\"scan\"]",
 		PlatformName:        config.PlatformName,
@@ -7182,7 +7181,6 @@ func (h *WorkspaceHandler) interactiveLoginServiceForPlatform(platformType strin
 		LoginURL:            config.LoginURL,
 		ScriptPath:          config.LoginScript,
 		NodeBin:             defaultNodeBinForBrowserPlatform(),
-		ChromePath:          defaultChromePathForBrowserPlatform(),
 		InitialStateTimeout: 90 * time.Second,
 	}, true
 }
@@ -7279,23 +7277,6 @@ func defaultNodeBinForBrowserPlatform() string {
 		return value
 	}
 	return "node"
-}
-
-func defaultChromePathForBrowserPlatform() string {
-	if value := strings.TrimSpace(os.Getenv("GEOPRESS_CHROME_PATH")); value != "" {
-		return value
-	}
-	candidates := []string{
-		"/usr/bin/google-chrome",
-		"/usr/bin/chromium",
-		"/usr/bin/chromium-browser",
-	}
-	for _, candidate := range candidates {
-		if _, err := os.Stat(candidate); err == nil {
-			return candidate
-		}
-	}
-	return ""
 }
 
 func billableTokenCostCents(tokens int, pricePer1K int) int {

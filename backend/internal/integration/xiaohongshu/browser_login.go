@@ -123,7 +123,6 @@ type BrowserLoginCompleteResult struct {
 type PlaywrightBrowserLoginService struct {
 	NodeBin             string
 	ScriptPath          string
-	ChromePath          string
 	LoginURL            string
 	QRSelector          string
 	PlatformName        string
@@ -135,7 +134,6 @@ func NewPlaywrightBrowserLoginService() PlaywrightBrowserLoginService {
 	return PlaywrightBrowserLoginService{
 		NodeBin:             defaultNodeBin(),
 		ScriptPath:          defaultBrowserLoginScriptPath(),
-		ChromePath:          defaultChromePath(),
 		LoginURL:            DefaultLoginURL,
 		QRSelector:          DefaultLoginSelector,
 		PlatformName:        "xiaohongshu",
@@ -253,9 +251,6 @@ func (s PlaywrightBrowserLoginService) baseArgs(action string, sessionID string,
 	}
 	if leasePath := firstNonEmpty(leaseFile, BrowserLoginLeaseFile(profileDir)); leasePath != "" {
 		args = append(args, "--lease-file", leasePath)
-	}
-	if chromePath := strings.TrimSpace(s.ChromePath); chromePath != "" {
-		args = append(args, "--chrome-path", chromePath)
 	}
 	return args
 }
@@ -439,23 +434,6 @@ func defaultNodeBin() string {
 		return value
 	}
 	return "node"
-}
-
-func defaultChromePath() string {
-	if value := strings.TrimSpace(os.Getenv("GEOPRESS_CHROME_PATH")); value != "" {
-		return value
-	}
-	candidates := []string{
-		"/usr/bin/google-chrome",
-		"/usr/bin/chromium",
-		"/usr/bin/chromium-browser",
-	}
-	for _, candidate := range candidates {
-		if _, err := os.Stat(candidate); err == nil {
-			return candidate
-		}
-	}
-	return ""
 }
 
 func defaultDurationSeconds(envKey string, fallback time.Duration) time.Duration {

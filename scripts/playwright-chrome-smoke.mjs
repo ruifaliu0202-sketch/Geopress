@@ -54,10 +54,10 @@ try {
 
   const result = {
     ok: true,
-    browser: runtimePolicy.descriptor.browserSource,
-    chromePath: runtimePolicy.launchOptions.executablePath || '',
-    headless: runtimePolicy.descriptor.headless,
-    persona: runtimePolicy.persona,
+    browser: managedBrowser.descriptor.browserSource,
+    browserBuild: managedBrowser.descriptor.browserBuild,
+    headless: managedBrowser.descriptor.headless,
+    persona: managedBrowser.descriptor.persona,
     runtime: managedBrowser.descriptor,
     observedRuntime,
     pageUrl: page.url(),

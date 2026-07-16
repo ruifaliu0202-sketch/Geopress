@@ -28,7 +28,6 @@ const watchTimeoutMs = Number(args['watch-timeout-ms'] || 10 * 60 * 1000);
 const pollMs = Number(args['poll-ms'] || 800);
 const runtimePolicy = resolveBrowserRuntimePolicy({
   commandLine: args,
-  platformUserAgent: process.env.GEOPRESS_SOHU_USER_AGENT,
 });
 
 if (action !== 'watch' && action !== 'status') {

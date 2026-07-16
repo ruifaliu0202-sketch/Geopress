@@ -85,7 +85,6 @@ type CollectedMetric struct {
 type PlaywrightAccountMetadataCollector struct {
 	NodeBin       string
 	ScriptPath    string
-	ChromePath    string
 	MetadataURL   string
 	ActionTimeout time.Duration
 }
@@ -94,7 +93,6 @@ func NewPlaywrightAccountMetadataCollector() PlaywrightAccountMetadataCollector 
 	return PlaywrightAccountMetadataCollector{
 		NodeBin:       defaultNodeBin(),
 		ScriptPath:    defaultAccountMetadataScriptPath(),
-		ChromePath:    defaultChromePath(),
 		MetadataURL:   DefaultAccountMetadataURL,
 		ActionTimeout: defaultDurationSeconds("GEOPRESS_TOUTIAO_METADATA_TIMEOUT_SECONDS", 90*time.Second),
 	}
@@ -115,9 +113,6 @@ func (c PlaywrightAccountMetadataCollector) Collect(ctx context.Context, req Acc
 		"--metadata-url", firstNonEmpty(req.MetadataURL, c.MetadataURL, DefaultAccountMetadataURL),
 	}
 	args = browseridentity.AppendArgs(args, req.RuntimeBinding)
-	if chromePath := strings.TrimSpace(c.ChromePath); chromePath != "" {
-		args = append(args, "--chrome-path", chromePath)
-	}
 	if outputFile := strings.TrimSpace(req.OutputFile); outputFile != "" {
 		args = append(args, "--output", outputFile)
 	}
@@ -200,23 +195,6 @@ func defaultNodeBin() string {
 		return value
 	}
 	return "node"
-}
-
-func defaultChromePath() string {
-	if value := strings.TrimSpace(os.Getenv("GEOPRESS_CHROME_PATH")); value != "" {
-		return value
-	}
-	candidates := []string{
-		"/usr/bin/google-chrome",
-		"/usr/bin/chromium",
-		"/usr/bin/chromium-browser",
-	}
-	for _, candidate := range candidates {
-		if _, err := os.Stat(candidate); err == nil {
-			return candidate
-		}
-	}
-	return ""
 }
 
 func installRoot() string {

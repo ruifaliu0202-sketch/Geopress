@@ -23,7 +23,6 @@ type InteractiveLoginService struct {
 	LoginURL            string
 	ScriptPath          string
 	NodeBin             string
-	ChromePath          string
 	InitialStateTimeout time.Duration
 }
 
@@ -188,9 +187,6 @@ func (s InteractiveLoginService) baseArgs(action string, sessionID string, profi
 	}
 	if leasePath := firstNonEmpty(leaseFile, BrowserLoginLeaseFile(profileDir)); leasePath != "" {
 		args = append(args, "--lease-file", leasePath)
-	}
-	if chromePath := strings.TrimSpace(s.ChromePath); chromePath != "" {
-		args = append(args, "--chrome-path", chromePath)
 	}
 	return args
 }

@@ -74,7 +74,6 @@ type CollectedMetric struct {
 type PlaywrightAccountMetadataCollector struct {
 	NodeBin       string
 	ScriptPath    string
-	ChromePath    string
 	MetadataURL   string
 	ActionTimeout time.Duration
 }
@@ -83,7 +82,6 @@ func NewPlaywrightAccountMetadataCollector() PlaywrightAccountMetadataCollector 
 	return PlaywrightAccountMetadataCollector{
 		NodeBin:       defaultNodeBin(),
 		ScriptPath:    defaultAccountMetadataScriptPath(),
-		ChromePath:    defaultChromePath(),
 		MetadataURL:   DefaultAccountMetadataURL,
 		ActionTimeout: defaultDurationSeconds("GEOPRESS_XHS_METADATA_TIMEOUT_SECONDS", 90*time.Second),
 	}
@@ -104,9 +102,6 @@ func (c PlaywrightAccountMetadataCollector) Collect(ctx context.Context, req Acc
 		"--metadata-url", firstNonEmpty(req.MetadataURL, c.MetadataURL, DefaultAccountMetadataURL),
 	}
 	args = browseridentity.AppendArgs(args, req.RuntimeBinding)
-	if chromePath := strings.TrimSpace(c.ChromePath); chromePath != "" {
-		args = append(args, "--chrome-path", chromePath)
-	}
 	if outputFile := strings.TrimSpace(req.OutputFile); outputFile != "" {
 		args = append(args, "--output", outputFile)
 	}

@@ -1,15 +1,15 @@
-import { access } from 'node:fs/promises';
+import { access, readFile } from 'node:fs/promises';
 import { constants as fsConstants } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { loadBrowserArtifactManifest } from './geopress-browser-artifact.mjs';
 
-export const STOCK_CHROMIUM_ENGINE = 'stock_chromium';
 export const FINGERPRINT_DESKTOP_CHROMIUM_ENGINE = 'fingerprint_desktop_chromium';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const defaultManifestPath = path.resolve(scriptDir, '..', '..', 'deploy', 'browser', 'fingerprint-chromium-linux-x64.json');
+const defaultInstallRoot = path.resolve(scriptDir, '..', '..', 'runtime', 'browser-engines');
 
 export class BrowserEngineError extends Error {
   constructor(message, code, details = {}) {
@@ -21,7 +21,7 @@ export class BrowserEngineError extends Error {
 }
 
 export async function resolveBrowserEngine({
-  engineID = STOCK_CHROMIUM_ENGINE,
+  engineID = FINGERPRINT_DESKTOP_CHROMIUM_ENGINE,
   commandLine = {},
   environment = process.env,
   hostPlatform = process.platform,
@@ -30,19 +30,12 @@ export async function resolveBrowserEngine({
   identity,
   baseLaunchOptions = {},
 } = {}) {
-  if (engineID === STOCK_CHROMIUM_ENGINE) {
-    return Object.freeze({
-      id: engineID,
-      launchOptions: freezeLaunchOptions(baseLaunchOptions),
-      descriptor: Object.freeze({
-        engine: engineID,
-        browserBuild: 'runtime_selected',
-        fingerprintConfigured: false,
-      }),
-    });
-  }
   if (engineID !== FINGERPRINT_DESKTOP_CHROMIUM_ENGINE) {
-    throw new BrowserEngineError(`Unsupported browser engine: ${engineID}`, 'unsupported_browser_engine');
+    throw new BrowserEngineError(
+      `Managed browser workers require ${FINGERPRINT_DESKTOP_CHROMIUM_ENGINE}`,
+      'fingerprint_browser_required',
+      { requestedEngine: engineID },
+    );
   }
   if (hostPlatform !== 'linux' || hostArchitecture !== 'x64' || persona !== 'cn_home_linux_desktop') {
     throw new BrowserEngineError(
@@ -58,7 +51,13 @@ export async function resolveBrowserEngine({
     throw new BrowserEngineError('Fingerprint desktop Chromium owns the browser user agent', 'fingerprint_browser_user_agent_conflict');
   }
 
-  const executablePath = firstNonEmpty(commandLine['fingerprint-chrome-path'], environment.GEOPRESS_FINGERPRINT_CHROMIUM_PATH);
+  const manifestPath = firstNonEmpty(commandLine['fingerprint-manifest'], environment.GEOPRESS_FINGERPRINT_CHROMIUM_MANIFEST, defaultManifestPath);
+  const manifest = await loadBrowserArtifactManifest(manifestPath);
+  const executablePath = firstNonEmpty(
+    commandLine['fingerprint-chrome-path'],
+    environment.GEOPRESS_FINGERPRINT_CHROMIUM_PATH,
+    await discoverInstalledExecutable({ environment, manifest }),
+  );
   if (!executablePath) {
     throw new BrowserEngineError('Fingerprint Chromium executable is not configured', 'fingerprint_chromium_path_required');
   }
@@ -68,8 +67,6 @@ export async function resolveBrowserEngine({
     throw new BrowserEngineError('Fingerprint Chromium executable is not accessible', 'fingerprint_chromium_not_executable');
   }
 
-  const manifestPath = firstNonEmpty(commandLine['fingerprint-manifest'], environment.GEOPRESS_FINGERPRINT_CHROMIUM_MANIFEST, defaultManifestPath);
-  const manifest = await loadBrowserArtifactManifest(manifestPath);
   const baseArgs = Array.isArray(baseLaunchOptions.args)
     ? baseLaunchOptions.args.filter((value) => value !== '--disable-blink-features=AutomationControlled')
     : [];
@@ -100,6 +97,33 @@ export async function resolveBrowserEngine({
       fingerprintConfigured: true,
     }),
   });
+}
+
+async function discoverInstalledExecutable({ environment, manifest }) {
+  const installRoot = firstNonEmpty(environment.GEOPRESS_FINGERPRINT_CHROMIUM_INSTALL_ROOT, defaultInstallRoot);
+  const recordPath = path.join(
+    installRoot,
+    `fingerprint-chromium-${manifest.chromiumVersion}-linux-x64`,
+    'geopress-install.json',
+  );
+  let record;
+  try {
+    record = JSON.parse(await readFile(recordPath, 'utf8'));
+  } catch {
+    return '';
+  }
+  if (
+    record?.engine !== manifest.engine
+    || record?.chromiumVersion !== manifest.chromiumVersion
+    || record?.sourceCommit !== manifest.upstream.sourceCommit
+    || record?.artifactSha256 !== manifest.artifact.sha256
+  ) {
+    throw new BrowserEngineError(
+      'Fingerprint Chromium install record does not match the pinned artifact manifest',
+      'fingerprint_chromium_install_mismatch',
+    );
+  }
+  return typeof record.executablePath === 'string' ? record.executablePath.trim() : '';
 }
 
 function freezeLaunchOptions(options) {

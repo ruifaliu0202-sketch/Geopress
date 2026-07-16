@@ -90,7 +90,6 @@ type ContentMetricValues struct {
 type PlaywrightContentMetadataCollector struct {
 	NodeBin       string
 	ScriptPath    string
-	ChromePath    string
 	ActionTimeout time.Duration
 }
 
@@ -98,7 +97,6 @@ func NewPlaywrightContentMetadataCollector() PlaywrightContentMetadataCollector 
 	return PlaywrightContentMetadataCollector{
 		NodeBin:       defaultNodeBin(),
 		ScriptPath:    defaultContentMetadataScriptPath(),
-		ChromePath:    defaultChromePath(),
 		ActionTimeout: defaultDurationSeconds("GEOPRESS_XHS_CONTENT_METADATA_TIMEOUT_SECONDS", 90*time.Second),
 	}
 }
@@ -133,9 +131,6 @@ func (c PlaywrightContentMetadataCollector) CollectContent(ctx context.Context, 
 	}
 	if publishJobID := strings.TrimSpace(req.PublishJobID); publishJobID != "" {
 		args = append(args, "--publish-job-id", publishJobID)
-	}
-	if chromePath := strings.TrimSpace(c.ChromePath); chromePath != "" {
-		args = append(args, "--chrome-path", chromePath)
 	}
 	if outputFile := strings.TrimSpace(req.OutputFile); outputFile != "" {
 		args = append(args, "--output", outputFile)

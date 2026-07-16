@@ -22,7 +22,6 @@ const debugDir = path.resolve(args['debug-dir'] || path.join(scriptDir, '..', 'r
 const outputFile = path.resolve(args.output || path.join(debugDir, 'probe-result.json'));
 const runtimePolicy = resolveBrowserRuntimePolicy({
   commandLine: args,
-  platformUserAgent: platformUserAgent(platform),
 });
 const settleMs = Number(args['settle-ms'] || 2500);
 const maxNavClicks = Number(args['max-nav-clicks'] || 8);
@@ -429,13 +428,6 @@ function slug(value) {
 
 function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function platformUserAgent(value) {
-  if (value === 'sohu') {
-    return process.env.GEOPRESS_SOHU_USER_AGENT;
-  }
-  return undefined;
 }
 
 async function importPlaywright() {

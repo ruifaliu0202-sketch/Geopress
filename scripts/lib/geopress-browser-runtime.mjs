@@ -6,59 +6,27 @@ import path from 'node:path';
 
 import {
   FINGERPRINT_DESKTOP_CHROMIUM_ENGINE,
-  STOCK_CHROMIUM_ENGINE,
   resolveBrowserEngine,
 } from './geopress-browser-engine.mjs';
 import { resolveBrowserIdentity } from './geopress-browser-identity.mjs';
+import {
+  DEFAULT_BROWSER_PERSONA,
+  LINUX_HOME_BROWSER_PERSONA,
+  materializeBrowserPersona,
+  resolveBrowserPersonaPolicy,
+} from './geopress-browser-persona.mjs';
 import {
   DATACENTER_DIRECT_EGRESS,
   openNetworkEgressSession,
 } from './geopress-network-egress.mjs';
 
-export const DEFAULT_BROWSER_PERSONA = 'cn_managed_desktop';
-export const LINUX_HOME_BROWSER_PERSONA = 'cn_home_linux_desktop';
-export const WINDOWS_HOME_BROWSER_PERSONA = 'cn_home_windows_desktop';
-
-const browserPersonas = Object.freeze({
-  [DEFAULT_BROWSER_PERSONA]: Object.freeze({
-    id: DEFAULT_BROWSER_PERSONA,
-    requiredHostPlatforms: [],
-    requiredHostArchitectures: [],
-    forceHeaded: false,
-    locale: 'zh-CN',
-    timezoneId: 'Asia/Shanghai',
-    viewport: Object.freeze({ width: 1440, height: 960 }),
-    screen: Object.freeze({ width: 1440, height: 960 }),
-    deviceScaleFactor: 1,
-  }),
-  [LINUX_HOME_BROWSER_PERSONA]: Object.freeze({
-    id: LINUX_HOME_BROWSER_PERSONA,
-    requiredHostPlatforms: ['linux'],
-    requiredHostArchitectures: ['x64'],
-    forceHeaded: true,
-    locale: 'zh-CN',
-    timezoneId: 'Asia/Shanghai',
-    viewport: Object.freeze({ width: 1536, height: 864 }),
-    screen: Object.freeze({ width: 1536, height: 864 }),
-    deviceScaleFactor: 1.25,
-  }),
-  [WINDOWS_HOME_BROWSER_PERSONA]: Object.freeze({
-    id: WINDOWS_HOME_BROWSER_PERSONA,
-    requiredHostPlatforms: ['win32'],
-    requiredHostArchitectures: ['x64'],
-    forceHeaded: true,
-    locale: 'zh-CN',
-    timezoneId: 'Asia/Shanghai',
-    viewport: Object.freeze({ width: 1536, height: 864 }),
-    screen: Object.freeze({ width: 1536, height: 864 }),
-    deviceScaleFactor: 1.25,
-  }),
-});
+export { DEFAULT_BROWSER_PERSONA, LINUX_HOME_BROWSER_PERSONA };
 
 const MAX_CUSTOM_CHROMIUM_ARGS = 64;
 const MAX_CUSTOM_CHROMIUM_ARG_LENGTH = 2048;
 const RUNTIME_OWNED_CHROMIUM_ARGS = new Set([
   '--disable-blink-features',
+  '--disable-spoofing',
   '--disable-setuid-sandbox',
   '--force-device-scale-factor',
   '--fingerprint',
@@ -67,13 +35,16 @@ const RUNTIME_OWNED_CHROMIUM_ARGS = new Set([
   '--fingerprint-platform',
   '--fingerprint-platform-version',
   '--headless',
+  '--accept-lang',
   '--lang',
   '--no-sandbox',
   '--no-startup-window',
   '--profile-directory',
+  '--proxy-server',
   '--remote-debugging-pipe',
   '--remote-debugging-port',
   '--user-data-dir',
+  '--timezone',
   '--window-size',
 ]);
 
@@ -158,7 +129,7 @@ export function resolveCustomChromiumArgs({ commandLine = {}, environment = proc
       );
     }
     const name = value.split('=', 1)[0];
-    if (RUNTIME_OWNED_CHROMIUM_ARGS.has(name)) {
+    if (RUNTIME_OWNED_CHROMIUM_ARGS.has(name) || name.startsWith('--fingerprint')) {
       throw new BrowserRuntimePolicyError(
         `Custom Chromium argument ${name} conflicts with the managed browser runtime`,
         'chromium_arg_conflict',
@@ -182,56 +153,47 @@ export function resolveBrowserRuntimePolicy({
   hostArchitecture = process.arch,
 } = {}) {
   const personaID = firstNonEmpty(commandLine['browser-persona'], environment.GEOPRESS_BROWSER_PERSONA, DEFAULT_BROWSER_PERSONA);
-  const engineID = firstNonEmpty(commandLine['browser-engine'], environment.GEOPRESS_BROWSER_ENGINE, STOCK_CHROMIUM_ENGINE);
+  const engineID = firstNonEmpty(commandLine['browser-engine'], environment.GEOPRESS_BROWSER_ENGINE, FINGERPRINT_DESKTOP_CHROMIUM_ENGINE);
   const egressID = firstNonEmpty(commandLine['browser-egress'], environment.GEOPRESS_BROWSER_EGRESS, DATACENTER_DIRECT_EGRESS);
-  const persona = browserPersonas[personaID];
-  if (!persona) {
+  if (engineID !== FINGERPRINT_DESKTOP_CHROMIUM_ENGINE) {
     throw new BrowserRuntimePolicyError(
-      `Unsupported browser persona: ${personaID}`,
-      'unsupported_browser_persona',
-      { persona: personaID },
+      `Managed browser workers require ${FINGERPRINT_DESKTOP_CHROMIUM_ENGINE}`,
+      'fingerprint_browser_required',
+      { requestedEngine: engineID },
     );
   }
-
-  validatePersonaHost(persona, hostPlatform, hostArchitecture);
-
-  const executablePath = firstNonEmpty(commandLine['chrome-path'], environment.GEOPRESS_CHROME_PATH);
-  const channel = executablePath ? '' : firstNonEmpty(commandLine['browser-channel'], environment.GEOPRESS_BROWSER_CHANNEL);
+  if (truthy(commandLine.headless) || truthy(environment.GEOPRESS_BROWSER_HEADLESS)) {
+    throw new BrowserRuntimePolicyError(
+      'Fingerprint Chromium workers require headed mode',
+      'fingerprint_browser_headed_required',
+    );
+  }
+  const personaPolicy = resolveBrowserPersonaPolicy({ personaID, hostPlatform, hostArchitecture });
   const userAgent = resolveBrowserUserAgent({
     commandLineUserAgent: commandLine['user-agent'],
     platformUserAgent,
     environment,
-    // Runtime contexts use the browser-native UA unless an explicit compatible override is configured.
     fallbackUserAgent: '',
   });
-  const headless = persona.forceHeaded ? false : resolveHeadless(commandLine, environment);
+  if (userAgent) {
+    throw new BrowserRuntimePolicyError(
+      'Fingerprint Chromium owns User-Agent and Client Hints',
+      'fingerprint_browser_user_agent_conflict',
+    );
+  }
   const customChromiumArgs = resolveCustomChromiumArgs({ commandLine, environment });
-  // Keep the page-visible WebDriver signal consistent across every managed Chromium context.
-  const chromiumArgs = ['--disable-blink-features=AutomationControlled'];
+  const chromiumArgs = [];
   if (truthy(environment.GEOPRESS_CHROMIUM_NO_SANDBOX)) {
     chromiumArgs.push('--no-sandbox', '--disable-setuid-sandbox');
   }
   chromiumArgs.push(...customChromiumArgs.args);
 
-  const launchOptions = {
-    headless,
-    viewport: { ...persona.viewport },
-    screen: { ...persona.screen },
-    deviceScaleFactor: persona.deviceScaleFactor,
-    locale: persona.locale,
-    timezoneId: persona.timezoneId,
-    colorScheme: 'light',
-    hasTouch: false,
-    permissions: [],
-    serviceWorkers: 'allow',
-  };
-  if (executablePath) launchOptions.executablePath = executablePath;
-  if (channel) launchOptions.channel = channel;
-  if (userAgent) launchOptions.userAgent = userAgent;
+  const launchOptions = { headless: false };
   if (chromiumArgs.length > 0) launchOptions.args = chromiumArgs;
 
   return Object.freeze({
-    persona: persona.id,
+    persona: personaPolicy.id,
+    personaPolicy,
     engineID,
     egressID,
     hostPlatform,
@@ -240,19 +202,17 @@ export function resolveBrowserRuntimePolicy({
     environment,
     launchOptions: Object.freeze(launchOptions),
     descriptor: Object.freeze({
-      persona: persona.id,
+      persona: personaPolicy.id,
+      personaRole: 'host_policy',
       engine: engineID,
       egress: egressID,
       hostPlatform,
       hostArchitecture,
-      headless,
-      locale: persona.locale,
-      timezoneId: persona.timezoneId,
-      viewport: { ...persona.viewport },
-      screen: { ...persona.screen },
-      deviceScaleFactor: persona.deviceScaleFactor,
-      browserSource: executablePath ? 'executable_path' : channel ? `channel:${channel}` : 'playwright_default',
-      userAgentSource: userAgent ? 'explicit_override' : 'browser_native',
+      headless: false,
+      locale: personaPolicy.locale,
+      timezoneId: personaPolicy.timezoneId,
+      browserSource: 'pinned_fingerprint_artifact',
+      userAgentSource: 'fingerprint_engine',
       customChromiumArgsSource: customChromiumArgs.source,
       customChromiumArgCount: customChromiumArgs.args.length,
     }),
@@ -271,12 +231,20 @@ export async function launchPersistentBrowserContext({
   }
   const resolvedProfileDir = path.resolve(requiredString(profileDir, 'profileDir'));
   const resolvedPurpose = requiredString(purpose, 'purpose');
-  const fingerprintEngine = runtimePolicy.engineID === FINGERPRINT_DESKTOP_CHROMIUM_ENGINE;
   const identity = resolveBrowserIdentity({
     commandLine: runtimePolicy.commandLine,
     environment: runtimePolicy.environment,
     profileDir: resolvedProfileDir,
-    requireFingerprintSeed: fingerprintEngine,
+    requireFingerprintSeed: true,
+  });
+  const persona = materializeBrowserPersona({
+    policy: runtimePolicy.personaPolicy,
+    fingerprintSeed: identity.fingerprintSeed,
+  });
+  const baseLaunchOptions = Object.freeze({
+    ...runtimePolicy.launchOptions,
+    ...persona.launchOptions,
+    args: Object.freeze([...(runtimePolicy.launchOptions.args || []), ...persona.browserArgs]),
   });
   const engine = await resolveBrowserEngine({
     engineID: runtimePolicy.engineID,
@@ -284,9 +252,9 @@ export async function launchPersistentBrowserContext({
     environment: runtimePolicy.environment,
     hostPlatform: runtimePolicy.hostPlatform,
     hostArchitecture: runtimePolicy.hostArchitecture,
-    persona: runtimePolicy.persona,
+    persona: persona.id,
     identity,
-    baseLaunchOptions: runtimePolicy.launchOptions,
+    baseLaunchOptions,
   });
   const lease = await acquireBrowserProfileLease({
     profileDir: resolvedProfileDir,
@@ -321,6 +289,7 @@ export async function launchPersistentBrowserContext({
   const effectiveDescriptor = Object.freeze({
     ...runtimePolicy.descriptor,
     ...identity.descriptor,
+    ...persona.descriptor,
     ...engine.descriptor,
     ...egress.descriptor,
     purpose: resolvedPurpose,
@@ -344,7 +313,7 @@ export async function acquireBrowserProfileLease({
   profileDir,
   purpose,
   persona = DEFAULT_BROWSER_PERSONA,
-  engine = STOCK_CHROMIUM_ENGINE,
+  engine = FINGERPRINT_DESKTOP_CHROMIUM_ENGINE,
   egress = DATACENTER_DIRECT_EGRESS,
   identityRevision = 'v1',
 } = {}) {
@@ -428,29 +397,6 @@ export async function readBrowserProfileLease(leasePath) {
   } catch {
     return {};
   }
-}
-
-function validatePersonaHost(persona, hostPlatform, hostArchitecture) {
-  if (persona.requiredHostPlatforms.length > 0 && !persona.requiredHostPlatforms.includes(hostPlatform)) {
-    throw new BrowserRuntimePolicyError(
-      `Browser persona ${persona.id} requires ${persona.requiredHostPlatforms.join('/')} but the worker host is ${hostPlatform}`,
-      'browser_persona_host_mismatch',
-      { persona: persona.id, hostPlatform },
-    );
-  }
-  if (persona.requiredHostArchitectures.length > 0 && !persona.requiredHostArchitectures.includes(hostArchitecture)) {
-    throw new BrowserRuntimePolicyError(
-      `Browser persona ${persona.id} requires ${persona.requiredHostArchitectures.join('/')} but the worker architecture is ${hostArchitecture}`,
-      'browser_persona_architecture_mismatch',
-      { persona: persona.id, hostArchitecture },
-    );
-  }
-}
-
-function resolveHeadless(commandLine, environment) {
-  if (truthy(commandLine.headed)) return false;
-  if (commandLine.headless !== undefined) return truthy(commandLine.headless);
-  return !['0', 'false', 'no'].includes(String(environment.GEOPRESS_BROWSER_HEADLESS || 'true').toLowerCase());
 }
 
 function installExitCleanup() {

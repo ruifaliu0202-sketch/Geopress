@@ -29,6 +29,7 @@ test('resolves explicit account identity without exposing its key or seed', () =
     requireFingerprintSeed: true,
   });
   assert.equal(identity.descriptor.identityScope, 'workspace_account');
+  assert.equal(identity.descriptor.identityGrouping, 'account_default');
   assert.equal(identity.descriptor.identityRevision, 'v3');
   assert.equal(identity.descriptor.seedConfigured, true);
   assert.equal(Number.isInteger(identity.fingerprintSeed), true);
@@ -37,6 +38,45 @@ test('resolves explicit account identity without exposing its key or seed', () =
   assert.equal(serialized.includes('wks_1'), false);
   assert.equal(serialized.includes('acc_1'), false);
   assert.equal(serialized.includes(String(identity.fingerprintSeed)), false);
+});
+
+test('shares a stable seed only for accounts in the same configured identity group', () => {
+  const environment = { GEOPRESS_BROWSER_IDENTITY_SECRET: 'test-secret-with-enough-bytes' };
+  const first = resolveBrowserIdentity({
+    commandLine: {
+      'workspace-id': 'wks_1',
+      'account-id': 'acc_1',
+      'browser-identity-group': 'operator_1',
+    },
+    environment,
+    profileDir: '/tmp/profile-1',
+    requireFingerprintSeed: true,
+  });
+  const second = resolveBrowserIdentity({
+    commandLine: {
+      'workspace-id': 'wks_1',
+      'account-id': 'acc_2',
+      'browser-identity-group': 'operator_1',
+    },
+    environment,
+    profileDir: '/tmp/profile-2',
+    requireFingerprintSeed: true,
+  });
+  const separate = resolveBrowserIdentity({
+    commandLine: {
+      'workspace-id': 'wks_1',
+      'account-id': 'acc_3',
+      'browser-identity-group': 'operator_2',
+    },
+    environment,
+    profileDir: '/tmp/profile-3',
+    requireFingerprintSeed: true,
+  });
+
+  assert.equal(first.fingerprintSeed, second.fingerprintSeed);
+  assert.notEqual(first.fingerprintSeed, separate.fingerprintSeed);
+  assert.equal(first.descriptor.identityScope, 'workspace_group');
+  assert.equal(first.descriptor.identityGrouping, 'configured_group');
 });
 
 test('uses the canonical profile as a manual-worker identity fallback', () => {
@@ -52,7 +92,27 @@ test('requires complete account identity and a bounded secret for fingerprint mo
     (error) => error?.code === 'incomplete_browser_identity',
   );
   assert.throws(
-    () => resolveBrowserIdentity({ profileDir: '/tmp/profile', environment: {}, requireFingerprintSeed: true }),
+    () => resolveBrowserIdentity({
+      commandLine: { 'workspace-id': 'wks_1', 'account-id': 'acc_1' },
+      profileDir: '/tmp/profile',
+      environment: {},
+      requireFingerprintSeed: true,
+    }),
     (error) => error?.code === 'browser_identity_secret_required',
+  );
+  assert.throws(
+    () => resolveBrowserIdentity({
+      profileDir: '/tmp/profile',
+      environment: { GEOPRESS_BROWSER_IDENTITY_SECRET: 'test-secret-with-enough-bytes' },
+      requireFingerprintSeed: true,
+    }),
+    (error) => error?.code === 'browser_account_identity_required',
+  );
+  assert.throws(
+    () => resolveBrowserIdentity({
+      commandLine: { 'browser-identity-group': 'operator_1' },
+      profileDir: '/tmp/profile',
+    }),
+    (error) => error?.code === 'orphan_browser_identity_group',
   );
 });

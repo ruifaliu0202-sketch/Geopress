@@ -1,21 +1,19 @@
 import assert from 'node:assert/strict';
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
 import {
   FINGERPRINT_DESKTOP_CHROMIUM_ENGINE,
-  STOCK_CHROMIUM_ENGINE,
   resolveBrowserEngine,
 } from './geopress-browser-engine.mjs';
 
-test('keeps stock Chromium launch options unchanged', async () => {
-  const base = { headless: true, args: ['--disable-blink-features=AutomationControlled'], viewport: { width: 100, height: 100 } };
-  const engine = await resolveBrowserEngine({ baseLaunchOptions: base });
-  assert.equal(engine.id, STOCK_CHROMIUM_ENGINE);
-  assert.deepEqual(engine.launchOptions, base);
-  assert.equal(engine.descriptor.fingerprintConfigured, false);
+test('rejects stock Chromium instead of falling back from the managed runtime', async () => {
+  await assert.rejects(
+    resolveBrowserEngine({ engineID: 'stock_chromium' }),
+    (error) => error?.code === 'fingerprint_browser_required',
+  );
 });
 
 test('materializes the pinned fingerprint desktop engine without exposing its seed', async () => {
@@ -47,6 +45,36 @@ test('materializes the pinned fingerprint desktop engine without exposing its se
     assert.equal(serialized.includes(String(seed)), false);
     assert.equal(serialized.includes(executable), false);
     assert.equal(engine.descriptor.browserBuild, '148.0.7778.215');
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('discovers a checksum-bound installed executable when no path override is set', async () => {
+  const tempDir = await mkdtemp(path.join(os.tmpdir(), 'geopress-fingerprint-install-'));
+  const installDir = path.join(tempDir, 'fingerprint-chromium-148.0.7778.215-linux-x64');
+  const executable = path.join(installDir, 'chrome');
+  try {
+    await mkdir(installDir, { recursive: true });
+    await writeFile(executable, '#!/bin/sh\nexit 0\n');
+    await chmod(executable, 0o755);
+    await writeFile(path.join(installDir, 'geopress-install.json'), JSON.stringify({
+      engine: FINGERPRINT_DESKTOP_CHROMIUM_ENGINE,
+      chromiumVersion: '148.0.7778.215',
+      sourceCommit: '3f61b0dfa665e883da8824b1450601fc529dd006',
+      artifactSha256: '70d239830332e5820aa34dfcb284161cac0429eee25da642830afe04bda717f4',
+      executablePath: executable,
+    }));
+
+    const engine = await resolveBrowserEngine({
+      environment: { GEOPRESS_FINGERPRINT_CHROMIUM_INSTALL_ROOT: tempDir },
+      hostPlatform: 'linux',
+      hostArchitecture: 'x64',
+      persona: 'cn_home_linux_desktop',
+      identity: { fingerprintSeed: 42 },
+    });
+    assert.equal(engine.launchOptions.executablePath, executable);
+    assert.equal(engine.descriptor.fingerprintConfigured, true);
   } finally {
     await rm(tempDir, { recursive: true, force: true });
   }
