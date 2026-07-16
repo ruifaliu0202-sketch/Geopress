@@ -22,8 +22,8 @@ import ChevronRightIcon from '@mui/icons-material/ChevronRight';
 import MenuIcon from '@mui/icons-material/Menu';
 import type { NavItem, ViewKey } from '../../appTypes';
 
-const expandedNavWidth = 244;
-const collapsedNavWidth = 72;
+const expandedNavWidth = 216;
+const collapsedNavWidth = 64;
 const topBarHeight = 64;
 const moduleOrder: Record<string, number> = {
   home: 10,
@@ -431,7 +431,7 @@ export function WorkspaceShell({
           sx={{
             flex: 1,
             minHeight: 0,
-            p: { xs: 2, md: 3 },
+            p: { xs: 2, md: 2.5 },
           }}
         >
           <Box
@@ -439,12 +439,12 @@ export function WorkspaceShell({
               display: 'grid',
               gridTemplateColumns: {
                 xs: 'minmax(0, 1fr)',
-                lg: rightContext ? 'minmax(0, 1fr) minmax(320px, 360px)' : 'minmax(0, 1fr)',
-                xl: rightContext ? 'minmax(0, 1fr) minmax(340px, 380px)' : 'minmax(0, 1fr)',
+                lg: rightContext ? 'minmax(0, 1fr) minmax(264px, 288px)' : 'minmax(0, 1fr)',
+                xl: rightContext ? 'minmax(0, 1fr) minmax(272px, 304px)' : 'minmax(0, 1fr)',
               },
-              gap: 3,
+              gap: { xs: 2, lg: 2.5 },
               alignItems: 'start',
-              maxWidth: 1480,
+              maxWidth: 1680,
               mx: 'auto',
             }}
           >

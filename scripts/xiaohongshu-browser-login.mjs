@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -12,6 +12,10 @@ import {
   SemanticActionKind,
   createBrowserInteraction,
 } from './lib/geopress-browser-interaction.mjs';
+import {
+  mergeBrowserLoginState,
+  resolveBrowserLoginLeaseDeadline,
+} from './lib/geopress-browser-login-state.mjs';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const args = parseArgs(process.argv.slice(2));
@@ -22,6 +26,7 @@ const loginUrl = args['login-url'] || 'https://creator.xiaohongshu.com/login';
 const qrSelector = args['qr-selector'] || 'canvas,img';
 const runtimePolicy = resolveBrowserRuntimePolicy({ commandLine: args });
 const stateFile = args['state-file'] ? path.resolve(args['state-file']) : path.join(profileDir, 'geopress-login-state.json');
+const leaseFile = args['lease-file'] ? path.resolve(args['lease-file']) : path.join(profileDir, 'geopress-login-lease.json');
 const watchTimeoutMs = Number(args['watch-timeout-ms'] || 5 * 60 * 1000);
 const pollMs = Number(args['poll-ms'] || 1000);
 const playwright = await importPlaywright();
@@ -91,30 +96,31 @@ async function completeLogin(page) {
 
 async function watchLogin(page) {
   const initial = await startLogin(page);
-  await writeLoginState({
-    ...initial,
+  await writeLoginState(mergeBrowserLoginState(initial, {
     loggedIn: initial.alreadyLoggedIn,
     lastCheckedAt: new Date().toISOString(),
-  });
+  }));
   process.stdout.write(`${JSON.stringify(initial)}\n`);
 
   if (initial.alreadyLoggedIn) {
     return;
   }
 
-  const deadline = Date.now() + watchTimeoutMs;
+  let deadline = Date.now() + watchTimeoutMs;
   while (Date.now() < deadline) {
     await page.waitForTimeout(pollMs);
+    deadline = Math.max(deadline, await readLeaseDeadline(deadline));
     const status = await loginStatus(page);
-    const nextState = {
+    const nextState = mergeBrowserLoginState(initial, {
       sessionId,
       loginUrl,
       pageUrl: status.pageUrl,
       profileDir,
+      leaseFile,
       loggedIn: status.loggedIn,
       lastCheckedAt: new Date().toISOString(),
       rawStatus: status,
-    };
+    });
     await writeLoginState(nextState);
     if (status.loggedIn) {
       await writeLoginState({
@@ -125,16 +131,17 @@ async function watchLogin(page) {
     }
   }
 
-  await writeLoginState({
+  await writeLoginState(mergeBrowserLoginState(initial, {
     sessionId,
     loginUrl,
     pageUrl: page.url(),
     profileDir,
+    leaseFile,
     loggedIn: false,
     timedOut: true,
     lastCheckedAt: new Date().toISOString(),
     rawStatus: await loginStatus(page),
-  });
+  }));
 }
 
 async function switchToQRLogin(page) {
@@ -231,6 +238,8 @@ function baseResult(page, overrides) {
     loginUrl,
     pageUrl: page.url(),
     profileDir,
+    stateFile,
+    leaseFile,
     startedAt: new Date().toISOString(),
     rawStatus: {
       url: page.url(),
@@ -247,7 +256,17 @@ async function safeTitle(page) {
 
 async function writeLoginState(value) {
   await mkdir(path.dirname(stateFile), { recursive: true });
-  await writeFile(stateFile, JSON.stringify({ ...value, stateFile }, null, 2), 'utf8');
+  await writeFile(stateFile, JSON.stringify({ ...value, stateFile, leaseFile }, null, 2), 'utf8');
+}
+
+async function readLeaseDeadline(fallbackDeadline) {
+  try {
+    const raw = await readFile(leaseFile, 'utf8');
+    const lease = JSON.parse(raw);
+    return resolveBrowserLoginLeaseDeadline(lease, sessionId, fallbackDeadline);
+  } catch {
+    return fallbackDeadline;
+  }
 }
 
 async function importPlaywright() {

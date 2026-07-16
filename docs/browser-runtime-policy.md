@@ -76,9 +76,10 @@ The pinned delivery has no Windows engine contract. Windows and legacy managed p
 
 ## Worker-Owned Signals
 
-The following signals come from the worker environment instead of Playwright context options:
+The following network and host signals are kept outside Playwright context options:
 
-- network egress country, region, ASN class, and route stability
+- configured network profile country, region, ASN/carrier class, and network type
+- short-lived egress route generation and health provenance
 - installed browser build and codecs
 - real Linux x64 host
 - platform fonts, audio stack, GPU, TLS, HTTP/2, Canvas, WebGL, and audio output
@@ -114,7 +115,8 @@ Identity revision/group and route selection are stored in the existing `media_ac
 {
   "browserIdentityRevision": "v1",
   "browserIdentityGroup": "operator_1",
-  "browserEgress": "datacenter_direct"
+  "browserEgress": "local_direct",
+  "browserNetworkProfile": "{\"revision\":\"v1\",\"scope\":\"identity_group\",\"networkClass\":\"local\",\"source\":\"runtime_default\"}"
 }
 ```
 
@@ -125,7 +127,8 @@ UPDATE media_accounts
 SET credentials = credentials || jsonb_build_object(
   'browserIdentityRevision', 'v1',
   'browserIdentityGroup', 'operator_1',
-  'browserEgress', 'datacenter_direct'
+  'browserEgress', 'local_direct',
+  'browserNetworkProfile', '{"revision":"v1","scope":"identity_group","networkClass":"local","source":"runtime_default"}'
 )
 WHERE workspace_id = 'WORKSPACE_ID' AND id = 'ACCOUNT_ID';
 ```
@@ -148,7 +151,9 @@ Chromium `SingletonLock` remains browser-owned. After an unclean worker stop, co
 
 ## Network Egress
 
-`datacenter_direct` is the initial `NetworkEgressAdapter`. It contributes no Playwright proxy options and still exposes lifecycle methods for health checks and close handling.
+`local_direct` is the current `NetworkEgressAdapter`. It contributes no Playwright proxy options and creates a short-lived `routeSession` with `routeGeneration=1` for the worker's local network. `datacenter_direct` remains an input-compatible legacy adapter id.
+
+The long-lived network profile is separate from that route session. It is resolved from the account's identity group and contains only stable, non-secret fields such as profile revision, network class, country, region, carrier/ASN class, and timezone. The profile is carried into every worker descriptor; the egress adapter owns the current route session and may later replace the local direct route with a mobile gateway without changing platform scripts.
 
 A later mobile gateway adapter plugs into the same port and may own:
 
@@ -226,7 +231,7 @@ node scripts/playwright-chrome-smoke.mjs \
   --account-id ACCOUNT_ID \
   --browser-engine fingerprint_desktop_chromium \
   --browser-persona cn_home_linux_desktop \
-  --browser-egress datacenter_direct \
+  --browser-egress local_direct \
   --headed
 ```
 

@@ -7,6 +7,10 @@ import {
   resolveBrowserRuntimePolicy,
 } from './geopress-browser-runtime.mjs';
 import {
+  mergeBrowserLoginState,
+  resolveBrowserLoginLeaseDeadline,
+} from './geopress-browser-login-state.mjs';
+import {
   SemanticActionKind,
   createBrowserInteraction,
 } from './geopress-browser-interaction.mjs';
@@ -100,11 +104,10 @@ async function completeLogin(page, config) {
 
 async function watchLogin(page, config) {
   const initial = await startLogin(page, config);
-  await writeLoginState(config, {
-    ...initial,
+  await writeLoginState(config, mergeBrowserLoginState(initial, {
     loggedIn: initial.alreadyLoggedIn,
     lastCheckedAt: new Date().toISOString(),
-  });
+  }));
   process.stdout.write(`${JSON.stringify(initial)}\n`);
 
   if (initial.alreadyLoggedIn) {
@@ -116,7 +119,7 @@ async function watchLogin(page, config) {
     await page.waitForTimeout(config.pollMs);
     deadline = Math.max(deadline, await readLeaseDeadline(config, deadline));
     const status = await loginStatus(page, config);
-    const nextState = {
+    const nextState = mergeBrowserLoginState(initial, {
       sessionId: config.sessionId,
       loginUrl: config.loginUrl,
       pageUrl: status.pageUrl,
@@ -126,7 +129,7 @@ async function watchLogin(page, config) {
       loggedIn: status.loggedIn,
       lastCheckedAt: new Date().toISOString(),
       rawStatus: status,
-    };
+    });
     await writeLoginState(config, nextState);
     if (status.loggedIn) {
       await writeLoginState(config, {
@@ -137,7 +140,7 @@ async function watchLogin(page, config) {
     }
   }
 
-  await writeLoginState(config, {
+  await writeLoginState(config, mergeBrowserLoginState(initial, {
     sessionId: config.sessionId,
     loginUrl: config.loginUrl,
     pageUrl: page.url(),
@@ -148,7 +151,7 @@ async function watchLogin(page, config) {
     timedOut: true,
     lastCheckedAt: new Date().toISOString(),
     rawStatus: await loginStatus(page, config),
-  });
+  }));
 }
 
 async function switchToQRLogin(page, config) {
@@ -389,14 +392,7 @@ async function readLeaseDeadline(config, fallbackDeadline) {
   try {
     const raw = await readFile(config.leaseFile, 'utf8');
     const lease = JSON.parse(raw);
-    if (lease.sessionId && lease.sessionId !== config.sessionId) {
-      return fallbackDeadline;
-    }
-    const expiresAt = Date.parse(String(lease.expiresAt || ''));
-    if (!Number.isFinite(expiresAt)) {
-      return fallbackDeadline;
-    }
-    return expiresAt;
+    return resolveBrowserLoginLeaseDeadline(lease, config.sessionId, fallbackDeadline);
   } catch {
     return fallbackDeadline;
   }

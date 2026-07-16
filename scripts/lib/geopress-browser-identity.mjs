@@ -1,10 +1,12 @@
 import { createHmac } from 'node:crypto';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export const BROWSER_IDENTITY_SEED_VERSION = 'hmac_sha256_v1';
 
 const BOUNDED_IDENTITY_VALUE = /^[a-zA-Z0-9._:-]{1,96}$/;
 const MINIMUM_SECRET_BYTES = 16;
+const projectEnvFile = fileURLToPath(new URL('../../.env', import.meta.url));
 
 export class BrowserIdentityError extends Error {
   constructor(message, code, details = {}) {
@@ -46,7 +48,6 @@ export function resolveBrowserIdentity({
   const identityKey = explicit
     ? JSON.stringify(['workspace_identity_group', workspaceID, identityGroup])
     : JSON.stringify(['profile', path.resolve(requiredString(profileDir, 'profileDir'))]);
-  const secret = String(environment.GEOPRESS_BROWSER_IDENTITY_SECRET || '');
   let fingerprintSeed;
   if (requireFingerprintSeed) {
     if (!explicit) {
@@ -55,6 +56,7 @@ export function resolveBrowserIdentity({
         'browser_account_identity_required',
       );
     }
+    const secret = browserIdentitySecret(environment);
     if (Buffer.byteLength(secret, 'utf8') < MINIMUM_SECRET_BYTES) {
       throw new BrowserIdentityError(
         `Browser identity secret must contain at least ${MINIMUM_SECRET_BYTES} bytes`,
@@ -76,6 +78,19 @@ export function resolveBrowserIdentity({
       seedConfigured: fingerprintSeed !== undefined,
     }),
   });
+}
+
+function browserIdentitySecret(environment) {
+  const configured = String(environment.GEOPRESS_BROWSER_IDENTITY_SECRET || '').trim();
+  if (configured || environment !== process.env) return configured;
+  try {
+    process.loadEnvFile(projectEnvFile);
+  } catch (error) {
+    if (error?.code !== 'ENOENT') {
+      throw new BrowserIdentityError('Project .env could not be loaded', 'browser_identity_env_unreadable');
+    }
+  }
+  return String(process.env.GEOPRESS_BROWSER_IDENTITY_SECRET || '').trim();
 }
 
 export function deriveFingerprintSeed({ secret, identityKey, revision } = {}) {

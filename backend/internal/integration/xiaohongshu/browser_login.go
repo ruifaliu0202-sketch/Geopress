@@ -51,6 +51,7 @@ type BrowserLoginStartResult struct {
 	LastCheckedAt    time.Time
 	RawStatus        map[string]any
 	AlreadyLoggedIn  bool
+	TimedOut         bool
 }
 
 func ReadBrowserLoginStartState(stateFile string, profileDir string) (BrowserLoginStartResult, bool, error) {
@@ -80,6 +81,7 @@ func ReadBrowserLoginStartState(stateFile string, profileDir string) (BrowserLog
 		RawStatus        map[string]any `json:"rawStatus"`
 		AlreadyLoggedIn  bool           `json:"alreadyLoggedIn"`
 		LoggedIn         bool           `json:"loggedIn"`
+		TimedOut         bool           `json:"timedOut"`
 	}
 	if err := json.Unmarshal(data, &state); err != nil {
 		return BrowserLoginStartResult{}, false, err
@@ -97,6 +99,7 @@ func ReadBrowserLoginStartState(stateFile string, profileDir string) (BrowserLog
 		LastCheckedAt:    state.LastCheckedAt,
 		RawStatus:        state.RawStatus,
 		AlreadyLoggedIn:  state.AlreadyLoggedIn || state.LoggedIn,
+		TimedOut:         state.TimedOut,
 	}, true, nil
 }
 

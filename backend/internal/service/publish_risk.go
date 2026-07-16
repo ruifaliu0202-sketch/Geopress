@@ -159,7 +159,10 @@ func sanitizeBrowserRuntime(input map[string]any) map[string]any {
 		"deviceScaleFactor": true, "browserSource": true, "browserBuild": true, "sourceTag": true,
 		"sourceCommit": true, "artifactSha256": true, "fingerprintConfigured": true, "identityScope": true,
 		"identityRevision": true, "seedDerivationVersion": true, "seedConfigured": true, "adapter": true,
-		"mode": true, "region": true, "carrierClass": true, "routeGeneration": true, "affinity": true,
+		"mode": true, "region": true, "carrierClass": true, "routeGeneration": true, "routeSession": true, "affinity": true,
+		"networkProfileRevision": true, "networkProfileScope": true, "networkProfileSource": true,
+		"networkClass": true, "networkCountry": true, "networkRegion": true, "networkCarrierClass": true,
+		"networkASN": true, "networkTimezone": true,
 		"proxyConfigured": true, "purpose": true,
 	}
 	result := map[string]any{}

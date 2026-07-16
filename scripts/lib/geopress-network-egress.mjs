@@ -1,3 +1,8 @@
+import { randomUUID } from 'node:crypto';
+
+import { LOCAL_NETWORK_CLASS, resolveNetworkProfile } from './geopress-network-profile.mjs';
+
+export const LOCAL_DIRECT_EGRESS = 'local_direct';
 export const DATACENTER_DIRECT_EGRESS = 'datacenter_direct';
 
 const SAFE_DESCRIPTOR_KEYS = new Set([
@@ -6,8 +11,18 @@ const SAFE_DESCRIPTOR_KEYS = new Set([
   'region',
   'carrierClass',
   'routeGeneration',
+  'routeSession',
   'affinity',
   'proxyConfigured',
+  'networkProfileRevision',
+  'networkProfileScope',
+  'networkProfileSource',
+  'networkClass',
+  'networkCountry',
+  'networkRegion',
+  'networkCarrierClass',
+  'networkASN',
+  'networkTimezone',
 ]);
 
 export class NetworkEgressError extends Error {
@@ -19,15 +34,20 @@ export class NetworkEgressError extends Error {
   }
 }
 
-export function createDatacenterDirectEgressAdapter() {
+export function createLocalDirectEgressAdapter() {
   return Object.freeze({
-    id: DATACENTER_DIRECT_EGRESS,
-    async openSession() {
+    id: LOCAL_DIRECT_EGRESS,
+    async openSession({ networkProfile } = {}) {
+      const routeSession = randomUUID();
       return {
         contextOptions: {},
         descriptor: {
-          adapter: DATACENTER_DIRECT_EGRESS,
+          adapter: LOCAL_DIRECT_EGRESS,
           mode: 'direct',
+          networkClass: networkProfile?.networkClass || LOCAL_NETWORK_CLASS,
+          routeGeneration: 1,
+          routeSession,
+          affinity: 'worker_local',
           proxyConfigured: false,
         },
         async assertHealthy() {},
@@ -37,22 +57,36 @@ export function createDatacenterDirectEgressAdapter() {
   });
 }
 
+// Kept for workers that explicitly request the legacy adapter id.
+export function createDatacenterDirectEgressAdapter() {
+  const adapter = createLocalDirectEgressAdapter();
+  return Object.freeze({ ...adapter, id: DATACENTER_DIRECT_EGRESS });
+}
+
 export async function openNetworkEgressSession({
-  adapterID = DATACENTER_DIRECT_EGRESS,
+  adapterID = LOCAL_DIRECT_EGRESS,
   identity,
   purpose,
-  adapters = [createDatacenterDirectEgressAdapter()],
+  adapters = [createLocalDirectEgressAdapter(), createDatacenterDirectEgressAdapter()],
 } = {}) {
   const adapter = adapters.find((candidate) => candidate?.id === adapterID);
   if (!adapter || typeof adapter.openSession !== 'function') {
     throw new NetworkEgressError(`Unsupported network egress adapter: ${adapterID}`, 'unsupported_network_egress');
   }
-  const opened = await adapter.openSession({ identity, purpose });
+  const networkProfile = resolveNetworkProfile({
+    commandLine: identity?.networkCommandLine || {},
+    environment: identity?.networkEnvironment || process.env,
+  });
+  const opened = await adapter.openSession({ identity, purpose, networkProfile });
   if (!opened || typeof opened !== 'object') {
     throw new NetworkEgressError('Network egress adapter returned an invalid session', 'invalid_network_egress_session');
   }
   const contextOptions = validateContextOptions(opened.contextOptions || {});
-  const descriptor = sanitizeDescriptor({ adapter: adapter.id, ...(opened.descriptor || {}) }, contextOptions);
+  const descriptor = sanitizeDescriptor({
+    ...networkProfile.descriptor,
+    ...(opened.descriptor || {}),
+    adapter: adapter.id,
+  }, contextOptions);
   let closed = false;
   return Object.freeze({
     adapterID: adapter.id,
@@ -88,7 +122,7 @@ function sanitizeDescriptor(input, contextOptions) {
       result[key] = value;
     }
   }
-  result.adapter ||= DATACENTER_DIRECT_EGRESS;
+  result.adapter ||= LOCAL_DIRECT_EGRESS;
   result.proxyConfigured = Boolean(contextOptions.proxy);
   return result;
 }

@@ -34,7 +34,11 @@ func TestPendingRiskRetainsOnlySafeBrowserRuntimeProvenance(t *testing.T) {
 	observation := PendingPublishRiskObservation("xiaohongshu", now, map[string]any{
 		"engine":           "fingerprint_desktop_chromium",
 		"identityRevision": "v2",
-		"adapter":          "datacenter_direct",
+		"adapter":          "local_direct",
+		"networkClass":     "local",
+		"networkRegion":    "cn-east",
+		"routeGeneration":  1,
+		"routeSession":     "route-session-1",
 		"artifactSha256":   "abc123",
 		"fingerprintSeed":  1234,
 		"executablePath":   "/secret/chrome",
@@ -43,7 +47,7 @@ func TestPendingRiskRetainsOnlySafeBrowserRuntimeProvenance(t *testing.T) {
 	})
 	metadata := observation.Metadata()
 	runtime := metadata["browserRuntime"].(map[string]any)
-	if runtime["engine"] != "fingerprint_desktop_chromium" || runtime["identityRevision"] != "v2" {
+	if runtime["engine"] != "fingerprint_desktop_chromium" || runtime["identityRevision"] != "v2" || runtime["networkClass"] != "local" || runtime["routeSession"] != "route-session-1" {
 		t.Fatalf("safe provenance missing: %#v", runtime)
 	}
 	for _, key := range []string{"fingerprintSeed", "executablePath", "proxyPassword"} {

@@ -2276,6 +2276,9 @@ func (h *WorkspaceHandler) respondMediaAccountBrowserLoginStarted(c *gin.Context
 }
 
 func browserLoginStartStateReusable(result xiaohongshu.BrowserLoginStartResult, now time.Time) bool {
+	if result.TimedOut {
+		return false
+	}
 	if !result.AlreadyLoggedIn && result.QRScreenshotData == "" {
 		return false
 	}

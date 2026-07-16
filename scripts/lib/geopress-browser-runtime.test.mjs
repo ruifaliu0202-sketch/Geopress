@@ -291,7 +291,7 @@ test('composes fingerprint engine, account identity, and egress without exposing
       purpose: 'publish',
       runtimePolicy,
       egressAdapters: [{
-        id: 'datacenter_direct',
+        id: 'local_direct',
         async openSession({ identity, purpose }) {
           assert.equal(identity.identityRevision, 'v2');
           assert.equal(purpose, 'publish');

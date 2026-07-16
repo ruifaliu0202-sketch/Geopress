@@ -12,11 +12,14 @@ func TestFromAccountForcesFingerprintDesktopDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if binding.Engine != EngineFingerprintDesktop || binding.Persona != PersonaLinuxDesktop || binding.Egress != EgressDatacenterDirect || binding.IdentityRevision != DefaultIdentityRevision {
+	if binding.Engine != EngineFingerprintDesktop || binding.Persona != PersonaLinuxDesktop || binding.Egress != EgressLocalDirect || binding.IdentityRevision != DefaultIdentityRevision {
 		t.Fatalf("unexpected binding: %#v", binding)
 	}
 	if binding.IdentityGroup != "" {
 		t.Fatalf("default identity group should remain account-scoped, got %q", binding.IdentityGroup)
+	}
+	if binding.NetworkProfile != "" {
+		t.Fatalf("default network profile should be empty, got %q", binding.NetworkProfile)
 	}
 }
 
@@ -26,7 +29,8 @@ func TestFromAccountReadsNonSecretSelections(t *testing.T) {
 		CredentialMeta: map[string]string{
 			"browserIdentityRevision": "v2",
 			"browserIdentityGroup":    "operator_1",
-			"browserEgress":           EgressDatacenterDirect,
+			"browserEgress":           EgressLocalDirect,
+			"browserNetworkProfile":  `{"networkClass":"mobile","country":"CN"}`,
 		},
 	})
 	if err != nil {
@@ -34,7 +38,8 @@ func TestFromAccountReadsNonSecretSelections(t *testing.T) {
 	}
 	want := Binding{
 		WorkspaceID: "wks_1", AccountID: "acc_1", Engine: EngineFingerprintDesktop,
-		Persona: PersonaLinuxDesktop, IdentityRevision: "v2", IdentityGroup: "operator_1", Egress: EgressDatacenterDirect,
+		Persona: PersonaLinuxDesktop, IdentityRevision: "v2", IdentityGroup: "operator_1", Egress: EgressLocalDirect,
+		NetworkProfile: `{"networkClass":"mobile","country":"CN"}`,
 	}
 	if !reflect.DeepEqual(binding, want) {
 		t.Fatalf("binding = %#v, want %#v", binding, want)
@@ -46,7 +51,8 @@ func TestFromAccountReadsNonSecretSelections(t *testing.T) {
 		"--workspace-id", "wks_1", "--account-id", "acc_1",
 		"--browser-engine", EngineFingerprintDesktop,
 		"--browser-identity-revision", "v2",
-		"--browser-egress", EgressDatacenterDirect,
+		"--browser-egress", EgressLocalDirect,
+		"--browser-network-profile-json", `{"networkClass":"mobile","country":"CN"}`,
 		"--browser-identity-group", "operator_1",
 		"--browser-persona", PersonaLinuxDesktop,
 	}
@@ -59,7 +65,8 @@ func TestFromAccountRejectsUnknownOrUnsafeSelections(t *testing.T) {
 	for _, account := range []model.MediaAccount{
 		{ID: "acc_1", CredentialMeta: map[string]string{"browserEgress": "unknown"}},
 		{ID: "acc_1", CredentialMeta: map[string]string{"browserIdentityRevision": "v1\n--flag"}},
-		{ID: "acc_1", CredentialMeta: map[string]string{"browserIdentityGroup": "operator\n--flag"}},
+			{ID: "acc_1", CredentialMeta: map[string]string{"browserIdentityGroup": "operator\n--flag"}},
+			{ID: "acc_1", CredentialMeta: map[string]string{"browserNetworkProfile": "not-json"}},
 	} {
 		if _, err := FromAccount("wks_1", account); err == nil {
 			t.Fatalf("expected invalid account metadata to fail: %#v", account.CredentialMeta)

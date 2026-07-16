@@ -16,9 +16,10 @@ import {
   resolveBrowserPersonaPolicy,
 } from './geopress-browser-persona.mjs';
 import {
-  DATACENTER_DIRECT_EGRESS,
+  LOCAL_DIRECT_EGRESS,
   openNetworkEgressSession,
 } from './geopress-network-egress.mjs';
+import { resolveNetworkProfile } from './geopress-network-profile.mjs';
 
 export { DEFAULT_BROWSER_PERSONA, LINUX_HOME_BROWSER_PERSONA };
 
@@ -154,7 +155,8 @@ export function resolveBrowserRuntimePolicy({
 } = {}) {
   const personaID = firstNonEmpty(commandLine['browser-persona'], environment.GEOPRESS_BROWSER_PERSONA, DEFAULT_BROWSER_PERSONA);
   const engineID = firstNonEmpty(commandLine['browser-engine'], environment.GEOPRESS_BROWSER_ENGINE, FINGERPRINT_DESKTOP_CHROMIUM_ENGINE);
-  const egressID = firstNonEmpty(commandLine['browser-egress'], environment.GEOPRESS_BROWSER_EGRESS, DATACENTER_DIRECT_EGRESS);
+  const egressID = firstNonEmpty(commandLine['browser-egress'], environment.GEOPRESS_BROWSER_EGRESS, LOCAL_DIRECT_EGRESS);
+  const networkProfile = resolveNetworkProfile({ commandLine, environment });
   if (engineID !== FINGERPRINT_DESKTOP_CHROMIUM_ENGINE) {
     throw new BrowserRuntimePolicyError(
       `Managed browser workers require ${FINGERPRINT_DESKTOP_CHROMIUM_ENGINE}`,
@@ -196,6 +198,7 @@ export function resolveBrowserRuntimePolicy({
     personaPolicy,
     engineID,
     egressID,
+    networkProfile,
     hostPlatform,
     hostArchitecture,
     commandLine: Object.freeze({ ...commandLine }),
@@ -206,6 +209,7 @@ export function resolveBrowserRuntimePolicy({
       personaRole: 'host_policy',
       engine: engineID,
       egress: egressID,
+      ...networkProfile.descriptor,
       hostPlatform,
       hostArchitecture,
       headless: false,
@@ -236,6 +240,11 @@ export async function launchPersistentBrowserContext({
     environment: runtimePolicy.environment,
     profileDir: resolvedProfileDir,
     requireFingerprintSeed: true,
+  });
+  const networkIdentity = Object.freeze({
+    ...identity.descriptor,
+    networkCommandLine: runtimePolicy.commandLine,
+    networkEnvironment: runtimePolicy.environment,
   });
   const persona = materializeBrowserPersona({
     policy: runtimePolicy.personaPolicy,
@@ -270,7 +279,7 @@ export async function launchPersistentBrowserContext({
   try {
     egress = await openNetworkEgressSession({
       adapterID: runtimePolicy.egressID,
-      identity: identity.descriptor,
+      identity: networkIdentity,
       purpose: resolvedPurpose,
       adapters: egressAdapters,
     });
@@ -314,7 +323,7 @@ export async function acquireBrowserProfileLease({
   purpose,
   persona = DEFAULT_BROWSER_PERSONA,
   engine = FINGERPRINT_DESKTOP_CHROMIUM_ENGINE,
-  egress = DATACENTER_DIRECT_EGRESS,
+  egress = LOCAL_DIRECT_EGRESS,
   identityRevision = 'v1',
 } = {}) {
   const resolvedProfileDir = path.resolve(requiredString(profileDir, 'profileDir'));

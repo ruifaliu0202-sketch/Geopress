@@ -6903,6 +6903,56 @@ func TestXiaohongshuBrowserLoginStartReusesActiveSession(t *testing.T) {
 	assertLoginLeaseForSession(t, xiaohongshu.BrowserLoginLeaseFile(browserProfilePath("wks_personal", account.ID)), second.SessionID)
 }
 
+func TestBrowserLoginStartStateReusableRejectsTerminalOrStaleState(t *testing.T) {
+	now := time.Now().UTC()
+	tests := []struct {
+		name   string
+		result xiaohongshu.BrowserLoginStartResult
+		want   bool
+	}{
+		{
+			name: "active QR state",
+			result: xiaohongshu.BrowserLoginStartResult{
+				QRScreenshotData: "data:image/png;base64,test",
+				LastCheckedAt:    now,
+			},
+			want: true,
+		},
+		{
+			name: "timed out state",
+			result: xiaohongshu.BrowserLoginStartResult{
+				QRScreenshotData: "data:image/png;base64,test",
+				LastCheckedAt:    now,
+				TimedOut:         true,
+			},
+			want: false,
+		},
+		{
+			name: "missing QR state",
+			result: xiaohongshu.BrowserLoginStartResult{
+				LastCheckedAt: now,
+			},
+			want: false,
+		},
+		{
+			name: "stale QR state",
+			result: xiaohongshu.BrowserLoginStartResult{
+				QRScreenshotData: "data:image/png;base64,test",
+				LastCheckedAt:    now.Add(-loginSessionHeartbeatStaleAfter - time.Second),
+			},
+			want: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := browserLoginStartStateReusable(tt.result, now); got != tt.want {
+				t.Fatalf("browserLoginStartStateReusable() = %t, want %t", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestSohuPhoneSMSInteractiveLoginFlow(t *testing.T) {
 	router, handler := testWorkspaceRouterWithHandler()
 	handler.interactiveLoginForPlatform = func(platformType string) (interactiveLoginService, bool) {
