@@ -212,7 +212,7 @@ The existing browser profile can be reused by `launchPersistentContext(profileDi
 Important runtime constraints:
 
 - Only one Chrome/Playwright process can use a profile directory at a time. Concurrent usage triggers a Chromium `ProcessSingleton` error.
-- On Ubuntu 26.04, Playwright's bundled Chromium install is unsupported for the current project version. Use system Chrome through `GEOPRESS_CHROME_PATH=/usr/bin/google-chrome`.
+- Managed workers use the checksum-pinned fingerprint Chromium artifact from `GEOPRESS_FINGERPRINT_CHROMIUM_INSTALL_ROOT`; Playwright's bundled or system Chrome is not a runtime fallback.
 - Selectors should prefer user-visible text and role/placeholder queries where possible, but the Creator Platform uses dynamic classes and TipTap editors. Automation must include fallbacks and screenshot/error capture.
 - The final `发布` click should only happen after the user explicitly confirms in Geopress.
 - Browser publishing script for the first implementation: `scripts/xiaohongshu-browser-publish.mjs`.

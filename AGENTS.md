@@ -397,7 +397,8 @@ Manual Xiaohongshu metadata sync validation:
 ```bash
 cd backend
 GEOPRESS_PROJECT_ROOT=/path/to/Geopress \
-GEOPRESS_CHROME_PATH=/usr/bin/google-chrome \
+GEOPRESS_BROWSER_IDENTITY_SECRET=replace-with-at-least-16-random-bytes \
+GEOPRESS_FINGERPRINT_CHROMIUM_INSTALL_ROOT=/path/to/Geopress/runtime/browser-engines \
 go run ./cmd/sync-xhs-metadata \
   --workspace-id wks_personal \
   --account-id acc_xhs_personal \
@@ -411,19 +412,23 @@ Manual media metadata sync validation:
 ```bash
 cd backend
 GEOPRESS_PROJECT_ROOT=/path/to/Geopress \
-GEOPRESS_CHROME_PATH=/usr/bin/google-chrome \
+GEOPRESS_BROWSER_IDENTITY_SECRET=replace-with-at-least-16-random-bytes \
+GEOPRESS_FINGERPRINT_CHROMIUM_INSTALL_ROOT=/path/to/Geopress/runtime/browser-engines \
 go run ./cmd/sync-xhs-metadata --workspace-id wks_personal --account-id acc_xhs_personal --timeout 120s
 
 GEOPRESS_PROJECT_ROOT=/path/to/Geopress \
-GEOPRESS_CHROME_PATH=/usr/bin/google-chrome \
+GEOPRESS_BROWSER_IDENTITY_SECRET=replace-with-at-least-16-random-bytes \
+GEOPRESS_FINGERPRINT_CHROMIUM_INSTALL_ROOT=/path/to/Geopress/runtime/browser-engines \
 go run ./cmd/sync-toutiao-metadata --workspace-id wks_personal --account-id <toutiao-account-id> --timeout 120s
 
 GEOPRESS_PROJECT_ROOT=/path/to/Geopress \
-GEOPRESS_CHROME_PATH=/usr/bin/google-chrome \
+GEOPRESS_BROWSER_IDENTITY_SECRET=replace-with-at-least-16-random-bytes \
+GEOPRESS_FINGERPRINT_CHROMIUM_INSTALL_ROOT=/path/to/Geopress/runtime/browser-engines \
 go run ./cmd/sync-sohu-metadata --workspace-id wks_personal --account-id <sohu-account-id> --timeout 120s
 
 GEOPRESS_PROJECT_ROOT=/path/to/Geopress \
-GEOPRESS_CHROME_PATH=/usr/bin/google-chrome \
+GEOPRESS_BROWSER_IDENTITY_SECRET=replace-with-at-least-16-random-bytes \
+GEOPRESS_FINGERPRINT_CHROMIUM_INSTALL_ROOT=/path/to/Geopress/runtime/browser-engines \
 go run ./cmd/sync-xhs-content-metadata --workspace-id wks_personal --account-id <xiaohongshu-account-id> --publish-job-id <publish-job-id> --timeout 120s
 ```
 
@@ -441,10 +446,12 @@ Relevant environment variables:
 - `AI_REQUEST_TIMEOUT_SECONDS`: generation request timeout.
 - Embedding provider/model/dimensions/key are currently configured through the platform admin AI configuration and persisted in `system_settings`/`system_secrets`. The runtime supports `mock`, `openai`, and `gemini` embedding providers; environment variables only seed the generation provider path unless config loading is extended.
 - `GEOPRESS_NODE_BIN`: Node.js binary used by browser Playwright workers.
-- `GEOPRESS_CHROME_PATH`: Chromium/Chrome executable used by the Playwright worker.
-- `GEOPRESS_BROWSER_PERSONA`: shared browser runtime policy. `cn_managed_desktop` is the Linux/Docker-compatible default; `cn_home_linux_desktop` requires a visible Linux x64 worker; `cn_home_windows_desktop` requires a visible Windows x64 worker and must not be enabled on Linux to spoof Windows.
-- `GEOPRESS_BROWSER_CHANNEL`: Playwright browser channel such as `chrome`, used only when `GEOPRESS_CHROME_PATH` is empty.
-- `GEOPRESS_BROWSER_USER_AGENT`: optional browser user-agent override used by all Playwright browser contexts. Individual worker `--user-agent` values take precedence. Managed contexts otherwise use the browser-native user agent so UA and client hints track the actual browser build.
+- `GEOPRESS_BROWSER_ENGINE`: fixed to `fingerprint_desktop_chromium`; managed browser workers fail closed for stock Chromium selections.
+- `GEOPRESS_BROWSER_PERSONA`: host compatibility policy, fixed to `cn_home_linux_desktop` for the pinned Linux x64 fingerprint artifact. The account identity group selects the concrete surface cohort; the persona is not an account fingerprint.
+- `GEOPRESS_BROWSER_IDENTITY_SECRET`: worker-owned HMAC secret used to derive stable account/group fingerprint seeds. It must contain at least 16 bytes.
+- `GEOPRESS_FINGERPRINT_CHROMIUM_INSTALL_ROOT`: root containing the checksum-verified pinned browser installation and `geopress-install.json` record.
+- `GEOPRESS_FINGERPRINT_CHROMIUM_PATH`: optional explicit fingerprint Chromium executable. When empty, the engine discovers it from the verified install record.
+- `GEOPRESS_BROWSER_USER_AGENT`: must remain empty because fingerprint Chromium owns UA and Client Hints.
 - `GEOPRESS_CHROMIUM_ARGS_JSON`: optional JSON string array of custom Chromium flags. Use it to pass a mounted configuration file or supported flags to a custom Chromium build. The shared runtime rejects profile, headless, locale, debugging, sandbox, screen, and automation flags that conflict with managed Playwright options.
 - `GEOPRESS_BROWSER_MIN_ACTION_INTERVAL_MS`: minimum interval between Xiaohongshu publisher/collector actions; defaults to `350` ms.
 - `GEOPRESS_BROWSER_ACTION_WINDOW_MS`: rolling action-rate window for Xiaohongshu publisher/collector actions; defaults to `5000` ms.
@@ -467,8 +474,7 @@ Relevant environment variables:
 - `GEOPRESS_SOHU_BROWSER_LOGIN_SCRIPT`, `GEOPRESS_SOHU_BROWSER_PUBLISH_SCRIPT`: override Sohu/搜狐号 Playwright worker scripts.
 - `GEOPRESS_SOHU_ACCOUNT_METADATA_SCRIPT`: override path for the Sohu/搜狐号 account metadata script.
 - `GEOPRESS_SOHU_METADATA_TIMEOUT_SECONDS`: Sohu/搜狐号 account metadata collector timeout.
-- `GEOPRESS_SOHU_USER_AGENT`: optional Sohu browser user agent ahead of the global browser UA. If Sohu CDN returns HTML 403 for a reduced `Chrome/<major>.0.0.0` user agent, configure a full UA that exactly matches the installed Chrome build; do not use an OS/browser combination different from the worker.
-- `GEOPRESS_BROWSER_HEADLESS`: set to `false` for visible local Playwright debugging.
+- `GEOPRESS_BROWSER_HEADLESS`: must remain `false`; managed browser workers reject headless mode.
 - `GEOPRESS_CHROMIUM_NO_SANDBOX`: set to `true` only when the runtime requires no-sandbox Chromium launch flags.
 
 Service startup rule for agents:
@@ -503,7 +509,7 @@ AI_PROVIDER=mock \
 
 For systemd deployments, keep the binary under `/opt/geopress/geopress-api`, runtime state under `/var/lib/geopress/runtime`, and environment in `/etc/geopress/geopress.env`. Set `GEOPRESS_PROJECT_ROOT=/var/lib/geopress` so browser profiles persist under `/var/lib/geopress/runtime/browser-profiles`.
 
-If browser login or publishing is used outside Docker, the host must provide Node.js, frontend `node_modules` containing Playwright, Chromium/Chrome, and CJK fonts. Configure `GEOPRESS_NODE_BIN`, `GEOPRESS_CHROME_PATH`, and `GEOPRESS_BROWSER_HEADLESS` explicitly in production.
+If browser login or publishing is used outside Docker, the host must provide Node.js, frontend `node_modules` containing Playwright, CJK fonts, a display server, and the checksum-installed fingerprint Chromium artifact. Configure `GEOPRESS_NODE_BIN`, `GEOPRESS_BROWSER_IDENTITY_SECRET`, `GEOPRESS_FINGERPRINT_CHROMIUM_INSTALL_ROOT`, and `GEOPRESS_BROWSER_HEADLESS=false` explicitly in production.
 
 Optional Docker Compose deployment:
 
