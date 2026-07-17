@@ -32,6 +32,7 @@ import (
 	"geopress/backend/internal/integration/xiaohongshu"
 	"geopress/backend/internal/matrixalerts"
 	"geopress/backend/internal/matrixanalysis"
+	"geopress/backend/internal/matrixintelligence"
 	"geopress/backend/internal/mediaaccountops"
 	"geopress/backend/internal/model"
 	"geopress/backend/internal/service"
@@ -69,6 +70,7 @@ type WorkspaceHandler struct {
 	mediaAccountAuditLogs        []mediaaccountops.AuditLog
 	matrixAlertStore             matrixalerts.Store
 	matrixAnalysisStore          matrixanalysis.Store
+	matrixIntelligenceService    *matrixintelligence.Service
 	publishResults               []model.PublishResultRecord
 	schedules                    []model.PublishSchedule
 	jobs                         []model.PublishJob
@@ -879,6 +881,7 @@ func NewWorkspaceHandlerWithError(db *database.DB, aiConfig *ai.RuntimeConfig) (
 		h.matrixAlertStore = memoryAlerts
 	}
 	h.matrixAnalysisStore = matrixanalysis.EnsureStore(db, h.matrixAnalysisInputLocked())
+	h.matrixIntelligenceService = matrixintelligence.NewService(matrixintelligence.EnsureStore(db))
 
 	if !h.seedDatabase(context.Background()) {
 		return nil, fmt.Errorf("database seed failed")
@@ -1099,6 +1102,15 @@ func (h *WorkspaceHandler) Register(router gin.IRouter, auth gin.HandlerFunc) {
 	protected.POST("/media-account-matrix/report-definitions/:definitionId/archive", h.ArchiveMatrixReportDefinition)
 	protected.GET("/media-account-matrix/report-snapshots", h.ListMatrixReportSnapshots)
 	protected.POST("/media-account-matrix/report-definitions/:definitionId/snapshots", h.GenerateMatrixReportSnapshot)
+	protected.GET("/media-account-matrix/intelligence/watchlists", h.ListMatrixIntelligenceWatchlists)
+	protected.POST("/media-account-matrix/intelligence/watchlists", h.CreateMatrixIntelligenceWatchlist)
+	protected.POST("/media-account-matrix/intelligence/watchlists/:watchlistId/targets", h.CreateMatrixIntelligenceTarget)
+	protected.GET("/media-account-matrix/intelligence/targets", h.ListMatrixIntelligenceTargets)
+	protected.POST("/media-account-matrix/intelligence/imports", h.ImportMatrixIntelligenceObservations)
+	protected.GET("/media-account-matrix/intelligence/runs", h.ListMatrixIntelligenceRuns)
+	protected.GET("/media-account-matrix/intelligence/observations", h.ListMatrixIntelligenceObservations)
+	protected.POST("/media-account-matrix/intelligence/comparisons", h.CompareMatrixIntelligenceObservations)
+	protected.GET("/media-account-matrix/intelligence/insights", h.ListMatrixIntelligenceInsights)
 	protected.GET("/media-account-matrix", h.ListMediaAccountMatrix)
 	protected.GET("/media-account-matrix/publish-workload", h.ListMediaAccountPublishWorkload)
 	protected.GET("/media-account-matrix/:accountId", h.GetMediaAccountMatrixItem)

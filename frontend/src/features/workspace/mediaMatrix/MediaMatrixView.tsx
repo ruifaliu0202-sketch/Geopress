@@ -56,6 +56,7 @@ import { ContentMetricsPanel } from './ContentMetricsPanel';
 import { MatrixMetricFilters } from './MatrixMetricFilters';
 import { MatrixAlertsPanel } from './MatrixAlertsPanel';
 import { MatrixAnalyticsPanel } from './MatrixAnalyticsPanel';
+import { MatrixIntelligencePanel } from './MatrixIntelligencePanel';
 import { PublishWorkloadPanel } from './PublishWorkloadPanel';
 import { historyFromDate, selectContentSyncTarget } from './viewModel';
 
@@ -1487,6 +1488,14 @@ export function MediaMatrixView({
           workspaceId={workspaceId}
           currentUserId={data.user.id}
           accounts={data.mediaAccounts}
+          platforms={data.mediaPlatforms}
+        />
+      </Section>
+      <Section title="热点、竞品与行业机会">
+        <MatrixIntelligencePanel
+          token={token}
+          workspaceId={workspaceId}
+          currentUserId={data.user.id}
           platforms={data.mediaPlatforms}
         />
       </Section>

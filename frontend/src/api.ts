@@ -59,6 +59,13 @@ import type {
   MatrixReportCadence,
   MatrixReportDefinition,
   MatrixReportSnapshot,
+  MatrixIntelligenceInsight,
+  MatrixIntelligenceObservation,
+  MatrixIntelligenceObservationInput,
+  MatrixIntelligenceRun,
+  MatrixIntelligenceTarget,
+  MatrixIntelligenceWatchlist,
+  MatrixIntelligenceWatchType,
   MediaAccountOperationAudit,
   MediaAccountMetricSnapshot,
   MetricHistoryResponse,
@@ -912,6 +919,51 @@ export async function generateMatrixReportSnapshot(
   return request<MatrixReportSnapshot>(`/media-account-matrix/report-definitions/${encodeURIComponent(definitionId)}/snapshots`, token, workspaceId, {
     method: 'POST', headers: { 'Idempotency-Key': idempotencyKey }, body: JSON.stringify(payload),
   });
+}
+
+export async function fetchMatrixIntelligenceWatchlists(token: string, workspaceId: string, watchType = ''): Promise<MatrixIntelligenceWatchlist[]> {
+  const query = watchType ? `?watchType=${encodeURIComponent(watchType)}&limit=100` : '?limit=100';
+  const response = await request<ListResponse<MatrixIntelligenceWatchlist>>(`/media-account-matrix/intelligence/watchlists${query}`, token, workspaceId);
+  return response.items;
+}
+
+export async function createMatrixIntelligenceWatchlist(token: string, workspaceId: string, payload: { name: string; watchType: MatrixIntelligenceWatchType }): Promise<MatrixIntelligenceWatchlist> {
+  return request<MatrixIntelligenceWatchlist>('/media-account-matrix/intelligence/watchlists', token, workspaceId, { method: 'POST', body: JSON.stringify(payload) });
+}
+
+export async function fetchMatrixIntelligenceTargets(token: string, workspaceId: string, watchlistId = ''): Promise<MatrixIntelligenceTarget[]> {
+  const query = watchlistId ? `?watchlistId=${encodeURIComponent(watchlistId)}&limit=100` : '?limit=100';
+  const response = await request<ListResponse<MatrixIntelligenceTarget>>(`/media-account-matrix/intelligence/targets${query}`, token, workspaceId);
+  return response.items;
+}
+
+export async function createMatrixIntelligenceTarget(token: string, workspaceId: string, watchlistId: string, payload: { label: string; externalReference: string; platformId?: string }): Promise<MatrixIntelligenceTarget> {
+  return request<MatrixIntelligenceTarget>(`/media-account-matrix/intelligence/watchlists/${encodeURIComponent(watchlistId)}/targets`, token, workspaceId, { method: 'POST', body: JSON.stringify(payload) });
+}
+
+export async function fetchMatrixIntelligenceRuns(token: string, workspaceId: string, watchlistId = ''): Promise<MatrixIntelligenceRun[]> {
+  const query = watchlistId ? `?watchlistId=${encodeURIComponent(watchlistId)}&limit=50` : '?limit=50';
+  const response = await request<ListResponse<MatrixIntelligenceRun>>(`/media-account-matrix/intelligence/runs${query}`, token, workspaceId);
+  return response.items;
+}
+
+export async function importMatrixIntelligenceObservations(token: string, workspaceId: string, payload: { watchlistId: string; source: string; captureMethod: 'manual_import' | 'partner_api' | 'public_feed'; observations: MatrixIntelligenceObservationInput[] }, idempotencyKey: string): Promise<{ run: MatrixIntelligenceRun; observations: MatrixIntelligenceObservation[]; replayed: boolean }> {
+  return request<{ run: MatrixIntelligenceRun; observations: MatrixIntelligenceObservation[]; replayed: boolean }>('/media-account-matrix/intelligence/imports', token, workspaceId, { method: 'POST', headers: { 'Idempotency-Key': idempotencyKey }, body: JSON.stringify(payload) });
+}
+
+export async function fetchMatrixIntelligenceObservations(token: string, workspaceId: string, watchlistId = ''): Promise<MatrixIntelligenceObservation[]> {
+  const query = watchlistId ? `?watchlistId=${encodeURIComponent(watchlistId)}&limit=100` : '?limit=100';
+  const response = await request<ListResponse<MatrixIntelligenceObservation>>(`/media-account-matrix/intelligence/observations${query}`, token, workspaceId);
+  return response.items;
+}
+
+export async function compareMatrixIntelligenceObservations(token: string, workspaceId: string, leftObservationId: string, rightObservationId: string): Promise<MatrixIntelligenceInsight> {
+  return request<MatrixIntelligenceInsight>('/media-account-matrix/intelligence/comparisons', token, workspaceId, { method: 'POST', body: JSON.stringify({ leftObservationId, rightObservationId }) });
+}
+
+export async function fetchMatrixIntelligenceInsights(token: string, workspaceId: string): Promise<MatrixIntelligenceInsight[]> {
+  const response = await request<ListResponse<MatrixIntelligenceInsight>>('/media-account-matrix/intelligence/insights?limit=100', token, workspaceId);
+  return response.items;
 }
 
 export async function fetchMediaAccountMatrixItem(
