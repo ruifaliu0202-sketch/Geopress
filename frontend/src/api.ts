@@ -53,6 +53,12 @@ import type {
   MatrixAlertRuleType,
   MatrixAlertSeverity,
   MatrixAlertStatus,
+  MatrixAnalysisDimension,
+  MatrixAnalysisQuery,
+  MatrixAnalysisResult,
+  MatrixReportCadence,
+  MatrixReportDefinition,
+  MatrixReportSnapshot,
   MediaAccountOperationAudit,
   MediaAccountMetricSnapshot,
   MetricHistoryResponse,
@@ -835,6 +841,77 @@ export async function fetchMediaAccountMatrix(
 ): Promise<MediaAccountMatrixItem[]> {
   const response = await request<ListResponse<MediaAccountMatrixItem>>('/media-account-matrix', token, workspaceId);
   return response.items;
+}
+
+function matrixAnalysisSearch(params: MatrixAnalysisQuery) {
+  const query = new URLSearchParams();
+  Object.entries(params).forEach(([key, value]) => {
+    if (value !== undefined && value !== '') query.set(key, String(value));
+  });
+  return query;
+}
+
+export async function fetchMatrixAnalysis(token: string, workspaceId: string, params: MatrixAnalysisQuery): Promise<MatrixAnalysisResult> {
+  return request<MatrixAnalysisResult>(`/media-account-matrix/analysis?${matrixAnalysisSearch(params).toString()}`, token, workspaceId);
+}
+
+export async function downloadMatrixAnalysisCSV(
+  token: string,
+  workspaceId: string,
+  params: MatrixAnalysisQuery,
+  dimension: MatrixAnalysisDimension,
+): Promise<Blob> {
+  const query = matrixAnalysisSearch(params);
+  query.set('dimension', dimension);
+  const response = await fetch(`${API_BASE_URL}/media-account-matrix/export.csv?${query.toString()}`, {
+    headers: { Authorization: `Bearer ${token}`, 'X-Workspace-ID': workspaceId },
+  });
+  if (!response.ok) throw new ApiRequestError((await response.text()) || '矩阵 CSV 导出失败', response.status);
+  return response.blob();
+}
+
+export async function fetchMatrixReportDefinitions(token: string, workspaceId: string): Promise<MatrixReportDefinition[]> {
+  const response = await request<ListResponse<MatrixReportDefinition>>('/media-account-matrix/report-definitions', token, workspaceId);
+  return response.items;
+}
+
+export async function createMatrixReportDefinition(
+  token: string,
+  workspaceId: string,
+  payload: { name: string; cadence: MatrixReportCadence; filters: Record<string, string> },
+): Promise<MatrixReportDefinition> {
+  return request<MatrixReportDefinition>('/media-account-matrix/report-definitions', token, workspaceId, {
+    method: 'POST', body: JSON.stringify(payload),
+  });
+}
+
+export async function archiveMatrixReportDefinition(
+  token: string,
+  workspaceId: string,
+  definitionId: string,
+  expectedVersion: number,
+): Promise<MatrixReportDefinition> {
+  return request<MatrixReportDefinition>(`/media-account-matrix/report-definitions/${encodeURIComponent(definitionId)}/archive`, token, workspaceId, {
+    method: 'POST', body: JSON.stringify({ expectedVersion }),
+  });
+}
+
+export async function fetchMatrixReportSnapshots(token: string, workspaceId: string, definitionId?: string): Promise<MatrixReportSnapshot[]> {
+  const query = definitionId ? `?definitionId=${encodeURIComponent(definitionId)}` : '';
+  const response = await request<ListResponse<MatrixReportSnapshot>>(`/media-account-matrix/report-snapshots${query}`, token, workspaceId);
+  return response.items;
+}
+
+export async function generateMatrixReportSnapshot(
+  token: string,
+  workspaceId: string,
+  definitionId: string,
+  payload: { from: string; to: string },
+  idempotencyKey: string,
+): Promise<MatrixReportSnapshot> {
+  return request<MatrixReportSnapshot>(`/media-account-matrix/report-definitions/${encodeURIComponent(definitionId)}/snapshots`, token, workspaceId, {
+    method: 'POST', headers: { 'Idempotency-Key': idempotencyKey }, body: JSON.stringify(payload),
+  });
 }
 
 export async function fetchMediaAccountMatrixItem(

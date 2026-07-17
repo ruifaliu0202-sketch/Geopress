@@ -55,6 +55,7 @@ import { AccountAssetsPanel } from './accountAssets';
 import { ContentMetricsPanel } from './ContentMetricsPanel';
 import { MatrixMetricFilters } from './MatrixMetricFilters';
 import { MatrixAlertsPanel } from './MatrixAlertsPanel';
+import { MatrixAnalyticsPanel } from './MatrixAnalyticsPanel';
 import { PublishWorkloadPanel } from './PublishWorkloadPanel';
 import { historyFromDate, selectContentSyncTarget } from './viewModel';
 
@@ -1480,6 +1481,15 @@ export function MediaMatrixView({
       ) : (
         renderPlatformTab()
       )}
+      <Section title="矩阵分析与报表">
+        <MatrixAnalyticsPanel
+          token={token}
+          workspaceId={workspaceId}
+          currentUserId={data.user.id}
+          accounts={data.mediaAccounts}
+          platforms={data.mediaPlatforms}
+        />
+      </Section>
       <Section title="账号健康告警">
         <MatrixAlertsPanel
           token={token}

@@ -31,6 +31,7 @@ import (
 	publishing "geopress/backend/internal/integration/publisher"
 	"geopress/backend/internal/integration/xiaohongshu"
 	"geopress/backend/internal/matrixalerts"
+	"geopress/backend/internal/matrixanalysis"
 	"geopress/backend/internal/mediaaccountops"
 	"geopress/backend/internal/model"
 	"geopress/backend/internal/service"
@@ -67,6 +68,7 @@ type WorkspaceHandler struct {
 	mediaAccountBulkOperations   []model.MediaAccountBulkOperation
 	mediaAccountAuditLogs        []mediaaccountops.AuditLog
 	matrixAlertStore             matrixalerts.Store
+	matrixAnalysisStore          matrixanalysis.Store
 	publishResults               []model.PublishResultRecord
 	schedules                    []model.PublishSchedule
 	jobs                         []model.PublishJob
@@ -876,6 +878,7 @@ func NewWorkspaceHandlerWithError(db *database.DB, aiConfig *ai.RuntimeConfig) (
 		}
 		h.matrixAlertStore = memoryAlerts
 	}
+	h.matrixAnalysisStore = matrixanalysis.EnsureStore(db, h.matrixAnalysisInputLocked())
 
 	if !h.seedDatabase(context.Background()) {
 		return nil, fmt.Errorf("database seed failed")
@@ -1089,6 +1092,13 @@ func (h *WorkspaceHandler) Register(router gin.IRouter, auth gin.HandlerFunc) {
 	protected.POST("/media-account-matrix/alerts/:alertId/acknowledge", h.AcknowledgeMatrixAlert)
 	protected.POST("/media-account-matrix/alerts/:alertId/assign", h.AssignMatrixAlert)
 	protected.POST("/media-account-matrix/alerts/:alertId/resolve", h.ResolveMatrixAlert)
+	protected.GET("/media-account-matrix/analysis", h.GetMatrixAnalysis)
+	protected.GET("/media-account-matrix/export.csv", h.ExportMatrixAnalysisCSV)
+	protected.GET("/media-account-matrix/report-definitions", h.ListMatrixReportDefinitions)
+	protected.POST("/media-account-matrix/report-definitions", h.CreateMatrixReportDefinition)
+	protected.POST("/media-account-matrix/report-definitions/:definitionId/archive", h.ArchiveMatrixReportDefinition)
+	protected.GET("/media-account-matrix/report-snapshots", h.ListMatrixReportSnapshots)
+	protected.POST("/media-account-matrix/report-definitions/:definitionId/snapshots", h.GenerateMatrixReportSnapshot)
 	protected.GET("/media-account-matrix", h.ListMediaAccountMatrix)
 	protected.GET("/media-account-matrix/publish-workload", h.ListMediaAccountPublishWorkload)
 	protected.GET("/media-account-matrix/:accountId", h.GetMediaAccountMatrixItem)

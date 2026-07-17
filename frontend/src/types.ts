@@ -1557,6 +1557,124 @@ export type MatrixAlertPage = {
   nextCursor?: string;
 };
 
+export type MatrixAnalysisDimension = 'summary' | 'platform' | 'account' | 'group' | 'role' | 'region' | 'owner';
+
+export type MatrixAnalysisCoverage = {
+  sampleCount: number;
+  fresh: number;
+  stale: number;
+  expired: number;
+  missing: number;
+};
+
+export type MatrixAnalysisRate = {
+  basis: string;
+  value?: number;
+  sampleCount: number;
+};
+
+export type MatrixAnalysisAggregate = {
+  key: string;
+  label: string;
+  rank?: number;
+  accountCount: number;
+  publicationCount: number;
+  followerStart?: number;
+  followerEnd?: number;
+  followerDelta?: number;
+  followerSampleCount: number;
+  followerAggregation: 'per_account_endpoint' | 'account_sum' | string;
+  impressionCount?: number;
+  viewCount?: number;
+  likeCount?: number;
+  commentCount?: number;
+  shareCount?: number;
+  favoriteCount?: number;
+  clickCount?: number;
+  engagementRates: MatrixAnalysisRate[];
+  unifiedEngagementRate?: number;
+  coverage: MatrixAnalysisCoverage;
+  confidence: 'high' | 'medium' | 'low' | 'insufficient' | string;
+  comparisonEligible: boolean;
+  comparisonReasons: string[];
+  rankingEligible: boolean;
+  rankingReasons: string[];
+};
+
+export type MatrixExcludedEvidence = {
+  evidenceId: string;
+  platformId: string;
+  mediaAccountId: string;
+  metric: string;
+  observedValue?: number;
+  sourceKey?: string;
+  aggregationMode?: string;
+  basis?: string;
+  reason: string;
+};
+
+export type MatrixAnalysisResult = {
+  workspaceId: string;
+  from: string;
+  to: string;
+  evaluatedAt: string;
+  schemaVersion: number;
+  dimensionBasis: 'assignment_at_metric_time' | string;
+  summary: MatrixAnalysisAggregate;
+  byPlatform: MatrixAnalysisAggregate[];
+  byAccount: MatrixAnalysisAggregate[];
+  byGroup: MatrixAnalysisAggregate[];
+  byRole: MatrixAnalysisAggregate[];
+  byRegion: MatrixAnalysisAggregate[];
+  byOwner: MatrixAnalysisAggregate[];
+  evidenceIds: string[];
+  excludedEvidence: MatrixExcludedEvidence[];
+};
+
+export type MatrixAnalysisQuery = {
+  from: string;
+  to: string;
+  platformId?: string;
+  accountId?: string;
+  group?: string;
+  role?: string;
+  region?: string;
+  ownerId?: string;
+};
+
+export type MatrixReportCadence = 'weekly' | 'monthly' | 'brand';
+
+export type MatrixReportDefinition = {
+  id: string;
+  workspaceId: string;
+  name: string;
+  cadence: MatrixReportCadence;
+  status: 'active' | 'archived';
+  filters: Record<string, string>;
+  version: number;
+  createdByUserId: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type MatrixReportSnapshot = {
+  id: string;
+  workspaceId: string;
+  definitionId: string;
+  definitionVersion: number;
+  idempotencyKey: string;
+  requestHash: string;
+  from: string;
+  to: string;
+  evaluatedAt: string;
+  schemaVersion: number;
+  definitionSnapshot: MatrixReportDefinition;
+  analysisSnapshot: MatrixAnalysisResult;
+  evidenceIds: string[];
+  createdByUserId: string;
+  createdAt: string;
+};
+
 export type PublishBatchTarget = {
   variantId: string;
   mediaAccountId: string;
