@@ -2,12 +2,14 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
+	"geopress/backend/internal/database"
 	"geopress/backend/internal/http/middleware"
 	"geopress/backend/internal/model"
 
@@ -183,6 +185,7 @@ func (h *WorkspaceHandler) CreateMediaAccountSyncJob(c *gin.Context) {
 	}
 
 	now := time.Now().UTC()
+	jobID := fmt.Sprintf("masj_%d", now.UnixNano())
 	h.mu.RLock()
 	account, accountOK := h.mediaAccountByID(workspaceID, accountID)
 	platform, platformOK := h.mediaPlatformByID(account.PlatformID)
@@ -198,14 +201,20 @@ func (h *WorkspaceHandler) CreateMediaAccountSyncJob(c *gin.Context) {
 
 	idempotencyKey := strings.TrimSpace(req.IdempotencyKey)
 	if idempotencyKey == "" {
-		idempotencyKey = fmt.Sprintf("%s:%s:%s", syncType, account.ID, now.Format("200601021504"))
+		// 缺省键只标识本次请求；只有客户端显式提供相同键时才触发幂等复用。
+		idempotencyKey = "request:" + jobID
 	}
 	payload := mergeAnyMaps(nonNilMap(req.RequestPayload), map[string]any{
 		"requestedVia": "tenant_api",
 		"platformType": platform.Type,
 	})
+	if syncType == "content_metrics" && strings.TrimSpace(stringFromAny(payload["publishJobId"])) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "content_metrics requires publishJobId"})
+		return
+	}
+	requestHash := database.MediaAccountSyncRequestHash(syncType, payload)
 	job := model.MediaAccountSyncJob{
-		ID:                fmt.Sprintf("masj_%d", now.UnixNano()),
+		ID:                jobID,
 		WorkspaceID:       workspaceID,
 		MediaAccountID:    account.ID,
 		PlatformID:        account.PlatformID,
@@ -215,27 +224,48 @@ func (h *WorkspaceHandler) CreateMediaAccountSyncJob(c *gin.Context) {
 		RequestedAt:       now,
 		IdempotencyKey:    idempotencyKey,
 		RequestPayload:    payload,
+		RequestHash:       requestHash,
 		ResultSummary: map[string]any{
-			"message": "sync job queued; connector execution is not implemented in this skeleton",
+			"message": "sync job queued",
 		},
-		CreatedAt: now,
-		UpdatedAt: now,
+		MaxAttempts:    database.DefaultMediaAccountSyncMaxAttempts,
+		NextAttemptAt:  &now,
+		AttemptHistory: []model.MediaAccountSyncAttempt{},
+		CreatedAt:      now,
+		UpdatedAt:      now,
 	}
 
 	if h.db != nil && h.db.SQL() != nil {
 		dbCtx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
 		defer cancel()
-		saved, err := h.db.CreateMediaAccountSyncJob(dbCtx, job)
+		result, err := h.db.EnqueueMediaAccountSyncJob(dbCtx, job)
 		if err != nil {
+			if errors.Is(err, database.ErrMediaAccountSyncJobConflict) {
+				c.JSON(http.StatusConflict, gin.H{"error": "idempotency key is already bound to a different sync request"})
+				return
+			}
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "media account sync job was not persisted"})
 			return
 		}
-		// 同步幂等边界只保证同账号同 idempotencyKey 复用同一 job；真实平台抓取由后续 worker/outbox 接管。
-		c.JSON(http.StatusAccepted, saved)
+		c.JSON(http.StatusAccepted, result.Job)
 		return
 	}
 
 	h.mu.Lock()
+	for _, existing := range h.mediaAccountSyncJobs {
+		if existing.WorkspaceID != workspaceID || existing.MediaAccountID != account.ID || existing.IdempotencyKey != idempotencyKey {
+			continue
+		}
+		if existing.RequestHash != requestHash {
+			h.mu.Unlock()
+			c.JSON(http.StatusConflict, gin.H{"error": "idempotency key is already bound to a different sync request"})
+			return
+		}
+		h.mu.Unlock()
+		c.JSON(http.StatusAccepted, existing)
+		return
+	}
+	h.mediaAccountSyncJobs = append(h.mediaAccountSyncJobs, job)
 	h.updateAccountSyncStateLocked(workspaceID, account.ID, job)
 	h.mu.Unlock()
 	c.JSON(http.StatusAccepted, job)

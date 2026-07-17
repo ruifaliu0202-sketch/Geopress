@@ -250,13 +250,12 @@ func (platform *MediaPlatform) EnsureCapabilities() {
 		if platform.ID == "plt_xiaohongshu" || platform.Type == "xiaohongshu" {
 			// 小红书已有浏览器二维码登录和浏览器发布路径，旧管理端请求缺省时也要保留这个能力契约。
 			platform.Capabilities = domain.DefaultXiaohongshuCapabilities()
-			return
+		} else {
+			// 外部平台能力是后续矩阵、采集、发布共用的边界；旧布尔字段只作为兼容输入。
+			platform.Capabilities = domain.LegacyCapabilities(platform.SupportsArticle, platform.SupportsImage, platform.SupportsScheduling, platform.CredentialFields)
 		}
-		// 外部平台能力是后续矩阵、采集、发布共用的边界；旧布尔字段只作为兼容输入。
-		platform.Capabilities = domain.LegacyCapabilities(platform.SupportsArticle, platform.SupportsImage, platform.SupportsScheduling, platform.CredentialFields)
-		return
 	}
-	platform.Capabilities = platform.Capabilities.WithDefaults()
+	platform.Capabilities = domain.EnsureMediaSyncCapabilities(platform.Type, platform.Capabilities)
 }
 
 type MediaAccount struct {
@@ -338,22 +337,41 @@ type ContentMetric struct {
 }
 
 type MediaAccountSyncJob struct {
-	ID                string         `json:"id"`
-	WorkspaceID       string         `json:"workspaceId"`
-	MediaAccountID    string         `json:"mediaAccountId"`
-	PlatformID        string         `json:"platformId"`
-	RequestedByUserID string         `json:"requestedByUserId"`
-	SyncType          string         `json:"syncType"`
-	Status            string         `json:"status"`
-	RequestedAt       time.Time      `json:"requestedAt"`
-	StartedAt         *time.Time     `json:"startedAt,omitempty"`
-	FinishedAt        *time.Time     `json:"finishedAt,omitempty"`
-	IdempotencyKey    string         `json:"idempotencyKey"`
-	RequestPayload    map[string]any `json:"requestPayload"`
-	ResultSummary     map[string]any `json:"resultSummary"`
-	ErrorMessage      string         `json:"errorMessage"`
-	CreatedAt         time.Time      `json:"createdAt"`
-	UpdatedAt         time.Time      `json:"updatedAt"`
+	ID                string                    `json:"id"`
+	WorkspaceID       string                    `json:"workspaceId"`
+	MediaAccountID    string                    `json:"mediaAccountId"`
+	PlatformID        string                    `json:"platformId"`
+	RequestedByUserID string                    `json:"requestedByUserId"`
+	SyncType          string                    `json:"syncType"`
+	Status            string                    `json:"status"`
+	RequestedAt       time.Time                 `json:"requestedAt"`
+	StartedAt         *time.Time                `json:"startedAt,omitempty"`
+	FinishedAt        *time.Time                `json:"finishedAt,omitempty"`
+	IdempotencyKey    string                    `json:"idempotencyKey"`
+	RequestPayload    map[string]any            `json:"requestPayload"`
+	RequestHash       string                    `json:"-"`
+	ResultSummary     map[string]any            `json:"resultSummary"`
+	ErrorMessage      string                    `json:"errorMessage"`
+	AttemptCount      int                       `json:"attemptCount"`
+	MaxAttempts       int                       `json:"maxAttempts"`
+	LastAttemptAt     *time.Time                `json:"lastAttemptAt,omitempty"`
+	NextAttemptAt     *time.Time                `json:"nextAttemptAt,omitempty"`
+	LeaseOwner        string                    `json:"-"`
+	LeaseToken        string                    `json:"-"`
+	LeaseExpiresAt    *time.Time                `json:"-"`
+	LastErrorCode     string                    `json:"lastErrorCode"`
+	AttemptHistory    []MediaAccountSyncAttempt `json:"attemptHistory"`
+	CreatedAt         time.Time                 `json:"createdAt"`
+	UpdatedAt         time.Time                 `json:"updatedAt"`
+}
+
+type MediaAccountSyncAttempt struct {
+	Attempt    int       `json:"attempt"`
+	Status     string    `json:"status"`
+	StartedAt  time.Time `json:"startedAt"`
+	FinishedAt time.Time `json:"finishedAt"`
+	ErrorCode  string    `json:"errorCode,omitempty"`
+	Message    string    `json:"message,omitempty"`
 }
 
 type MediaAccountMatrixItem struct {

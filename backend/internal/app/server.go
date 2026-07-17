@@ -36,6 +36,15 @@ func NewServerWithError(cfg config.Config) (*gin.Engine, error) {
 	if db == nil {
 		return nil, fmt.Errorf("DATABASE_URL is required")
 	}
+	server, _, err := newRouter(cfg, db)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return server, nil
+}
+
+func newRouter(cfg config.Config, db *database.DB) (*gin.Engine, *handler.WorkspaceHandler, error) {
 
 	router := gin.New()
 	router.Use(gin.Logger(), gin.Recovery())
@@ -51,19 +60,19 @@ func NewServerWithError(cfg config.Config) (*gin.Engine, error) {
 		RequestTimeout: cfg.AIRequestTimeout,
 	}
 	if err := systemconfig.SeedAIConfigIfMissing(context.Background(), db, envAIConfig); err != nil {
-		return nil, fmt.Errorf("seed ai config: %w", err)
+		return nil, nil, fmt.Errorf("seed ai config: %w", err)
 	}
 	persistedAIConfig, err := systemconfig.LoadAIConfig(context.Background(), db, envAIConfig)
 	if err != nil {
-		return nil, fmt.Errorf("load ai config: %w", err)
+		return nil, nil, fmt.Errorf("load ai config: %w", err)
 	}
 	aiConfig := ai.NewRuntimeConfig(persistedAIConfig)
 	workspaceHandler, err := handler.NewWorkspaceHandlerWithError(db, aiConfig)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	workspaceHandler.Register(api, middleware.AuthWithDatabase(db))
 	web.Register(router)
 
-	return router, nil
+	return router, workspaceHandler, nil
 }

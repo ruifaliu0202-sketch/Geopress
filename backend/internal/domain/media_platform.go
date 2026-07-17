@@ -147,7 +147,7 @@ func (caps MediaPlatformCapabilities) HasCapability(name ConnectorCapability) bo
 }
 
 func DefaultXiaohongshuCapabilities() MediaPlatformCapabilities {
-	return MediaPlatformCapabilities{
+	caps := MediaPlatformCapabilities{
 		AuthorizationMethods: []AuthorizationMethod{AuthorizationMethodQRLogin},
 		ConnectMethods: []ConnectMethod{
 			{
@@ -158,7 +158,7 @@ func DefaultXiaohongshuCapabilities() MediaPlatformCapabilities {
 				Mode:           ConnectorCapabilityModeBrowser,
 				Recommended:    true,
 				RequiredFields: []string{},
-				Unlocks:        []ConnectorCapability{ConnectorCapabilityAuthorization, ConnectorCapabilityContentPublish},
+				Unlocks:        []ConnectorCapability{ConnectorCapabilityAuthorization, ConnectorCapabilityProfileSync, ConnectorCapabilityMetricIngestion, ConnectorCapabilityContentPublish},
 				Notes:          "不保存动态平台请求头，失败时保留人工发布确认路径。",
 			},
 			{
@@ -187,7 +187,7 @@ func DefaultXiaohongshuCapabilities() MediaPlatformCapabilities {
 				Mode:           ConnectorCapabilityModeManual,
 				Enabled:        false,
 				ManualFallback: true,
-				Notes:          "首轮仅声明边界，后续账号矩阵模块实现资料同步。",
+				Notes:          "通过已登录浏览器采集账号资料。",
 			},
 			{
 				Name:           ConnectorCapabilityContentPublish,
@@ -201,7 +201,7 @@ func DefaultXiaohongshuCapabilities() MediaPlatformCapabilities {
 				Mode:           ConnectorCapabilityModeManual,
 				Enabled:        false,
 				ManualFallback: true,
-				Notes:          "未接入稳定合规的数据采集能力前，不默认抓取指标。",
+				Notes:          "通过已登录浏览器采集账号矩阵指标。",
 			},
 			{
 				Name:           ConnectorCapabilityCommentIngestion,
@@ -212,7 +212,62 @@ func DefaultXiaohongshuCapabilities() MediaPlatformCapabilities {
 			},
 		},
 		RateLimits: map[string]ConnectorRateLimit{},
-	}.WithDefaults()
+	}
+	return EnsureMediaSyncCapabilities("xiaohongshu", caps)
+}
+
+// EnsureMediaSyncCapabilities aligns persisted platform contracts with the collectors that are actually shipped.
+func EnsureMediaSyncCapabilities(platformType string, caps MediaPlatformCapabilities) MediaPlatformCapabilities {
+	targets := map[ConnectorCapability]bool{}
+	switch platformType {
+	case "xiaohongshu", "toutiao":
+		targets[ConnectorCapabilityProfileSync] = true
+		targets[ConnectorCapabilityMetricIngestion] = true
+	case "sohu":
+		targets[ConnectorCapabilityProfileSync] = true
+	}
+	if len(targets) == 0 {
+		return caps.WithDefaults()
+	}
+	seen := map[ConnectorCapability]bool{}
+	for index := range caps.Capabilities {
+		item := &caps.Capabilities[index]
+		if !targets[item.Name] {
+			continue
+		}
+		item.Enabled = true
+		item.Mode = ConnectorCapabilityModeBrowser
+		item.ManualFallback = true
+		seen[item.Name] = true
+	}
+	for name := range targets {
+		if seen[name] {
+			continue
+		}
+		caps.Capabilities = append(caps.Capabilities, ConnectorCapabilityContract{
+			Name: name, Mode: ConnectorCapabilityModeBrowser, Enabled: true, ManualFallback: true,
+			Notes: "由已登录浏览器采集账号矩阵数据。",
+		})
+	}
+	for index := range caps.ConnectMethods {
+		method := &caps.ConnectMethods[index]
+		if method.Mode != ConnectorCapabilityModeBrowser {
+			continue
+		}
+		method.Unlocks = uniqueConnectorCapabilities(append(method.Unlocks, MediaSyncUnlocks(platformType)...))
+	}
+	return caps.WithDefaults()
+}
+
+func MediaSyncUnlocks(platformType string) []ConnectorCapability {
+	switch platformType {
+	case "xiaohongshu", "toutiao":
+		return []ConnectorCapability{ConnectorCapabilityProfileSync, ConnectorCapabilityMetricIngestion}
+	case "sohu":
+		return []ConnectorCapability{ConnectorCapabilityProfileSync}
+	default:
+		return []ConnectorCapability{}
+	}
 }
 
 func LegacyCapabilities(supportsArticle, supportsImage, supportsScheduling bool, credentialFields []string) MediaPlatformCapabilities {

@@ -15,6 +15,7 @@ import (
 	"geopress/backend/internal/database"
 	"geopress/backend/internal/integration/browseridentity"
 	"geopress/backend/internal/integration/xiaohongshu"
+	"geopress/backend/internal/mediasync"
 	"geopress/backend/internal/model"
 )
 
@@ -157,77 +158,8 @@ func main() {
 }
 
 func buildSyncResult(account model.MediaAccount, result xiaohongshu.AccountMetadataCollectResult, profileDir string, requestedAt time.Time) (model.MediaAccount, model.MediaAccountMetricSnapshot) {
-	capturedAt := result.CapturedAt
-	if capturedAt.IsZero() {
-		capturedAt = time.Now().UTC()
-	}
-	metadata := cloneAnyMap(account.MatrixMetadata)
-	metadata["platformMetadata"] = map[string]any{
-		"displayName":      result.Metadata.DisplayName,
-		"redAccountId":     result.Metadata.RedAccountID,
-		"avatarUrl":        result.Metadata.AvatarURL,
-		"accountStatusAlt": result.Metadata.AccountStatusAlt,
-		"profileBaseText":  result.Metadata.ProfileBaseText,
-		"accountCardText":  result.Metadata.AccountCardText,
-		"source":           result.DataSource,
-		"pageUrl":          result.PageURL,
-		"profileDir":       profileDir,
-		"capturedAt":       capturedAt,
-	}
-	metadata["lastMetadataSync"] = map[string]any{
-		"source":      result.DataSource,
-		"status":      result.Status,
-		"capturedAt":  capturedAt,
-		"requestedAt": requestedAt,
-	}
-
-	account.Name = firstNonEmpty(result.Metadata.DisplayName, account.Name)
-	account.ExternalID = firstNonEmpty(result.Metadata.RedAccountID, account.ExternalID)
-	account.Status = "connected"
-	account.HealthStatus = "healthy"
-	account.HealthNotes = ""
-	account.SyncEnabled = true
-	account.LastProfileSyncedAt = &capturedAt
-	account.LastMetricsSyncedAt = &capturedAt
-	account.LastCheckedAt = capturedAt
-	account.MatrixMetadata = metadata
-	account.LastSyncStatus = "completed"
-	account.LastSyncMessage = "xiaohongshu metadata sync completed"
-
-	rawMetrics := map[string]any{
-		"accountStats":           result.Metadata.AccountStats,
-		"overviewMetrics":        result.Metadata.OverviewMetrics,
-		"likedAndFavoritedCount": result.Metadata.LikedAndFavoritedCount,
-		"collectorStatus":        result.Status,
-		"collectorSelectors":     result.Selectors,
-		"rawRedAccountText":      result.Metadata.RawRedAccountText,
-	}
-	profile := map[string]any{
-		"displayName":      result.Metadata.DisplayName,
-		"redAccountId":     result.Metadata.RedAccountID,
-		"avatarUrl":        result.Metadata.AvatarURL,
-		"accountStatusAlt": result.Metadata.AccountStatusAlt,
-		"pageUrl":          result.PageURL,
-	}
-
-	snapshot := model.MediaAccountMetricSnapshot{
-		ID:                 fmt.Sprintf("mams_xhs_%s_%d", account.ID, capturedAt.UnixNano()),
-		WorkspaceID:        account.WorkspaceID,
-		MediaAccountID:     account.ID,
-		PlatformID:         account.PlatformID,
-		Source:             "browser_visible_dom",
-		CapturedAt:         capturedAt,
-		FollowerCount:      result.Metadata.FollowerCount,
-		FollowingCount:     result.Metadata.FollowingCount,
-		TotalLikeCount:     result.Metadata.LikedAndFavoritedCount,
-		TotalFavoriteCount: 0,
-		RawMetrics:         rawMetrics,
-		Profile:            profile,
-		AudienceSignals:    map[string]any{},
-		FreshnessStatus:    "fresh",
-		CreatedAt:          capturedAt,
-	}
-	return account, snapshot
+	observation := mediasync.MapXiaohongshuAccount(account, result, profileDir, requestedAt)
+	return mediasync.ApplyAccountPatch(account, observation.Patch), *observation.Snapshot
 }
 
 func cloneAnyMap(value map[string]any) map[string]any {

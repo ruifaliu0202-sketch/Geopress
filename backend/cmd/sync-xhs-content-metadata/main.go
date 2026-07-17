@@ -15,6 +15,7 @@ import (
 	"geopress/backend/internal/database"
 	"geopress/backend/internal/integration/browseridentity"
 	"geopress/backend/internal/integration/xiaohongshu"
+	"geopress/backend/internal/mediasync"
 	"geopress/backend/internal/model"
 	"geopress/backend/internal/service"
 )
@@ -164,19 +165,7 @@ func main() {
 	finishedAt := time.Now().UTC()
 	job.FinishedAt = &finishedAt
 	job.UpdatedAt = finishedAt
-	riskSignals := service.PublishRiskSignals{
-		Platform:        xiaohongshu.PlatformType,
-		CollectorStatus: result.Status,
-		EvidenceSource:  "xiaohongshu_content_metadata_sync",
-		ObservedAt:      finishedAt,
-		BrowserRuntime:  mapFromAny(result.Diagnostics["browserRuntime"]),
-	}
-	if result.Metadata != nil {
-		riskSignals.ContentStatus = result.Metadata.Status
-		riskSignals.StatusText = result.Metadata.StatusText
-		riskSignals.ContentVisible = result.Metadata.ExternalContentID != ""
-	}
-	riskObservation := service.EvaluatePublishRisk(riskSignals)
+	riskObservation := mediasync.XHSPublishRisk(result, finishedAt)
 	publishJob = service.ApplyPublishRiskToJob(publishJob, riskObservation)
 	updatedAccount, accountRestricted := service.ApplyPublishRiskToAccount(item.Account, publishJob.ID, riskObservation)
 	var restrictedAccount *model.MediaAccount
@@ -246,95 +235,11 @@ func main() {
 }
 
 func buildContentMetric(account model.MediaAccount, platform model.MediaPlatform, content model.Content, publishJob model.PublishJob, result xiaohongshu.ContentMetadataCollectResult, requestedAt time.Time) model.ContentMetric {
-	capturedAt := result.CapturedAt
-	if result.Metadata != nil && !result.Metadata.CapturedAt.IsZero() {
-		capturedAt = result.Metadata.CapturedAt
-	}
-	if capturedAt.IsZero() {
-		capturedAt = time.Now().UTC()
-	}
-	metadata := result.Metadata
-	metricDate := capturedAt.Format("2006-01-02")
-	externalID := firstNonEmpty(metadata.ExternalContentID, result.ExternalContentID)
-	externalURL := firstNonEmpty(metadata.ExternalURL, result.ExternalURL, publishJob.ExternalURL)
-	values := metadata.Metrics
-
-	return model.ContentMetric{
-		ID:                fmt.Sprintf("cm_xhs_%s_%s", externalID, metricDate),
-		WorkspaceID:       account.WorkspaceID,
-		ContentID:         content.ID,
-		PublishJobID:      publishJob.ID,
-		MediaAccountID:    account.ID,
-		PlatformID:        platform.ID,
-		ExternalContentID: externalID,
-		ExternalURL:       externalURL,
-		MetricDate:        metricDate,
-		CapturedAt:        capturedAt,
-		ImpressionCount:   values.ImpressionCount,
-		ViewCount:         values.ViewCount,
-		LikeCount:         values.LikeCount,
-		CommentCount:      values.CommentCount,
-		ShareCount:        values.ShareCount,
-		FavoriteCount:     values.FavoriteCount,
-		ClickCount:        values.ClickCount,
-		EngagementRate:    values.EngagementRate,
-		AttributionMetadata: map[string]any{
-			"platform":          xiaohongshu.PlatformType,
-			"source":            result.DataSource,
-			"collectorStatus":   result.Status,
-			"confidence":        metadata.Confidence,
-			"matchStrategy":     metadata.MatchStrategy,
-			"matchScore":        metadata.MatchScore,
-			"matchKeyword":      metadata.MatchKeyword,
-			"sourceUrl":         metadata.SourceURL,
-			"title":             metadata.Title,
-			"publishedAt":       metadata.PublishedAt,
-			"requestedAt":       requestedAt,
-			"publishJobStatus":  publishJob.Status,
-			"attributionSource": "xiaohongshu_content_metadata_sync",
-		},
-		RawMetrics: map[string]any{
-			"collector": map[string]any{
-				"status":            result.Status,
-				"dataSource":        result.DataSource,
-				"pageUrl":           result.PageURL,
-				"externalContentId": result.ExternalContentID,
-				"capturedAt":        result.CapturedAt,
-			},
-			"rawMetrics":  metadata.RawMetrics,
-			"status":      metadata.Status,
-			"statusText":  metadata.StatusText,
-			"diagnostics": result.Diagnostics,
-		},
-		CreatedAt: capturedAt,
-	}
+	return mediasync.MapXiaohongshuContent(account, platform, content, publishJob, result, requestedAt).Metric
 }
-
 func syncSummaryFromResult(result xiaohongshu.ContentMetadataCollectResult, metricID string) map[string]any {
-	summary := map[string]any{
-		"status":            result.Status,
-		"externalContentId": result.ExternalContentID,
-		"externalUrl":       result.ExternalURL,
-		"capturedAt":        result.CapturedAt,
-		"dataSource":        result.DataSource,
-		"pageUrl":           result.PageURL,
-		"metricId":          metricID,
-	}
-	if result.Metadata != nil {
-		summary["viewCount"] = result.Metadata.Metrics.ViewCount
-		summary["likeCount"] = result.Metadata.Metrics.LikeCount
-		summary["commentCount"] = result.Metadata.Metrics.CommentCount
-		summary["shareCount"] = result.Metadata.Metrics.ShareCount
-		summary["favoriteCount"] = result.Metadata.Metrics.FavoriteCount
-		summary["confidence"] = result.Metadata.Confidence
-		summary["matchStrategy"] = result.Metadata.MatchStrategy
-	}
-	if diagnosticError := errorFromDiagnostics(result.Diagnostics); diagnosticError != "" {
-		summary["diagnosticError"] = diagnosticError
-	}
-	return summary
+	return mediasync.XHSContentSummary(result, metricID)
 }
-
 func errorFromDiagnostics(value map[string]any) string {
 	if value == nil {
 		return ""

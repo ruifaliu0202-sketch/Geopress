@@ -819,6 +819,19 @@ export type MediaAccountSyncJob = {
   requestPayload: Record<string, unknown>;
   resultSummary: Record<string, unknown>;
   errorMessage: string;
+  attemptCount: number;
+  maxAttempts: number;
+  lastAttemptAt?: string;
+  nextAttemptAt?: string;
+  lastErrorCode: string;
+  attemptHistory: Array<{
+    attempt: number;
+    status: string;
+    startedAt: string;
+    finishedAt: string;
+    errorCode?: string;
+    message?: string;
+  }>;
   createdAt: string;
   updatedAt: string;
 };
