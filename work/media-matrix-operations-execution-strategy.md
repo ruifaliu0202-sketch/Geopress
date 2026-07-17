@@ -26,6 +26,15 @@ The root agent owns the approved plan, canonical progress ledger, worktree creat
 - T10 owns migration `0041` for commercial metric events.
 - T11 owns migration `0042` for watchlists and intelligence observations.
 
+## P1 Integration Gates
+
+- T04 must introduce workspace-role mutation guards and normalized account assignment history with `effective_from` / `effective_to`. T07 must join metrics to the assignment effective at the metric time; if only current assignments are available, responses must declare `dimensionBasis=current_assignment_at_evaluated_at`.
+- T04 bulk authorization remains out of scope. Credential, QR, SMS, and browser-profile binding stay single-account workflows; bulk sync requests reuse T02 enqueue/idempotency semantics.
+- T05 owns only matrix publish workload reads and shared UI orchestration. Prepare, run/retry, manual confirmation, and package validation remain Publish-owned APIs. Manual confirmation must be state-guarded and idempotent before Matrix exposes it.
+- T06 treats unsupported, never-collected, and semantically unavailable metrics as indeterminate rather than unhealthy. Account health signals must preserve an active publish-risk restriction across unrelated profile syncs.
+- T07 derives deltas only from comparable observed endpoints, selects one latest cumulative content point per publication before aggregation, keeps exposure and view separate, and never averages engagement rates with different bases.
+- Matrix CSV export uses structured encoding, prevents spreadsheet formula injection, and excludes credentials, sessions, dynamic headers, and full raw evidence.
+
 Parallel growth branches must place feature-specific Go models, repositories, handlers, frontend API/types, and UI under focused files or packages. Central router, workspace snapshot, navigation, and matrix registry edits must remain minimal so the root can integrate them deliberately.
 
 ## Acceptance
