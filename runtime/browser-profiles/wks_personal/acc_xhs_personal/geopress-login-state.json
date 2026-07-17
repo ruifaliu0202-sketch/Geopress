@@ -1,0 +1,35 @@
+{
+  "sessionId": "xiaohongshu_login_1783736062763354837",
+  "loginUrl": "https://creator.xiaohongshu.com/login",
+  "pageUrl": "https://creator.xiaohongshu.com/new/home",
+  "profileDir": "/home/ruifa/Project/Geopress/runtime/browser-profiles/wks_personal/acc_xhs_personal",
+  "loggedIn": true,
+  "lastCheckedAt": "2026-07-11T02:18:52.599Z",
+  "rawStatus": {
+    "loggedIn": true,
+    "pageUrl": "https://creator.xiaohongshu.com/new/home",
+    "title": "小红书创作服务平台",
+    "cookieNames": [
+      "a1",
+      "access-token-creator.xiaohongshu.com",
+      "acw_tc",
+      "customer-sso-sid",
+      "customerClientId",
+      "ets",
+      "galaxy.creator.beaker.session.id",
+      "galaxy_creator_session_id",
+      "gid",
+      "loadts",
+      "sec_poison_id",
+      "webBuild",
+      "webId",
+      "websectiga",
+      "x-user-id-creator.xiaohongshu.com",
+      "xsecappid"
+    ],
+    "bodyText": "",
+    "reason": "login_cookie_present"
+  },
+  "completedAt": "2026-07-11T02:18:52.600Z",
+  "stateFile": "/home/ruifa/Project/Geopress/runtime/browser-profiles/wks_personal/acc_xhs_personal/geopress-login-state.json"
+}
