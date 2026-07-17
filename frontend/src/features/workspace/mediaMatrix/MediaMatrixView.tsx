@@ -57,6 +57,7 @@ import { MatrixMetricFilters } from './MatrixMetricFilters';
 import { MatrixAlertsPanel } from './MatrixAlertsPanel';
 import { MatrixAnalyticsPanel } from './MatrixAnalyticsPanel';
 import { PublishWorkloadPanel } from './PublishWorkloadPanel';
+import { EngagementInboxPanel } from './engagement';
 import { historyFromDate, selectContentSyncTarget } from './viewModel';
 
 export type MediaMatrixViewProps = {
@@ -1500,6 +1501,15 @@ export function MediaMatrixView({
             setPublishWorkloadAccountId(accountId);
             requestAnimationFrame(() => document.getElementById('matrix-publish-workload')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
           }}
+        />
+      </Section>
+      <Section title="互动收件箱">
+        <EngagementInboxPanel
+          token={token}
+          workspaceId={workspaceId}
+          currentUserId={data.user.id}
+          accounts={data.mediaAccounts}
+          platforms={data.mediaPlatforms}
         />
       </Section>
       <Box id="matrix-publish-workload" sx={{ scrollMarginTop: 88 }}>
