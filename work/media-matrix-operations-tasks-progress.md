@@ -13,3 +13,11 @@
 | T09 | completed | growth-engagement-agent | `plan/media-matrix-engagement` / `/home/ruifa/Project/Geopress-matrix-engagement` | `16bd7f6` | `go test ./...`; `go vet ./...`; frontend lint/build; integrated `npm run test:matrix-model` (20/20); `git diff --check` | Explicit operator-driven interaction/form/link derivation, immutable source-event replay and lineage, encrypted raw contacts with masked fallback, guarded stage graph, owner assignment, follow-up audit trail, and conversion evidence UI accepted. PostgreSQL integration is conditional on `GEOPRESS_TEST_DATABASE_URL`. |
 | T10 | completed | growth-commercial-agent | `plan/media-matrix-commercial` / `/home/ruifa/Project/Geopress-matrix-commercial` | `2d5d46c` | `go test ./...`; `go vet ./...`; fresh PostgreSQL full migration + integration test; frontend lint/build; `npm run test:matrix-model` (13/13); `git diff --check` | Exact-money append-only ledger, corrections, lineage/allocation, creator settlement evidence, complete-window per-currency summaries, confidence-gated ROI, guarded APIs, and Matrix commercial UI accepted. |
 | T11 | completed | growth-intelligence-agent | `plan/media-matrix-intelligence` / `/home/ruifa/Project/Geopress-matrix-intelligence` | `63dac03` | `go test ./...`; `go vet ./...`; frontend lint/build; `npm run test:matrix-model` (12/12); `git diff --check` | Separate watchlist/target/run/observation/insight domain, sanitized imports, immutable evidence, strict comparability reasons, stable insight-ID handoff, and Matrix opportunity UI accepted. PostgreSQL integration is conditional on `GEOPRESS_TEST_DATABASE_URL`. |
+
+## Final integration
+
+- Root merge: `d443b4f`; PostgreSQL boundary hardening: `6efabb8`.
+- Backend: `go test ./...`; `go vet ./...`.
+- Frontend: `npm run test:matrix-model` (20/20); `npm run lint`; `npm run build`.
+- PostgreSQL: applied the complete 43-file migration chain through `0042`, then passed fresh-database tests for `database`, `engagement`, `leads`, `matrixalerts`, `matrixanalysis`, `matrixcommercial`, and `matrixintelligence`.
+- Repository: `git diff --check`; all plan-owned worktrees and branches removed after integration.
