@@ -57,6 +57,7 @@ import { MatrixMetricFilters } from './MatrixMetricFilters';
 import { MatrixAlertsPanel } from './MatrixAlertsPanel';
 import { MatrixAnalyticsPanel } from './MatrixAnalyticsPanel';
 import { PublishWorkloadPanel } from './PublishWorkloadPanel';
+import { MatrixCommercialPanel } from './commercial';
 import { historyFromDate, selectContentSyncTarget } from './viewModel';
 
 export type MediaMatrixViewProps = {
@@ -1489,6 +1490,9 @@ export function MediaMatrixView({
           accounts={data.mediaAccounts}
           platforms={data.mediaPlatforms}
         />
+      </Section>
+      <Section title="商业表现与 ROI">
+        <MatrixCommercialPanel token={token} workspaceId={workspaceId} currentUserId={data.user.id} accounts={data.mediaAccounts} />
       </Section>
       <Section title="账号健康告警">
         <MatrixAlertsPanel

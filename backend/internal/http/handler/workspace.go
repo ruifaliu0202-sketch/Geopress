@@ -32,6 +32,7 @@ import (
 	"geopress/backend/internal/integration/xiaohongshu"
 	"geopress/backend/internal/matrixalerts"
 	"geopress/backend/internal/matrixanalysis"
+	"geopress/backend/internal/matrixcommercial"
 	"geopress/backend/internal/mediaaccountops"
 	"geopress/backend/internal/model"
 	"geopress/backend/internal/service"
@@ -69,6 +70,7 @@ type WorkspaceHandler struct {
 	mediaAccountAuditLogs        []mediaaccountops.AuditLog
 	matrixAlertStore             matrixalerts.Store
 	matrixAnalysisStore          matrixanalysis.Store
+	matrixCommercialStore        matrixcommercial.Store
 	publishResults               []model.PublishResultRecord
 	schedules                    []model.PublishSchedule
 	jobs                         []model.PublishJob
@@ -879,6 +881,7 @@ func NewWorkspaceHandlerWithError(db *database.DB, aiConfig *ai.RuntimeConfig) (
 		h.matrixAlertStore = memoryAlerts
 	}
 	h.matrixAnalysisStore = matrixanalysis.EnsureStore(db, h.matrixAnalysisInputLocked())
+	h.matrixCommercialStore = matrixcommercial.EnsureStore(db, h.matrixCommercialInput())
 
 	if !h.seedDatabase(context.Background()) {
 		return nil, fmt.Errorf("database seed failed")
@@ -1099,6 +1102,12 @@ func (h *WorkspaceHandler) Register(router gin.IRouter, auth gin.HandlerFunc) {
 	protected.POST("/media-account-matrix/report-definitions/:definitionId/archive", h.ArchiveMatrixReportDefinition)
 	protected.GET("/media-account-matrix/report-snapshots", h.ListMatrixReportSnapshots)
 	protected.POST("/media-account-matrix/report-definitions/:definitionId/snapshots", h.GenerateMatrixReportSnapshot)
+	protected.GET("/media-account-matrix/commercial/events", h.ListMatrixCommercialEvents)
+	protected.POST("/media-account-matrix/commercial/events", h.CreateMatrixCommercialEvent)
+	protected.POST("/media-account-matrix/commercial/events/:eventId/reversals", h.ReverseMatrixCommercialEvent)
+	protected.POST("/media-account-matrix/commercial/imports", h.ImportMatrixCommercialEvents)
+	protected.GET("/media-account-matrix/commercial/summary", h.GetMatrixCommercialSummary)
+	protected.GET("/media-account-matrix/commercial/creator-evidence", h.ListMatrixCreatorCommercialEvidence)
 	protected.GET("/media-account-matrix", h.ListMediaAccountMatrix)
 	protected.GET("/media-account-matrix/publish-workload", h.ListMediaAccountPublishWorkload)
 	protected.GET("/media-account-matrix/:accountId", h.GetMediaAccountMatrixItem)
