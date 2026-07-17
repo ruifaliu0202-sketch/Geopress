@@ -107,6 +107,7 @@ func scanMediaPlatform(scanner mediaPlatformScanner) (model.MediaPlatform, error
 	}
 	item.CredentialFields = decodeStringSlice(credentialFields)
 	item.Capabilities = decodeMediaPlatformCapabilities(capabilities, item.SupportsArticle, item.SupportsImage, item.SupportsScheduling, item.CredentialFields)
+	item.EnsureCapabilities()
 	return item, nil
 }
 

@@ -16,6 +16,7 @@ import (
 	"geopress/backend/internal/integration/browseridentity"
 	"geopress/backend/internal/integration/browserplatform"
 	"geopress/backend/internal/integration/toutiao"
+	"geopress/backend/internal/mediasync"
 	"geopress/backend/internal/model"
 )
 
@@ -120,7 +121,7 @@ func main() {
 			"loginState":  result.LoginState,
 			"diagnostics": result.Diagnostics,
 		}
-		if _, saveErr := db.CreateMediaAccountSyncJob(ctx, job); saveErr != nil {
+		if saveErr := db.SaveMediaAccountSyncTerminalResult(ctx, job); saveErr != nil {
 			log.Fatalf("collector failed (%v), and sync job save failed: %v", collectErr, saveErr)
 		}
 		log.Fatalf("collect toutiao metadata: %v", collectErr)
@@ -164,87 +165,8 @@ func main() {
 }
 
 func buildSyncResult(account model.MediaAccount, result toutiao.AccountMetadataCollectResult, profileDir string, requestedAt time.Time) (model.MediaAccount, model.MediaAccountMetricSnapshot) {
-	capturedAt := result.CapturedAt
-	if capturedAt.IsZero() {
-		capturedAt = time.Now().UTC()
-	}
-	metadata := cloneAnyMap(account.MatrixMetadata)
-	metadata["platformMetadata"] = map[string]any{
-		"displayName":        result.Metadata.DisplayName,
-		"userId":             result.Metadata.UserID,
-		"mediaId":            result.Metadata.MediaID,
-		"avatarUrl":          result.Metadata.AvatarURL,
-		"profileUrl":         result.Metadata.ProfileURL,
-		"isCreator":          result.Metadata.IsCreator,
-		"authType":           result.Metadata.AuthType,
-		"followerCount":      result.Metadata.FollowerCount,
-		"contentCount":       result.Metadata.ContentCount,
-		"totalReadPlayCount": result.Metadata.TotalReadPlayCount,
-		"source":             result.DataSource,
-		"pageUrl":            result.PageURL,
-		"profileDir":         profileDir,
-		"capturedAt":         capturedAt,
-	}
-	metadata["lastMetadataSync"] = map[string]any{
-		"source":      result.DataSource,
-		"status":      result.Status,
-		"capturedAt":  capturedAt,
-		"requestedAt": requestedAt,
-	}
-
-	account.Name = firstNonEmpty(result.Metadata.DisplayName, account.Name)
-	account.ExternalID = firstNonEmpty(result.Metadata.UserID, result.Metadata.MediaID, account.ExternalID)
-	account.Status = "connected"
-	account.HealthStatus = "healthy"
-	account.HealthNotes = ""
-	account.SyncEnabled = true
-	account.LastProfileSyncedAt = &capturedAt
-	account.LastMetricsSyncedAt = &capturedAt
-	account.LastCheckedAt = capturedAt
-	account.MatrixMetadata = metadata
-	account.LastSyncStatus = "completed"
-	account.LastSyncMessage = "toutiao metadata sync completed"
-
-	rawMetrics := map[string]any{
-		"userInfo":           result.Metadata.UserInfo,
-		"homeStatistic":      result.Metadata.HomeStatistic,
-		"worksSummary":       result.Metadata.WorksSummary,
-		"worksListSummary":   result.Metadata.WorksListSummary,
-		"visibleMetrics":     result.Metadata.VisibleMetrics,
-		"collectorStatus":    result.Status,
-		"collectorSelectors": result.Selectors,
-		"diagnostics":        result.Diagnostics,
-	}
-	profile := map[string]any{
-		"displayName": result.Metadata.DisplayName,
-		"userId":      result.Metadata.UserID,
-		"mediaId":     result.Metadata.MediaID,
-		"avatarUrl":   result.Metadata.AvatarURL,
-		"profileUrl":  result.Metadata.ProfileURL,
-		"pageUrl":     result.PageURL,
-	}
-
-	snapshot := model.MediaAccountMetricSnapshot{
-		ID:                 fmt.Sprintf("mams_toutiao_%s_%d", account.ID, capturedAt.UnixNano()),
-		WorkspaceID:        account.WorkspaceID,
-		MediaAccountID:     account.ID,
-		PlatformID:         account.PlatformID,
-		Source:             "browser_context_request",
-		CapturedAt:         capturedAt,
-		FollowerCount:      result.Metadata.FollowerCount,
-		FollowingCount:     0,
-		ContentCount:       result.Metadata.ContentCount,
-		TotalLikeCount:     0,
-		TotalFavoriteCount: 0,
-		TotalCommentCount:  0,
-		TotalShareCount:    0,
-		AudienceSignals:    map[string]any{},
-		Profile:            profile,
-		RawMetrics:         rawMetrics,
-		FreshnessStatus:    "fresh",
-		CreatedAt:          capturedAt,
-	}
-	return account, snapshot
+	observation := mediasync.MapToutiaoAccount(account, result, profileDir, requestedAt)
+	return mediasync.ApplyAccountPatch(account, observation.Patch), *observation.Snapshot
 }
 
 func cloneAnyMap(value map[string]any) map[string]any {

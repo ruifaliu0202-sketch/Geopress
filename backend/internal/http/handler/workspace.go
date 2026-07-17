@@ -59,6 +59,8 @@ type WorkspaceHandler struct {
 	contents                     []model.Content
 	contentVariants              []model.ContentVariant
 	contentMetrics               []model.ContentMetric
+	mediaAccountMetricSnapshots  []model.MediaAccountMetricSnapshot
+	mediaAccountSyncJobs         []model.MediaAccountSyncJob
 	publishResults               []model.PublishResultRecord
 	schedules                    []model.PublishSchedule
 	jobs                         []model.PublishJob
@@ -120,6 +122,8 @@ type WorkspaceHandler struct {
 	knowledgeAssetAIQueue        chan knowledgeAssetAIEnhancementJob
 	knowledgeAssetAIWorkerCancel context.CancelFunc
 	publishScheduleWorkerCancel  context.CancelFunc
+	workerWG                     sync.WaitGroup
+	stopWorkersOnce              sync.Once
 }
 
 type loginRequest struct {
@@ -884,6 +888,26 @@ func NewWorkspaceHandlerWithError(db *database.DB, aiConfig *ai.RuntimeConfig) (
 	return h, nil
 }
 
+func (h *WorkspaceHandler) StopWorkers() {
+	if h == nil {
+		return
+	}
+	h.stopWorkersOnce.Do(func() {
+		if h.knowledgeAssetAIWorkerCancel != nil {
+			h.knowledgeAssetAIWorkerCancel()
+		}
+		if h.publishScheduleWorkerCancel != nil {
+			h.publishScheduleWorkerCancel()
+		}
+		h.contentGenerationRunMu.Lock()
+		for _, cancel := range h.contentGenerationRunCancels {
+			cancel()
+		}
+		h.contentGenerationRunMu.Unlock()
+		h.workerWG.Wait()
+	})
+}
+
 func defaultMediaPlatforms() []model.MediaPlatform {
 	return []model.MediaPlatform{
 		{
@@ -924,7 +948,7 @@ func defaultBrowserArticlePlatform(id string, name string, platformType string) 
 					Mode:           domain.ConnectorCapabilityModeBrowser,
 					Recommended:    true,
 					RequiredFields: []string{},
-					Unlocks:        []domain.ConnectorCapability{domain.ConnectorCapabilityAuthorization, domain.ConnectorCapabilityContentPublish},
+					Unlocks:        append([]domain.ConnectorCapability{domain.ConnectorCapabilityAuthorization, domain.ConnectorCapabilityContentPublish}, domain.MediaSyncUnlocks(platformType)...),
 					Notes:          "适合需要自动发布和账号资料同步的官方账号。",
 				},
 				{
@@ -976,7 +1000,7 @@ func defaultPhoneSMSBrowserArticlePlatform(id string, name string, platformType 
 			Mode:           domain.ConnectorCapabilityModeBrowser,
 			Recommended:    true,
 			RequiredFields: []string{"phoneNumber"},
-			Unlocks:        []domain.ConnectorCapability{domain.ConnectorCapabilityAuthorization, domain.ConnectorCapabilityContentPublish},
+			Unlocks:        append([]domain.ConnectorCapability{domain.ConnectorCapabilityAuthorization, domain.ConnectorCapabilityContentPublish}, domain.MediaSyncUnlocks(platformType)...),
 			Notes:          "验证码只用于本次登录流程，不作为长期凭证保存。",
 		},
 		{
@@ -4218,7 +4242,9 @@ func (h *WorkspaceHandler) startPublishScheduleWorker() {
 	}
 	workerCtx, cancel := context.WithCancel(context.Background())
 	h.publishScheduleWorkerCancel = cancel
+	h.workerWG.Add(1)
 	go func() {
+		defer h.workerWG.Done()
 		ticker := time.NewTicker(publishSchedulePollInterval)
 		defer ticker.Stop()
 		for {

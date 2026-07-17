@@ -674,6 +674,7 @@ export type MediaAccountMetricSnapshot = {
   rawMetrics: Record<string, unknown>;
   freshnessStatus: string;
   createdAt: string;
+  normalizedMetrics?: NormalizedAccountMetrics;
 };
 
 export type ContentMetric = {
@@ -698,6 +699,65 @@ export type ContentMetric = {
   attributionMetadata: Record<string, unknown>;
   rawMetrics: Record<string, unknown>;
   createdAt: string;
+  normalizedMetrics?: NormalizedContentMetrics;
+};
+
+export type NormalizedMetricStatus = 'observed' | 'derived' | 'unavailable';
+export type MetricAggregationMode = 'lifetime_cumulative' | 'rolling_window' | 'period_delta' | 'point_in_time' | 'unknown';
+export type EngagementRateBasis = 'view' | 'impression' | 'platform_reported' | 'unknown';
+
+export type NormalizedMetricValue = {
+  value: number | null;
+  status: NormalizedMetricStatus;
+  reason?: string;
+  sourceKey?: string;
+  aggregationMode: MetricAggregationMode;
+  basis?: EngagementRateBasis;
+};
+
+export type NormalizedAccountMetrics = {
+  followerCount: NormalizedMetricValue;
+  followingCount: NormalizedMetricValue;
+  contentCount: NormalizedMetricValue;
+  totalLikeCount: NormalizedMetricValue;
+  totalFavoriteCount: NormalizedMetricValue;
+  totalCommentCount: NormalizedMetricValue;
+  totalShareCount: NormalizedMetricValue;
+  likedAndFavoritedCount: NormalizedMetricValue;
+  engagementRate: NormalizedMetricValue;
+};
+
+export type NormalizedContentMetrics = {
+  impressionCount: NormalizedMetricValue;
+  viewCount: NormalizedMetricValue;
+  likeCount: NormalizedMetricValue;
+  commentCount: NormalizedMetricValue;
+  shareCount: NormalizedMetricValue;
+  favoriteCount: NormalizedMetricValue;
+  clickCount: NormalizedMetricValue;
+  engagementCount: NormalizedMetricValue;
+  engagementCompleteness: 'complete' | 'partial';
+  engagementRate: NormalizedMetricValue;
+};
+
+export type MetricHistoryPageInfo = {
+  limit: number;
+  hasMore: boolean;
+  nextCursor?: string;
+};
+
+export type MetricHistoryWindow = {
+  from: string;
+  to: string;
+  field: 'capturedAt' | 'metricDate';
+};
+
+export type MetricHistoryResponse<T> = {
+  items: T[];
+  pageInfo: MetricHistoryPageInfo;
+  window: MetricHistoryWindow;
+  evaluatedAt: string;
+  latestFreshnessStatus: 'fresh' | 'stale' | 'expired' | 'missing';
 };
 
 export type CreationPerformanceMetrics = {
@@ -819,6 +879,19 @@ export type MediaAccountSyncJob = {
   requestPayload: Record<string, unknown>;
   resultSummary: Record<string, unknown>;
   errorMessage: string;
+  attemptCount: number;
+  maxAttempts: number;
+  lastAttemptAt?: string;
+  nextAttemptAt?: string;
+  lastErrorCode: string;
+  attemptHistory: Array<{
+    attempt: number;
+    status: string;
+    startedAt: string;
+    finishedAt: string;
+    errorCode?: string;
+    message?: string;
+  }>;
   createdAt: string;
   updatedAt: string;
 };

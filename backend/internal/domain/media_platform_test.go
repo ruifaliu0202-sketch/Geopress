@@ -11,6 +11,9 @@ func TestDefaultXiaohongshuCapabilities(t *testing.T) {
 	if !caps.HasCapability(ConnectorCapabilityContentPublish) {
 		t.Fatalf("default xiaohongshu capabilities should include enabled content publishing")
 	}
+	if !caps.HasCapability(ConnectorCapabilityProfileSync) || !caps.HasCapability(ConnectorCapabilityMetricIngestion) {
+		t.Fatalf("default xiaohongshu capabilities should expose account sync: %#v", caps.Capabilities)
+	}
 	if caps.HasCapability(ConnectorCapabilityCommentIngestion) {
 		t.Fatalf("comment ingestion should remain disabled by default")
 	}
@@ -20,6 +23,43 @@ func TestDefaultXiaohongshuCapabilities(t *testing.T) {
 	if len(caps.ConnectMethods) == 0 || caps.ConnectMethods[0].ID != "qr_browser" {
 		t.Fatalf("connect methods = %#v, want qr_browser first", caps.ConnectMethods)
 	}
+	for _, method := range caps.ConnectMethods {
+		if method.ID == "manual_publish" && (containsConnectorCapability(method.Unlocks, ConnectorCapabilityProfileSync) || containsConnectorCapability(method.Unlocks, ConnectorCapabilityMetricIngestion)) {
+			t.Fatalf("manual publish method must not unlock metric ingestion: %#v", method)
+		}
+	}
+}
+
+func TestEnsureMediaSyncCapabilitiesMatchesCollectors(t *testing.T) {
+	for _, platformType := range []string{"toutiao", "sohu"} {
+		caps := LegacyCapabilities(true, false, false, []string{"qrLogin"})
+		caps = EnsureMediaSyncCapabilities(platformType, caps)
+		if !caps.HasCapability(ConnectorCapabilityProfileSync) {
+			t.Fatalf("%s should expose profile sync: %#v", platformType, caps.Capabilities)
+		}
+		if platformType == "toutiao" && !caps.HasCapability(ConnectorCapabilityMetricIngestion) {
+			t.Fatalf("toutiao should expose metric ingestion: %#v", caps.Capabilities)
+		}
+		if platformType == "sohu" && caps.HasCapability(ConnectorCapabilityMetricIngestion) {
+			t.Fatalf("sohu must not claim numeric metric ingestion: %#v", caps.Capabilities)
+		}
+		if len(caps.ConnectMethods) == 0 || !containsConnectorCapability(caps.ConnectMethods[0].Unlocks, ConnectorCapabilityProfileSync) {
+			t.Fatalf("%s connect method should unlock profile sync: %#v", platformType, caps.ConnectMethods)
+		}
+	}
+	caps := EnsureMediaSyncCapabilities("netease", LegacyCapabilities(true, false, false, []string{"qrLogin"}))
+	if caps.HasCapability(ConnectorCapabilityProfileSync) || caps.HasCapability(ConnectorCapabilityMetricIngestion) {
+		t.Fatalf("netease should not claim unsupported sync capabilities: %#v", caps.Capabilities)
+	}
+}
+
+func containsConnectorCapability(items []ConnectorCapability, target ConnectorCapability) bool {
+	for _, item := range items {
+		if item == target {
+			return true
+		}
+	}
+	return false
 }
 
 func TestLegacyCapabilitiesFromOldMediaPlatformFields(t *testing.T) {

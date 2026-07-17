@@ -16,6 +16,7 @@ import (
 	"geopress/backend/internal/integration/browseridentity"
 	"geopress/backend/internal/integration/browserplatform"
 	"geopress/backend/internal/integration/sohu"
+	"geopress/backend/internal/mediasync"
 	"geopress/backend/internal/model"
 )
 
@@ -120,7 +121,7 @@ func main() {
 			"loginState":  result.LoginState,
 			"diagnostics": result.Diagnostics,
 		}
-		if _, saveErr := db.CreateMediaAccountSyncJob(ctx, job); saveErr != nil {
+		if saveErr := db.SaveMediaAccountSyncTerminalResult(ctx, job); saveErr != nil {
 			log.Fatalf("collector failed (%v), and sync job save failed: %v", collectErr, saveErr)
 		}
 		log.Fatalf("collect sohu metadata: %v", collectErr)
@@ -160,117 +161,16 @@ func main() {
 }
 
 func buildSyncResult(account model.MediaAccount, result sohu.AccountMetadataCollectResult, profileDir string, requestedAt time.Time) (model.MediaAccount, model.MediaAccountMetricSnapshot) {
-	capturedAt := result.CapturedAt
-	if capturedAt.IsZero() {
-		capturedAt = time.Now().UTC()
-	}
-	metadata := cloneAnyMap(account.MatrixMetadata)
-	metadata["platformMetadata"] = map[string]any{
-		"displayName":     result.Metadata.DisplayName,
-		"accountId":       result.Metadata.AccountID,
-		"orgId":           result.Metadata.OrgID,
-		"userId":          result.Metadata.UserID,
-		"userCode":        result.Metadata.UserCode,
-		"avatarUrl":       result.Metadata.AvatarURL,
-		"profileUrl":      result.Metadata.ProfileURL,
-		"accountType":     result.Metadata.AccountType,
-		"accountTypeName": result.Metadata.AccountTypeName,
-		"statusCode":      result.Metadata.StatusCode,
-		"statusName":      result.Metadata.StatusName,
-		"registerStatus":  result.Metadata.RegisterStatus,
-		"securityScore":   result.Metadata.SecurityScore,
-		"riskLevel":       result.Metadata.RiskLevel,
-		"newUser":         result.Metadata.NewUser,
-		"admin":           result.Metadata.Admin,
-		"hasOperator":     result.Metadata.HasOperator,
-		"userIsOperator":  result.Metadata.UserIsOperator,
-		"orgStatusName":   result.Metadata.OrgStatusName,
-		"provinceName":    result.Metadata.ProvinceName,
-		"cityName":        result.Metadata.CityName,
-		"source":          result.DataSource,
-		"pageUrl":         result.PageURL,
-		"profileDir":      profileDir,
-		"capturedAt":      capturedAt,
-	}
-	metadata["lastMetadataSync"] = map[string]any{
-		"source":      result.DataSource,
-		"status":      result.Status,
-		"capturedAt":  capturedAt,
-		"requestedAt": requestedAt,
-	}
-
-	account.Name = firstNonEmpty(result.Metadata.DisplayName, account.Name)
-	account.ExternalID = firstNonEmpty(result.Metadata.AccountID, account.ExternalID)
-	account.Status = "connected"
-	account.HealthStatus = sohuHealthStatus(result.Metadata)
-	account.HealthNotes = sohuHealthNotes(result.Metadata)
-	account.SyncEnabled = true
-	account.LastProfileSyncedAt = &capturedAt
-	account.LastMetricsSyncedAt = &capturedAt
-	account.LastCheckedAt = capturedAt
-	account.MatrixMetadata = metadata
-	account.LastSyncStatus = "completed"
-	account.LastSyncMessage = "sohu metadata sync completed"
-
-	rawMetrics := map[string]any{
-		"accountInfo":        result.Metadata.AccountInfo,
-		"listAccount":        result.Metadata.ListAccount,
-		"registerInfo":       result.Metadata.RegisterInfo,
-		"rightsSummary":      result.Metadata.RightsSummary,
-		"commonAuth":         result.Metadata.CommonAuth,
-		"userCheck":          result.Metadata.UserCheck,
-		"visibleText":        result.Metadata.VisibleText,
-		"collectorStatus":    result.Status,
-		"collectorSelectors": result.Selectors,
-		"diagnostics":        result.Diagnostics,
-	}
-	profile := map[string]any{
-		"displayName": result.Metadata.DisplayName,
-		"accountId":   result.Metadata.AccountID,
-		"orgId":       result.Metadata.OrgID,
-		"avatarUrl":   result.Metadata.AvatarURL,
-		"profileUrl":  result.Metadata.ProfileURL,
-		"statusName":  result.Metadata.StatusName,
-		"pageUrl":     result.PageURL,
-	}
-
-	snapshot := model.MediaAccountMetricSnapshot{
-		ID:                 fmt.Sprintf("mams_sohu_%s_%d", account.ID, capturedAt.UnixNano()),
-		WorkspaceID:        account.WorkspaceID,
-		MediaAccountID:     account.ID,
-		PlatformID:         account.PlatformID,
-		Source:             "browser_context_request",
-		CapturedAt:         capturedAt,
-		FollowerCount:      0,
-		FollowingCount:     0,
-		ContentCount:       0,
-		TotalLikeCount:     0,
-		TotalFavoriteCount: 0,
-		TotalCommentCount:  0,
-		TotalShareCount:    0,
-		AudienceSignals:    map[string]any{},
-		Profile:            profile,
-		RawMetrics:         rawMetrics,
-		FreshnessStatus:    "fresh",
-		CreatedAt:          capturedAt,
-	}
-	return account, snapshot
+	observation := mediasync.MapSohuAccount(account, result, profileDir, requestedAt)
+	return mediasync.ApplyAccountPatch(account, observation.Patch), *observation.Snapshot
 }
 
 func sohuHealthStatus(metadata sohu.AccountMetadataSnapshot) string {
-	status := strings.TrimSpace(metadata.StatusName)
-	if strings.Contains(status, "新手") || strings.Contains(metadata.VisibleText, "实名认证可解锁") {
-		return "warning"
-	}
-	return "healthy"
+	return mediasync.SohuHealthStatus(metadata)
 }
 
 func sohuHealthNotes(metadata sohu.AccountMetadataSnapshot) string {
-	status := strings.TrimSpace(metadata.StatusName)
-	if strings.Contains(status, "新手") || strings.Contains(metadata.VisibleText, "实名认证可解锁") {
-		return "搜狐号当前处于新手期或未完成实名认证，发布和数据能力可能受限。"
-	}
-	return ""
+	return mediasync.SohuHealthNotes(metadata)
 }
 
 func cloneAnyMap(value map[string]any) map[string]any {

@@ -1096,7 +1096,9 @@ func (h *WorkspaceHandler) startKnowledgeAssetAIWorker() {
 	}
 	workerCtx, cancel := context.WithCancel(context.Background())
 	h.knowledgeAssetAIWorkerCancel = cancel
+	h.workerWG.Add(1)
 	go func() {
+		defer h.workerWG.Done()
 		for {
 			select {
 			case <-workerCtx.Done():

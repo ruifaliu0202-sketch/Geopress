@@ -250,13 +250,12 @@ func (platform *MediaPlatform) EnsureCapabilities() {
 		if platform.ID == "plt_xiaohongshu" || platform.Type == "xiaohongshu" {
 			// 小红书已有浏览器二维码登录和浏览器发布路径，旧管理端请求缺省时也要保留这个能力契约。
 			platform.Capabilities = domain.DefaultXiaohongshuCapabilities()
-			return
+		} else {
+			// 外部平台能力是后续矩阵、采集、发布共用的边界；旧布尔字段只作为兼容输入。
+			platform.Capabilities = domain.LegacyCapabilities(platform.SupportsArticle, platform.SupportsImage, platform.SupportsScheduling, platform.CredentialFields)
 		}
-		// 外部平台能力是后续矩阵、采集、发布共用的边界；旧布尔字段只作为兼容输入。
-		platform.Capabilities = domain.LegacyCapabilities(platform.SupportsArticle, platform.SupportsImage, platform.SupportsScheduling, platform.CredentialFields)
-		return
 	}
-	platform.Capabilities = platform.Capabilities.WithDefaults()
+	platform.Capabilities = domain.EnsureMediaSyncCapabilities(platform.Type, platform.Capabilities)
 }
 
 type MediaAccount struct {
@@ -292,68 +291,123 @@ type MediaAccount struct {
 }
 
 type MediaAccountMetricSnapshot struct {
-	ID                 string         `json:"id"`
-	WorkspaceID        string         `json:"workspaceId"`
-	MediaAccountID     string         `json:"mediaAccountId"`
-	PlatformID         string         `json:"platformId"`
-	Source             string         `json:"source"`
-	CapturedAt         time.Time      `json:"capturedAt"`
-	FollowerCount      int            `json:"followerCount"`
-	FollowingCount     int            `json:"followingCount"`
-	ContentCount       int            `json:"contentCount"`
-	TotalLikeCount     int            `json:"totalLikeCount"`
-	TotalFavoriteCount int            `json:"totalFavoriteCount"`
-	TotalCommentCount  int            `json:"totalCommentCount"`
-	TotalShareCount    int            `json:"totalShareCount"`
-	EngagementRate     float64        `json:"engagementRate"`
-	AudienceSignals    map[string]any `json:"audienceSignals"`
-	Profile            map[string]any `json:"profile"`
-	RawMetrics         map[string]any `json:"rawMetrics"`
-	FreshnessStatus    string         `json:"freshnessStatus"`
-	CreatedAt          time.Time      `json:"createdAt"`
+	ID                 string                    `json:"id"`
+	WorkspaceID        string                    `json:"workspaceId"`
+	MediaAccountID     string                    `json:"mediaAccountId"`
+	PlatformID         string                    `json:"platformId"`
+	Source             string                    `json:"source"`
+	CapturedAt         time.Time                 `json:"capturedAt"`
+	FollowerCount      int                       `json:"followerCount"`
+	FollowingCount     int                       `json:"followingCount"`
+	ContentCount       int                       `json:"contentCount"`
+	TotalLikeCount     int                       `json:"totalLikeCount"`
+	TotalFavoriteCount int                       `json:"totalFavoriteCount"`
+	TotalCommentCount  int                       `json:"totalCommentCount"`
+	TotalShareCount    int                       `json:"totalShareCount"`
+	EngagementRate     float64                   `json:"engagementRate"`
+	AudienceSignals    map[string]any            `json:"audienceSignals"`
+	Profile            map[string]any            `json:"profile"`
+	RawMetrics         map[string]any            `json:"rawMetrics"`
+	FreshnessStatus    string                    `json:"freshnessStatus"`
+	CreatedAt          time.Time                 `json:"createdAt"`
+	NormalizedMetrics  *NormalizedAccountMetrics `json:"normalizedMetrics,omitempty"`
 }
 
 type ContentMetric struct {
-	ID                  string         `json:"id"`
-	WorkspaceID         string         `json:"workspaceId"`
-	ContentID           string         `json:"contentId"`
-	PublishJobID        string         `json:"publishJobId"`
-	MediaAccountID      string         `json:"mediaAccountId"`
-	PlatformID          string         `json:"platformId"`
-	ExternalContentID   string         `json:"externalContentId"`
-	ExternalURL         string         `json:"externalUrl"`
-	MetricDate          string         `json:"metricDate"`
-	CapturedAt          time.Time      `json:"capturedAt"`
-	ImpressionCount     int            `json:"impressionCount"`
-	ViewCount           int            `json:"viewCount"`
-	LikeCount           int            `json:"likeCount"`
-	CommentCount        int            `json:"commentCount"`
-	ShareCount          int            `json:"shareCount"`
-	FavoriteCount       int            `json:"favoriteCount"`
-	ClickCount          int            `json:"clickCount"`
-	EngagementRate      float64        `json:"engagementRate"`
-	AttributionMetadata map[string]any `json:"attributionMetadata"`
-	RawMetrics          map[string]any `json:"rawMetrics"`
-	CreatedAt           time.Time      `json:"createdAt"`
+	ID                  string                    `json:"id"`
+	WorkspaceID         string                    `json:"workspaceId"`
+	ContentID           string                    `json:"contentId"`
+	PublishJobID        string                    `json:"publishJobId"`
+	MediaAccountID      string                    `json:"mediaAccountId"`
+	PlatformID          string                    `json:"platformId"`
+	ExternalContentID   string                    `json:"externalContentId"`
+	ExternalURL         string                    `json:"externalUrl"`
+	MetricDate          string                    `json:"metricDate"`
+	CapturedAt          time.Time                 `json:"capturedAt"`
+	ImpressionCount     int                       `json:"impressionCount"`
+	ViewCount           int                       `json:"viewCount"`
+	LikeCount           int                       `json:"likeCount"`
+	CommentCount        int                       `json:"commentCount"`
+	ShareCount          int                       `json:"shareCount"`
+	FavoriteCount       int                       `json:"favoriteCount"`
+	ClickCount          int                       `json:"clickCount"`
+	EngagementRate      float64                   `json:"engagementRate"`
+	AttributionMetadata map[string]any            `json:"attributionMetadata"`
+	RawMetrics          map[string]any            `json:"rawMetrics"`
+	CreatedAt           time.Time                 `json:"createdAt"`
+	NormalizedMetrics   *NormalizedContentMetrics `json:"normalizedMetrics,omitempty"`
+}
+
+type NormalizedMetricValue struct {
+	Value           *float64 `json:"value"`
+	Status          string   `json:"status"`
+	Reason          string   `json:"reason,omitempty"`
+	SourceKey       string   `json:"sourceKey,omitempty"`
+	AggregationMode string   `json:"aggregationMode"`
+	Basis           string   `json:"basis,omitempty"`
+}
+
+type NormalizedAccountMetrics struct {
+	FollowerCount          NormalizedMetricValue `json:"followerCount"`
+	FollowingCount         NormalizedMetricValue `json:"followingCount"`
+	ContentCount           NormalizedMetricValue `json:"contentCount"`
+	TotalLikeCount         NormalizedMetricValue `json:"totalLikeCount"`
+	TotalFavoriteCount     NormalizedMetricValue `json:"totalFavoriteCount"`
+	TotalCommentCount      NormalizedMetricValue `json:"totalCommentCount"`
+	TotalShareCount        NormalizedMetricValue `json:"totalShareCount"`
+	LikedAndFavoritedCount NormalizedMetricValue `json:"likedAndFavoritedCount"`
+	EngagementRate         NormalizedMetricValue `json:"engagementRate"`
+}
+
+type NormalizedContentMetrics struct {
+	ImpressionCount        NormalizedMetricValue `json:"impressionCount"`
+	ViewCount              NormalizedMetricValue `json:"viewCount"`
+	LikeCount              NormalizedMetricValue `json:"likeCount"`
+	CommentCount           NormalizedMetricValue `json:"commentCount"`
+	ShareCount             NormalizedMetricValue `json:"shareCount"`
+	FavoriteCount          NormalizedMetricValue `json:"favoriteCount"`
+	ClickCount             NormalizedMetricValue `json:"clickCount"`
+	EngagementCount        NormalizedMetricValue `json:"engagementCount"`
+	EngagementCompleteness string                `json:"engagementCompleteness"`
+	EngagementRate         NormalizedMetricValue `json:"engagementRate"`
 }
 
 type MediaAccountSyncJob struct {
-	ID                string         `json:"id"`
-	WorkspaceID       string         `json:"workspaceId"`
-	MediaAccountID    string         `json:"mediaAccountId"`
-	PlatformID        string         `json:"platformId"`
-	RequestedByUserID string         `json:"requestedByUserId"`
-	SyncType          string         `json:"syncType"`
-	Status            string         `json:"status"`
-	RequestedAt       time.Time      `json:"requestedAt"`
-	StartedAt         *time.Time     `json:"startedAt,omitempty"`
-	FinishedAt        *time.Time     `json:"finishedAt,omitempty"`
-	IdempotencyKey    string         `json:"idempotencyKey"`
-	RequestPayload    map[string]any `json:"requestPayload"`
-	ResultSummary     map[string]any `json:"resultSummary"`
-	ErrorMessage      string         `json:"errorMessage"`
-	CreatedAt         time.Time      `json:"createdAt"`
-	UpdatedAt         time.Time      `json:"updatedAt"`
+	ID                string                    `json:"id"`
+	WorkspaceID       string                    `json:"workspaceId"`
+	MediaAccountID    string                    `json:"mediaAccountId"`
+	PlatformID        string                    `json:"platformId"`
+	RequestedByUserID string                    `json:"requestedByUserId"`
+	SyncType          string                    `json:"syncType"`
+	Status            string                    `json:"status"`
+	RequestedAt       time.Time                 `json:"requestedAt"`
+	StartedAt         *time.Time                `json:"startedAt,omitempty"`
+	FinishedAt        *time.Time                `json:"finishedAt,omitempty"`
+	IdempotencyKey    string                    `json:"idempotencyKey"`
+	RequestPayload    map[string]any            `json:"requestPayload"`
+	RequestHash       string                    `json:"-"`
+	ResultSummary     map[string]any            `json:"resultSummary"`
+	ErrorMessage      string                    `json:"errorMessage"`
+	AttemptCount      int                       `json:"attemptCount"`
+	MaxAttempts       int                       `json:"maxAttempts"`
+	LastAttemptAt     *time.Time                `json:"lastAttemptAt,omitempty"`
+	NextAttemptAt     *time.Time                `json:"nextAttemptAt,omitempty"`
+	LeaseOwner        string                    `json:"-"`
+	LeaseToken        string                    `json:"-"`
+	LeaseExpiresAt    *time.Time                `json:"-"`
+	LastErrorCode     string                    `json:"lastErrorCode"`
+	AttemptHistory    []MediaAccountSyncAttempt `json:"attemptHistory"`
+	CreatedAt         time.Time                 `json:"createdAt"`
+	UpdatedAt         time.Time                 `json:"updatedAt"`
+}
+
+type MediaAccountSyncAttempt struct {
+	Attempt    int       `json:"attempt"`
+	Status     string    `json:"status"`
+	StartedAt  time.Time `json:"startedAt"`
+	FinishedAt time.Time `json:"finishedAt"`
+	ErrorCode  string    `json:"errorCode,omitempty"`
+	Message    string    `json:"message,omitempty"`
 }
 
 type MediaAccountMatrixItem struct {

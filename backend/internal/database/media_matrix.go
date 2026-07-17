@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,38 @@ import (
 )
 
 var ErrMediaAccountDeleteBlocked = errors.New("media account has linked publishing records")
+var ErrMediaAccountSyncJobConflict = errors.New("media account sync idempotency key conflicts with request")
+var ErrMediaAccountSyncLeaseLost = errors.New("media account sync job lease was lost")
+
+const (
+	DefaultMediaAccountSyncMaxAttempts = 3
+	DefaultMediaAccountSyncLease       = 120 * time.Second
+)
+
+type MediaAccountSyncCreateResult struct {
+	Job    model.MediaAccountSyncJob
+	Reused bool
+}
+
+type MediaAccountSyncOutcome struct {
+	Status       string
+	ErrorCode    string
+	ErrorMessage string
+	Summary      map[string]any
+}
+
+type MediaAccountSyncAccountPatch struct {
+	Name                *string
+	ExternalID          *string
+	Status              *string
+	HealthStatus        *string
+	HealthNotes         *string
+	SyncEnabled         *bool
+	LastProfileSyncedAt *time.Time
+	LastMetricsSyncedAt *time.Time
+	LastCheckedAt       *time.Time
+	MatrixMetadataPatch map[string]any
+}
 
 func (db *DB) ListMediaAccountMatrix(ctx context.Context, workspaceID string) ([]model.MediaAccountMatrixItem, error) {
 	if db == nil || db.conn == nil {
@@ -83,6 +116,12 @@ func (db *DB) ListMediaAccountMatrix(ctx context.Context, workspaceID string) ([
 			COALESCE(j.request_payload, '{}'::jsonb)::text,
 			COALESCE(j.result_summary, '{}'::jsonb)::text,
 			COALESCE(j.error_message, ''),
+			COALESCE(j.attempt_count, 0),
+			COALESCE(j.max_attempts, 3),
+			j.last_attempt_at,
+			j.next_attempt_at,
+			COALESCE(j.last_error_code, ''),
+			COALESCE(j.attempt_history, '[]'::jsonb)::text,
 			j.created_at,
 			j.updated_at,
 			(
@@ -386,119 +425,158 @@ func (db *DB) GetContentForMetrics(ctx context.Context, workspaceID string, cont
 }
 
 func (db *DB) CreateMediaAccountSyncJob(ctx context.Context, item model.MediaAccountSyncJob) (model.MediaAccountSyncJob, error) {
-	if db == nil || db.conn == nil {
-		return item, nil
-	}
+	result, err := db.EnqueueMediaAccountSyncJob(ctx, item)
+	return result.Job, err
+}
 
+// SaveMediaAccountSyncTerminalResult records a collector that already ran in
+// the caller process. It is intentionally separate from the API enqueue path.
+func (db *DB) SaveMediaAccountSyncTerminalResult(ctx context.Context, item model.MediaAccountSyncJob) error {
+	if !isMediaAccountSyncTerminalStatus(item.Status) {
+		return fmt.Errorf("media account sync terminal result has non-terminal status %q", item.Status)
+	}
+	if db == nil || db.conn == nil {
+		return nil
+	}
+	now := time.Now().UTC()
+	if item.FinishedAt == nil {
+		item.FinishedAt = &now
+	}
+	if item.UpdatedAt.IsZero() {
+		item.UpdatedAt = now
+	}
+	tx, err := db.conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err = saveMediaAccountSyncJobTx(ctx, tx, item); err != nil {
+		return err
+	}
+	if err = updateMediaAccountSyncStateTx(ctx, tx, item); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (db *DB) EnqueueMediaAccountSyncJob(ctx context.Context, item model.MediaAccountSyncJob) (MediaAccountSyncCreateResult, error) {
+	if db == nil || db.conn == nil {
+		return MediaAccountSyncCreateResult{Job: item}, nil
+	}
 	requestPayload, err := json.Marshal(nonNilAnyMap(item.RequestPayload))
 	if err != nil {
-		return model.MediaAccountSyncJob{}, err
+		return MediaAccountSyncCreateResult{}, err
 	}
 	resultSummary, err := json.Marshal(nonNilAnyMap(item.ResultSummary))
 	if err != nil {
-		return model.MediaAccountSyncJob{}, err
+		return MediaAccountSyncCreateResult{}, err
 	}
-
+	requestHash := MediaAccountSyncRequestHash(item.SyncType, nonNilAnyMap(item.RequestPayload))
+	now := time.Now().UTC()
+	item.RequestPayload = nonNilAnyMap(item.RequestPayload)
+	item.ResultSummary = nonNilAnyMap(item.ResultSummary)
 	requestedAt := item.RequestedAt
 	if requestedAt.IsZero() {
-		requestedAt = time.Now().UTC()
+		requestedAt = now
 	}
-	createdAt := item.CreatedAt
+	createdAt, updatedAt := item.CreatedAt, item.UpdatedAt
 	if createdAt.IsZero() {
 		createdAt = requestedAt
 	}
-	updatedAt := item.UpdatedAt
 	if updatedAt.IsZero() {
 		updatedAt = requestedAt
 	}
-
-	// 同步请求可能被前端重复点击或网络重试；幂等键保证同一账号的同一批次只进入队列一次。
-	row := db.conn.QueryRowContext(ctx, `
+	if item.MaxAttempts <= 0 {
+		item.MaxAttempts = DefaultMediaAccountSyncMaxAttempts
+	}
+	if item.IdempotencyKey == "" {
+		item.IdempotencyKey = fmt.Sprintf("%s:%s:%d", defaultString(item.SyncType, "metrics"), item.MediaAccountID, requestedAt.UnixNano())
+	}
+	tx, err := db.conn.BeginTx(ctx, nil)
+	if err != nil {
+		return MediaAccountSyncCreateResult{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	result := MediaAccountSyncCreateResult{}
+	var inserted bool
+	insertResult, err := tx.ExecContext(ctx, `
 		INSERT INTO media_account_sync_jobs (
-			id,
-			workspace_id,
-			media_account_id,
-			platform_id,
-			requested_by_user_id,
-			sync_type,
-			status,
-			requested_at,
-			started_at,
-			finished_at,
-			idempotency_key,
-			request_payload,
-			result_summary,
-			error_message,
-			created_at,
-			updated_at
+			id, workspace_id, media_account_id, platform_id, requested_by_user_id, sync_type, status,
+			requested_at, started_at, finished_at, idempotency_key, request_payload, request_hash,
+			result_summary, error_message, attempt_count, max_attempts, next_attempt_at, created_at, updated_at
 		)
-		VALUES ($1, $2, $3, $4, nullif($5, ''), $6, $7, $8, $9, $10, $11, $12::jsonb, $13::jsonb, $14, $15, $16)
-		ON CONFLICT (workspace_id, media_account_id, idempotency_key) DO UPDATE SET
-			updated_at = media_account_sync_jobs.updated_at
-		RETURNING
-			id,
-			workspace_id,
-			media_account_id,
-			platform_id,
-			COALESCE(requested_by_user_id, ''),
-			sync_type,
-			status,
-			requested_at,
-			started_at,
-			finished_at,
-			idempotency_key,
-			request_payload::text,
-			result_summary::text,
-			error_message,
-			created_at,
-			updated_at
-	`, item.ID,
-		item.WorkspaceID,
-		item.MediaAccountID,
-		item.PlatformID,
-		item.RequestedByUserID,
-		defaultString(item.SyncType, "metrics"),
-		defaultString(item.Status, "queued"),
-		requestedAt,
-		item.StartedAt,
-		item.FinishedAt,
-		item.IdempotencyKey,
-		string(requestPayload),
-		string(resultSummary),
-		item.ErrorMessage,
-		createdAt,
-		updatedAt,
-	)
-
-	var saved model.MediaAccountSyncJob
-	var requestPayloadText, resultSummaryText string
-	if err := row.Scan(
-		&saved.ID,
-		&saved.WorkspaceID,
-		&saved.MediaAccountID,
-		&saved.PlatformID,
-		&saved.RequestedByUserID,
-		&saved.SyncType,
-		&saved.Status,
-		&saved.RequestedAt,
-		&saved.StartedAt,
-		&saved.FinishedAt,
-		&saved.IdempotencyKey,
-		&requestPayloadText,
-		&resultSummaryText,
-		&saved.ErrorMessage,
-		&saved.CreatedAt,
-		&saved.UpdatedAt,
-	); err != nil {
-		return model.MediaAccountSyncJob{}, err
+		VALUES ($1, $2, $3, $4, nullif($5, ''), $6, 'queued', $7, NULL, NULL, $8, $9::jsonb, $10,
+			$11::jsonb, $12, 0, $13, $7, $14, $15)
+		ON CONFLICT (workspace_id, media_account_id, idempotency_key) DO NOTHING
+	`, item.ID, item.WorkspaceID, item.MediaAccountID, item.PlatformID, item.RequestedByUserID,
+		defaultString(item.SyncType, "metrics"), requestedAt, item.IdempotencyKey, string(requestPayload),
+		requestHash, string(resultSummary), item.ErrorMessage, item.MaxAttempts, createdAt, updatedAt)
+	if err != nil {
+		return MediaAccountSyncCreateResult{}, err
 	}
-	saved.RequestPayload = decodeAnyMap(requestPayloadText)
-	saved.ResultSummary = decodeAnyMap(resultSummaryText)
-
-	if err := db.updateMediaAccountSyncState(ctx, saved); err != nil {
-		return model.MediaAccountSyncJob{}, err
+	if affected, affectedErr := insertResult.RowsAffected(); affectedErr == nil {
+		inserted = affected == 1
+	} else {
+		return MediaAccountSyncCreateResult{}, affectedErr
 	}
-	return saved, nil
+	if inserted {
+		result.Job = item
+		result.Job.Status = "queued"
+		result.Job.RequestedAt = requestedAt
+		result.Job.CreatedAt = createdAt
+		result.Job.UpdatedAt = updatedAt
+		result.Job.RequestHash = requestHash
+		result.Job.NextAttemptAt = timePtr(requestedAt)
+		result.Job.AttemptHistory = []model.MediaAccountSyncAttempt{}
+		if err = updateMediaAccountSyncStateTx(ctx, tx, result.Job); err != nil {
+			return MediaAccountSyncCreateResult{}, err
+		}
+	} else {
+		result.Reused = true
+		result.Job, err = getMediaAccountSyncJobTx(ctx, tx, item.WorkspaceID, item.MediaAccountID, item.IdempotencyKey)
+		if err != nil {
+			return MediaAccountSyncCreateResult{}, err
+		}
+		legacyHash := isLegacyMediaAccountSyncRequestHash(result.Job.RequestHash)
+		if !mediaAccountSyncRequestMatches(result.Job, requestHash) {
+			return MediaAccountSyncCreateResult{}, ErrMediaAccountSyncJobConflict
+		}
+		if legacyHash {
+			if _, err = tx.ExecContext(ctx, `UPDATE media_account_sync_jobs SET request_hash = $2 WHERE id = $1`, result.Job.ID, requestHash); err != nil {
+				return MediaAccountSyncCreateResult{}, err
+			}
+			result.Job.RequestHash = requestHash
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return MediaAccountSyncCreateResult{}, err
+	}
+	return result, nil
+}
+
+func isMediaAccountSyncTerminalStatus(status string) bool {
+	switch status {
+	case "completed", "failed", "unsupported", "pending_reconcile":
+		return true
+	default:
+		return false
+	}
+}
+
+func isLegacyMediaAccountSyncRequestHash(value string) bool {
+	if len(value) != 32 {
+		return false
+	}
+	_, err := hex.DecodeString(value)
+	return err == nil
+}
+
+func mediaAccountSyncRequestMatches(item model.MediaAccountSyncJob, requestHash string) bool {
+	if item.RequestHash == requestHash {
+		return true
+	}
+	return isLegacyMediaAccountSyncRequestHash(item.RequestHash) &&
+		MediaAccountSyncRequestHash(item.SyncType, item.RequestPayload) == requestHash
 }
 
 func (db *DB) SaveMediaAccountMetricsSyncResult(ctx context.Context, account model.MediaAccount, snapshot model.MediaAccountMetricSnapshot, job model.MediaAccountSyncJob) error {
@@ -514,7 +592,7 @@ func (db *DB) SaveMediaAccountMetricsSyncResult(ctx context.Context, account mod
 		_ = tx.Rollback()
 	}()
 
-	if err = saveMediaAccountTx(ctx, tx, account); err != nil {
+	if err = patchMediaAccountSyncAccountTx(ctx, tx, account); err != nil {
 		return err
 	}
 	if err = saveMediaAccountMetricSnapshotTx(ctx, tx, snapshot); err != nil {
@@ -770,6 +848,7 @@ func saveMediaAccountSyncJobTx(ctx context.Context, execer interface {
 	if idempotencyKey == "" {
 		idempotencyKey = fmt.Sprintf("%s:%s:%s", defaultString(item.SyncType, "metrics"), item.MediaAccountID, requestedAt.Format("20060102150405"))
 	}
+	requestHash := MediaAccountSyncRequestHash(item.SyncType, nonNilAnyMap(item.RequestPayload))
 
 	_, err = execer.ExecContext(ctx, `
 		INSERT INTO media_account_sync_jobs (
@@ -785,18 +864,20 @@ func saveMediaAccountSyncJobTx(ctx context.Context, execer interface {
 			finished_at,
 			idempotency_key,
 			request_payload,
+			request_hash,
 			result_summary,
 			error_message,
 			created_at,
 			updated_at
 		)
-		VALUES ($1, $2, $3, $4, nullif($5, ''), $6, $7, $8, $9, $10, $11, $12::jsonb, $13::jsonb, $14, $15, $16)
+		VALUES ($1, $2, $3, $4, nullif($5, ''), $6, $7, $8, $9, $10, $11, $12::jsonb, $13, $14::jsonb, $15, $16, $17)
 		ON CONFLICT (workspace_id, media_account_id, idempotency_key) DO UPDATE SET
 			sync_type = EXCLUDED.sync_type,
 			status = EXCLUDED.status,
 			started_at = EXCLUDED.started_at,
 			finished_at = EXCLUDED.finished_at,
 			request_payload = EXCLUDED.request_payload,
+			request_hash = EXCLUDED.request_hash,
 			result_summary = EXCLUDED.result_summary,
 			error_message = EXCLUDED.error_message,
 			updated_at = EXCLUDED.updated_at
@@ -812,6 +893,7 @@ func saveMediaAccountSyncJobTx(ctx context.Context, execer interface {
 		item.FinishedAt,
 		idempotencyKey,
 		string(requestPayload),
+		requestHash,
 		string(resultSummary),
 		item.ErrorMessage,
 		createdAt,
@@ -1085,8 +1167,9 @@ func scanMediaAccountMatrixItem(rows interface {
 	var snapshotTotalLikeCount, snapshotTotalFavoriteCount, snapshotTotalCommentCount, snapshotTotalShareCount int
 	var snapshotEngagementRate float64
 	var snapshotAudienceSignals, snapshotProfile, snapshotRawMetrics string
-	var syncJobID, syncRequestedByUserID, syncType, syncStatus, idempotencyKey, requestPayload, resultSummary, errorMessage string
-	var syncRequestedAt, syncStartedAt, syncFinishedAt, syncCreatedAt, syncUpdatedAt sql.NullTime
+	var syncJobID, syncRequestedByUserID, syncType, syncStatus, idempotencyKey, requestPayload, resultSummary, errorMessage, syncLastErrorCode, syncAttemptHistory string
+	var syncRequestedAt, syncStartedAt, syncFinishedAt, syncLastAttemptAt, syncNextAttemptAt, syncCreatedAt, syncUpdatedAt sql.NullTime
+	var syncAttemptCount, syncMaxAttempts int
 	var contentMetricCount int
 
 	if err := rows.Scan(
@@ -1152,6 +1235,12 @@ func scanMediaAccountMatrixItem(rows interface {
 		&requestPayload,
 		&resultSummary,
 		&errorMessage,
+		&syncAttemptCount,
+		&syncMaxAttempts,
+		&syncLastAttemptAt,
+		&syncNextAttemptAt,
+		&syncLastErrorCode,
+		&syncAttemptHistory,
 		&syncCreatedAt,
 		&syncUpdatedAt,
 		&contentMetricCount,
@@ -1204,6 +1293,12 @@ func scanMediaAccountMatrixItem(rows interface {
 			RequestPayload:    decodeAnyMap(requestPayload),
 			ResultSummary:     decodeAnyMap(resultSummary),
 			ErrorMessage:      errorMessage,
+			AttemptCount:      syncAttemptCount,
+			MaxAttempts:       syncMaxAttempts,
+			LastAttemptAt:     nullableTimePtr(syncLastAttemptAt),
+			NextAttemptAt:     nullableTimePtr(syncNextAttemptAt),
+			LastErrorCode:     syncLastErrorCode,
+			AttemptHistory:    decodeSyncAttemptHistory(syncAttemptHistory),
 			CreatedAt:         nullableTimeValue(syncCreatedAt),
 			UpdatedAt:         nullableTimeValue(syncUpdatedAt),
 		}
