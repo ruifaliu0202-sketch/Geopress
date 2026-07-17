@@ -30,6 +30,9 @@ import (
 	"geopress/backend/internal/integration/manual"
 	publishing "geopress/backend/internal/integration/publisher"
 	"geopress/backend/internal/integration/xiaohongshu"
+	"geopress/backend/internal/matrixalerts"
+	"geopress/backend/internal/matrixanalysis"
+	"geopress/backend/internal/mediaaccountops"
 	"geopress/backend/internal/model"
 	"geopress/backend/internal/service"
 	"geopress/backend/internal/systemconfig"
@@ -61,6 +64,11 @@ type WorkspaceHandler struct {
 	contentMetrics               []model.ContentMetric
 	mediaAccountMetricSnapshots  []model.MediaAccountMetricSnapshot
 	mediaAccountSyncJobs         []model.MediaAccountSyncJob
+	mediaAccountAssignments      []model.MediaAccountAssignment
+	mediaAccountBulkOperations   []model.MediaAccountBulkOperation
+	mediaAccountAuditLogs        []mediaaccountops.AuditLog
+	matrixAlertStore             matrixalerts.Store
+	matrixAnalysisStore          matrixanalysis.Store
 	publishResults               []model.PublishResultRecord
 	schedules                    []model.PublishSchedule
 	jobs                         []model.PublishJob
@@ -861,6 +869,16 @@ func NewWorkspaceHandlerWithError(db *database.DB, aiConfig *ai.RuntimeConfig) (
 			},
 		},
 	}
+	if db != nil && db.SQL() != nil {
+		h.matrixAlertStore = matrixalerts.NewPostgresStore(db)
+	} else {
+		memoryAlerts := matrixalerts.NewMemoryStore()
+		for _, member := range h.members {
+			memoryAlerts.AddMember(member.WorkspaceID, member.UserID)
+		}
+		h.matrixAlertStore = memoryAlerts
+	}
+	h.matrixAnalysisStore = matrixanalysis.EnsureStore(db, h.matrixAnalysisInputLocked())
 
 	if !h.seedDatabase(context.Background()) {
 		return nil, fmt.Errorf("database seed failed")
@@ -1064,9 +1082,29 @@ func (h *WorkspaceHandler) Register(router gin.IRouter, auth gin.HandlerFunc) {
 	protected.GET("/media-accounts", h.ListMediaAccounts)
 	protected.POST("/media-accounts", h.CreateMediaAccount)
 	protected.DELETE("/media-accounts/:accountId", h.DeleteMediaAccount)
+	protected.GET("/media-account-matrix/accounts", h.ListMediaAccountOperationAccounts)
+	protected.GET("/media-account-matrix/workspace-members", h.ListMediaAccountOperationMembers)
+	protected.POST("/media-account-matrix/bulk-operations", h.ExecuteMediaAccountBulkOperation)
+	protected.GET("/media-account-matrix/audit-logs", h.ListMediaAccountOperationAudit)
+	protected.GET("/media-account-matrix/alerts", h.ListMatrixAlerts)
+	protected.GET("/media-account-matrix/alerts/:alertId", h.GetMatrixAlert)
+	protected.GET("/media-account-matrix/alerts/:alertId/events", h.ListMatrixAlertEvents)
+	protected.POST("/media-account-matrix/alerts/:alertId/acknowledge", h.AcknowledgeMatrixAlert)
+	protected.POST("/media-account-matrix/alerts/:alertId/assign", h.AssignMatrixAlert)
+	protected.POST("/media-account-matrix/alerts/:alertId/resolve", h.ResolveMatrixAlert)
+	protected.GET("/media-account-matrix/analysis", h.GetMatrixAnalysis)
+	protected.GET("/media-account-matrix/export.csv", h.ExportMatrixAnalysisCSV)
+	protected.GET("/media-account-matrix/report-definitions", h.ListMatrixReportDefinitions)
+	protected.POST("/media-account-matrix/report-definitions", h.CreateMatrixReportDefinition)
+	protected.POST("/media-account-matrix/report-definitions/:definitionId/archive", h.ArchiveMatrixReportDefinition)
+	protected.GET("/media-account-matrix/report-snapshots", h.ListMatrixReportSnapshots)
+	protected.POST("/media-account-matrix/report-definitions/:definitionId/snapshots", h.GenerateMatrixReportSnapshot)
 	protected.GET("/media-account-matrix", h.ListMediaAccountMatrix)
+	protected.GET("/media-account-matrix/publish-workload", h.ListMediaAccountPublishWorkload)
 	protected.GET("/media-account-matrix/:accountId", h.GetMediaAccountMatrixItem)
+	protected.GET("/media-account-matrix/:accountId/publish-workload", h.ListMediaAccountPublishWorkload)
 	protected.GET("/media-account-matrix/:accountId/metric-snapshots", h.ListMediaAccountMetricSnapshots)
+	protected.PATCH("/media-account-matrix/:accountId/profile", h.PatchMediaAccountProfile)
 	protected.GET("/content-metrics", h.ListContentMetrics)
 	protected.GET("/creation-performance", h.GetCreationPerformance)
 	protected.POST("/media-account-matrix/:accountId/sync-jobs", h.CreateMediaAccountSyncJob)
@@ -4016,12 +4054,34 @@ func (h *WorkspaceHandler) ConfirmPublishJob(c *gin.Context) {
 	var updatedContent model.Content
 	var updatedVariant model.ContentVariant
 	var platformType string
+	var found bool
+	var idempotentReplay bool
+	var conflictCode string
+	var conflictStatus model.PublishJobStatus
 	now := time.Now().UTC()
 	h.mu.Lock()
 	for index := range h.jobs {
 		job := &h.jobs[index]
 		if job.WorkspaceID != workspaceID || job.ID != jobID {
 			continue
+		}
+		found = true
+		conflictStatus = job.Status
+		switch job.Status {
+		case model.PublishJobSucceeded:
+			if job.ExternalURL == externalURL {
+				updatedJob = *job
+				idempotentReplay = true
+			} else {
+				conflictCode = "publish_confirmation_url_conflict"
+			}
+		case model.PublishJobManual:
+			// Continue with the existing manual confirmation transaction below.
+		default:
+			conflictCode = "publish_confirmation_invalid_status"
+		}
+		if idempotentReplay || conflictCode != "" {
+			break
 		}
 
 		job.Status = model.PublishJobSucceeded
@@ -4052,8 +4112,20 @@ func (h *WorkspaceHandler) ConfirmPublishJob(c *gin.Context) {
 	}
 	h.mu.Unlock()
 
-	if updatedJob.ID == "" {
+	if !found {
 		c.JSON(http.StatusNotFound, gin.H{"error": "publish job not found"})
+		return
+	}
+	if conflictCode != "" {
+		c.JSON(http.StatusConflict, gin.H{
+			"code":   conflictCode,
+			"error":  "publish job cannot be confirmed from its current state",
+			"status": conflictStatus,
+		})
+		return
+	}
+	if idempotentReplay {
+		c.JSON(http.StatusOK, updatedJob)
 		return
 	}
 	publishResult := model.PublishResultRecord{

@@ -120,6 +120,8 @@ type WorkspaceMember struct {
 	UserID      string `json:"userId"`
 	WorkspaceID string `json:"workspaceId"`
 	Role        string `json:"role"`
+	Name        string `json:"name,omitempty"`
+	Email       string `json:"email,omitempty"`
 }
 
 type KnowledgeBase struct {
@@ -269,8 +271,15 @@ type MediaAccount struct {
 	CredentialMeta      map[string]string `json:"credentialMeta,omitempty"`
 	Status              string            `json:"status"`
 	AccountGroup        string            `json:"accountGroup"`
+	ParentAccountID     string            `json:"parentAccountId"`
 	OwnershipType       string            `json:"ownershipType"`
 	OperatingRole       string            `json:"operatingRole"`
+	Brand               string            `json:"brand"`
+	BusinessLine        string            `json:"businessLine"`
+	Region              string            `json:"region"`
+	Store               string            `json:"store"`
+	ResponsibleUserID   string            `json:"responsibleUserId"`
+	TopologyVersion     int64             `json:"topologyVersion"`
 	Persona             string            `json:"persona"`
 	Positioning         string            `json:"positioning"`
 	TargetAudience      string            `json:"targetAudience"`
@@ -288,6 +297,41 @@ type MediaAccount struct {
 	MatrixMetadata      map[string]any    `json:"matrixMetadata"`
 	ExpiresAt           *time.Time        `json:"expiresAt,omitempty"`
 	LastCheckedAt       time.Time         `json:"lastCheckedAt"`
+}
+
+type MediaAccountAssignment struct {
+	ID                  string     `json:"id"`
+	WorkspaceID         string     `json:"workspaceId"`
+	MediaAccountID      string     `json:"mediaAccountId"`
+	ParentAccountID     string     `json:"parentAccountId"`
+	AccountGroup        string     `json:"accountGroup"`
+	OperatingRole       string     `json:"operatingRole"`
+	Brand               string     `json:"brand"`
+	BusinessLine        string     `json:"businessLine"`
+	Region              string     `json:"region"`
+	Store               string     `json:"store"`
+	ResponsibleUserID   string     `json:"responsibleUserId"`
+	ResponsibleUserName string     `json:"responsibleUserName"`
+	EffectiveFrom       time.Time  `json:"effectiveFrom"`
+	EffectiveTo         *time.Time `json:"effectiveTo,omitempty"`
+	Version             int64      `json:"version"`
+	ChangedByUserID     string     `json:"changedByUserId"`
+	BulkOperationID     string     `json:"bulkOperationId"`
+	CreatedAt           time.Time  `json:"createdAt"`
+}
+
+type MediaAccountBulkOperation struct {
+	ID             string           `json:"id"`
+	WorkspaceID    string           `json:"workspaceId"`
+	UserID         string           `json:"userId"`
+	IdempotencyKey string           `json:"idempotencyKey"`
+	RequestHash    string           `json:"requestHash"`
+	Action         string           `json:"action"`
+	TargetIDs      []string         `json:"targetIds"`
+	Outcomes       []map[string]any `json:"outcomes"`
+	Status         string           `json:"status"`
+	CreatedAt      time.Time        `json:"createdAt"`
+	UpdatedAt      time.Time        `json:"updatedAt"`
 }
 
 type MediaAccountMetricSnapshot struct {

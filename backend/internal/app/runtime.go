@@ -11,16 +11,18 @@ import (
 	"geopress/backend/internal/config"
 	"geopress/backend/internal/database"
 	"geopress/backend/internal/http/handler"
+	"geopress/backend/internal/matrixalerts"
 	"geopress/backend/internal/mediasync"
 
 	"github.com/gin-gonic/gin"
 )
 
 type Runtime struct {
-	router  *gin.Engine
-	db      *database.DB
-	worker  *mediasync.Worker
-	handler *handler.WorkspaceHandler
+	router      *gin.Engine
+	db          *database.DB
+	worker      *mediasync.Worker
+	alertWorker *matrixalerts.Worker
+	handler     *handler.WorkspaceHandler
 }
 
 func NewRuntime(cfg config.Config) (*Runtime, error) {
@@ -40,17 +42,22 @@ func NewRuntime(cfg config.Config) (*Runtime, error) {
 	executor := mediasync.NewExecutor(db, registry)
 	owner, _ := os.Hostname()
 	owner = fmt.Sprintf("%s:%d", owner, os.Getpid())
-	return &Runtime{router: router, db: db, worker: mediasync.NewWorker(db, executor, owner), handler: workspaceHandler}, nil
+	alertStore := matrixalerts.NewPostgresStore(db)
+	return &Runtime{router: router, db: db, worker: mediasync.NewWorker(db, executor, owner), alertWorker: matrixalerts.NewWorker(alertStore), handler: workspaceHandler}, nil
 }
 
 func (r *Runtime) Router() *gin.Engine { return r.router }
 
 func (r *Runtime) Run(ctx context.Context, addr string) error {
 	workerCtx, cancelWorker := context.WithCancel(context.Background())
-	workerDone := make(chan struct{})
+	workerDone := make(chan struct{}, 2)
 	go func() {
-		defer close(workerDone)
 		r.worker.Run(workerCtx)
+		workerDone <- struct{}{}
+	}()
+	go func() {
+		r.alertWorker.Run(workerCtx)
+		workerDone <- struct{}{}
 	}()
 
 	httpServer := &http.Server{Addr: addr, Handler: r.router, ReadHeaderTimeout: 15 * time.Second}
@@ -71,6 +78,7 @@ func (r *Runtime) Run(ctx context.Context, addr string) error {
 
 	// HTTP 停止接收新请求后再取消 worker，等待 Playwright 子进程随 context 退出。
 	cancelWorker()
+	<-workerDone
 	<-workerDone
 	r.handler.StopWorkers()
 	if closeErr := r.db.Close(); runErr == nil {

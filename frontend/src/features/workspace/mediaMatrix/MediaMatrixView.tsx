@@ -51,8 +51,12 @@ import {
   type MatrixPlatformKey,
 } from './model';
 import { AccountTrendPanel } from './AccountTrendPanel';
+import { AccountAssetsPanel } from './accountAssets';
 import { ContentMetricsPanel } from './ContentMetricsPanel';
 import { MatrixMetricFilters } from './MatrixMetricFilters';
+import { MatrixAlertsPanel } from './MatrixAlertsPanel';
+import { MatrixAnalyticsPanel } from './MatrixAnalyticsPanel';
+import { PublishWorkloadPanel } from './PublishWorkloadPanel';
 import { historyFromDate, selectContentSyncTarget } from './viewModel';
 
 export type MediaMatrixViewProps = {
@@ -62,6 +66,7 @@ export type MediaMatrixViewProps = {
   onChanged: () => void;
   onCreateMediaAccount: () => void;
   onLoginMediaAccount: (accountId: string) => void;
+  onPreparePublish: (contentId: string, accountId?: string) => void;
 };
 
 type AsyncState<T> = {
@@ -902,9 +907,11 @@ export function MediaMatrixView({
   onChanged,
   onCreateMediaAccount,
   onLoginMediaAccount,
+  onPreparePublish,
 }: MediaMatrixViewProps) {
   const [activeTab, setActiveTab] = useState<MatrixPlatformKey>(matrixOverviewKey);
   const [selectedAccountId, setSelectedAccountId] = useState('');
+  const [publishWorkloadAccountId, setPublishWorkloadAccountId] = useState('');
   const [groupFilter, setGroupFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
   const [rangeDays, setRangeDays] = useState<7 | 30 | 90>(30);
@@ -1165,6 +1172,15 @@ export function MediaMatrixView({
 
   const renderPlatformTab = () => (
     <Stack spacing={3}>
+      <Section title="账号组织与批量动作">
+        <AccountAssetsPanel
+          token={token}
+          workspaceId={workspaceId}
+          currentUserId={data.user.id}
+          accounts={data.mediaAccounts.filter((account) => account.platformId === activePlatform.key)}
+          onAccountsChange={() => onChanged()}
+        />
+      </Section>
       <Grid container spacing={2}>
         <MetricCard label={`${activePlatform.label}账号`} value={activeSummary.accountCount} helper="平台账号资产" />
         <MetricCard label="已连接" value={activeSummary.connectedCount} helper="账号授权状态正常" />
@@ -1465,6 +1481,39 @@ export function MediaMatrixView({
       ) : (
         renderPlatformTab()
       )}
+      <Section title="矩阵分析与报表">
+        <MatrixAnalyticsPanel
+          token={token}
+          workspaceId={workspaceId}
+          currentUserId={data.user.id}
+          accounts={data.mediaAccounts}
+          platforms={data.mediaPlatforms}
+        />
+      </Section>
+      <Section title="账号健康告警">
+        <MatrixAlertsPanel
+          token={token}
+          workspaceId={workspaceId}
+          currentUserId={data.user.id}
+          accounts={data.mediaAccounts}
+          onOpenPublishRecovery={(accountId) => {
+            setPublishWorkloadAccountId(accountId);
+            requestAnimationFrame(() => document.getElementById('matrix-publish-workload')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+          }}
+        />
+      </Section>
+      <Box id="matrix-publish-workload" sx={{ scrollMarginTop: 88 }}>
+        <Section title="账号发布工作负载">
+          <PublishWorkloadPanel
+            token={token}
+            workspaceId={workspaceId}
+            accounts={data.mediaAccounts}
+            initialAccountId={publishWorkloadAccountId || selectedAccount?.id}
+            onChanged={onChanged}
+            onPreparePublish={onPreparePublish}
+          />
+        </Section>
+      </Box>
       {renderHistoryPanels()}
     </Stack>
   );

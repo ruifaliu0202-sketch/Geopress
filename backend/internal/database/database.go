@@ -363,6 +363,25 @@ func (db *DB) SeedWorkspaceData(
 			return err
 		}
 	}
+	if _, err = tx.ExecContext(ctx, `
+		INSERT INTO media_account_assignment_history (
+			id, workspace_id, media_account_id, parent_account_id, account_group, operating_role,
+			brand, business_line, region, store, responsible_user_id, responsible_user_name,
+			effective_from, version, created_at
+		)
+		SELECT 'maah_' || a.id || '_v' || COALESCE(a.topology_version, 1), a.workspace_id, a.id,
+			a.parent_account_id, COALESCE(a.account_group, ''), COALESCE(a.operating_role, ''),
+			COALESCE(a.brand, ''), COALESCE(a.business_line, ''), COALESCE(a.region, ''), COALESCE(a.store, ''),
+			a.responsible_user_id, COALESCE(u.name, ''), COALESCE(a.created_at, now()), COALESCE(a.topology_version, 1), COALESCE(a.created_at, now())
+		FROM media_accounts a
+		LEFT JOIN users u ON u.id = a.responsible_user_id
+		WHERE NOT EXISTS (
+			SELECT 1 FROM media_account_assignment_history h
+			WHERE h.workspace_id = a.workspace_id AND h.media_account_id = a.id AND h.effective_to IS NULL
+		)
+	`); err != nil {
+		return err
+	}
 
 	for _, content := range contents {
 		updatedAt := content.UpdatedAt

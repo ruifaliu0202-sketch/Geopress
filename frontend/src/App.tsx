@@ -896,8 +896,9 @@ function App({
               setSelectedMediaAccountId(accountId);
               setDialog('mediaAccountLogin');
             }}
-            onPreparePublish={(contentId) => {
+            onPreparePublish={(contentId, accountId) => {
               setSelectedContentId(contentId);
+              setSelectedMediaAccountId(accountId ?? '');
               setDialog('publishPrepare');
             }}
           />

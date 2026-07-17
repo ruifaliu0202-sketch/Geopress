@@ -1419,7 +1419,7 @@ export function ActiveView({
   onChanged: () => void;
   onCreateMediaAccount: () => void;
   onLoginMediaAccount: (accountId: string) => void;
-  onPreparePublish: (contentId: string) => void;
+  onPreparePublish: (contentId: string, accountId?: string) => void;
 }) {
   if (view === 'knowledge') {
     return <KnowledgeView token={token} workspaceId={workspaceId} data={workspace} openDialog={openDialog} onChanged={onChanged} />;
@@ -1445,6 +1445,7 @@ export function ActiveView({
         onChanged={onChanged}
         onCreateMediaAccount={onCreateMediaAccount}
         onLoginMediaAccount={onLoginMediaAccount}
+        onPreparePublish={onPreparePublish}
       />
     );
   }
