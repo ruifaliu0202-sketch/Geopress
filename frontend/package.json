@@ -8,7 +8,7 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview --host 0.0.0.0",
     "lint": "eslint .",
-    "test:matrix-model": "node --experimental-strip-types --test tests/mediaMatrixViewModel.test.mjs tests/mediaPublishWorkflowModel.test.mjs"
+    "test:matrix-model": "node --experimental-strip-types --test tests/mediaMatrixViewModel.test.mjs tests/mediaPublishWorkflowModel.test.mjs tests/matrixAlertModel.test.mjs"
   },
   "dependencies": {
     "@emotion/react": "^11.14.0",

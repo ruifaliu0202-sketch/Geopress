@@ -47,6 +47,12 @@ import type {
   MediaAccountBulkOperationResponse,
   MediaAccountMatrixItem,
   MediaAccountPublishWorkloadPage,
+  MatrixAlert,
+  MatrixAlertEvent,
+  MatrixAlertPage,
+  MatrixAlertRuleType,
+  MatrixAlertSeverity,
+  MatrixAlertStatus,
   MediaAccountOperationAudit,
   MediaAccountMetricSnapshot,
   MetricHistoryResponse,
@@ -853,6 +859,41 @@ export async function fetchMediaAccountPublishWorkload(
     ? `/media-account-matrix/${encodeURIComponent(params.accountId)}/publish-workload`
     : '/media-account-matrix/publish-workload';
   return request<MediaAccountPublishWorkloadPage>(`${path}${suffix}`, token, workspaceId);
+}
+
+export async function fetchMatrixAlerts(
+  token: string,
+  workspaceId: string,
+  params: { status?: MatrixAlertStatus; severity?: MatrixAlertSeverity; ruleType?: MatrixAlertRuleType; accountId?: string; assigneeUserId?: string; limit?: number; cursor?: string } = {},
+): Promise<MatrixAlertPage> {
+  const query = new URLSearchParams();
+  Object.entries(params).forEach(([key, value]) => {
+    if (value !== undefined && value !== '') query.set(key, String(value));
+  });
+  const suffix = query.toString() ? `?${query.toString()}` : '';
+  return request<MatrixAlertPage>(`/media-account-matrix/alerts${suffix}`, token, workspaceId);
+}
+
+export async function fetchMatrixAlert(token: string, workspaceId: string, alertId: string): Promise<MatrixAlert> {
+  return request<MatrixAlert>(`/media-account-matrix/alerts/${encodeURIComponent(alertId)}`, token, workspaceId);
+}
+
+export async function fetchMatrixAlertEvents(token: string, workspaceId: string, alertId: string): Promise<MatrixAlertEvent[]> {
+  const response = await request<ListResponse<MatrixAlertEvent>>(`/media-account-matrix/alerts/${encodeURIComponent(alertId)}/events`, token, workspaceId);
+  return response.items;
+}
+
+export async function mutateMatrixAlert(
+  token: string,
+  workspaceId: string,
+  alertId: string,
+  action: 'acknowledge' | 'assign' | 'resolve',
+  payload: { expectedVersion: number; assigneeUserId?: string; note?: string },
+): Promise<MatrixAlert> {
+  return request<MatrixAlert>(`/media-account-matrix/alerts/${encodeURIComponent(alertId)}/${action}`, token, workspaceId, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
 }
 
 export async function fetchMediaAccountMetricSnapshots(

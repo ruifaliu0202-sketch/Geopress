@@ -1504,6 +1504,59 @@ export type MediaAccountPublishWorkloadPage = {
   nextCursor?: string;
 };
 
+export type MatrixAlertStatus = 'open' | 'acknowledged' | 'resolved';
+export type MatrixAlertSeverity = 'info' | 'warning' | 'critical';
+export type MatrixAlertRuleType = 'authorization_expired' | 'health_changed' | 'metrics_stale' | 'sync_exhausted' | 'follower_anomaly' | 'publish_failed';
+
+export type MatrixAlert = {
+  id: string;
+  workspaceId: string;
+  mediaAccountId: string;
+  ruleType: MatrixAlertRuleType;
+  resourceType: string;
+  resourceId: string;
+  status: MatrixAlertStatus;
+  severity: MatrixAlertSeverity;
+  title: string;
+  message: string;
+  dedupeKey: string;
+  fingerprint: string;
+  evidence: Record<string, unknown>;
+  firstObservedAt: string;
+  lastObservedAt: string;
+  currentCycleStartedAt: string;
+  evaluatedAt: string;
+  occurrenceCount: number;
+  recurrenceCount: number;
+  assigneeUserId: string;
+  acknowledgedByUserId: string;
+  acknowledgedAt?: string;
+  resolvedByUserId: string;
+  resolvedAt?: string;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type MatrixAlertEvent = {
+  id: string;
+  workspaceId: string;
+  alertId: string;
+  eventType: string;
+  fromStatus?: MatrixAlertStatus;
+  toStatus?: MatrixAlertStatus;
+  actorUserId: string;
+  evidence: Record<string, unknown>;
+  createdAt: string;
+};
+
+export type MatrixAlertPage = {
+  items: MatrixAlert[];
+  summary: { total: number; open: number; acknowledged: number; resolved: number; critical: number };
+  hasMore: boolean;
+  nextCursor?: string;
+};
+
 export type PublishBatchTarget = {
   variantId: string;
   mediaAccountId: string;

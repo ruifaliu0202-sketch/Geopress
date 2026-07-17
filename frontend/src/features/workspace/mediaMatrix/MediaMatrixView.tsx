@@ -54,6 +54,7 @@ import { AccountTrendPanel } from './AccountTrendPanel';
 import { AccountAssetsPanel } from './accountAssets';
 import { ContentMetricsPanel } from './ContentMetricsPanel';
 import { MatrixMetricFilters } from './MatrixMetricFilters';
+import { MatrixAlertsPanel } from './MatrixAlertsPanel';
 import { PublishWorkloadPanel } from './PublishWorkloadPanel';
 import { historyFromDate, selectContentSyncTarget } from './viewModel';
 
@@ -909,6 +910,7 @@ export function MediaMatrixView({
 }: MediaMatrixViewProps) {
   const [activeTab, setActiveTab] = useState<MatrixPlatformKey>(matrixOverviewKey);
   const [selectedAccountId, setSelectedAccountId] = useState('');
+  const [publishWorkloadAccountId, setPublishWorkloadAccountId] = useState('');
   const [groupFilter, setGroupFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
   const [rangeDays, setRangeDays] = useState<7 | 30 | 90>(30);
@@ -1478,16 +1480,30 @@ export function MediaMatrixView({
       ) : (
         renderPlatformTab()
       )}
-      <Section title="账号发布工作负载">
-        <PublishWorkloadPanel
+      <Section title="账号健康告警">
+        <MatrixAlertsPanel
           token={token}
           workspaceId={workspaceId}
+          currentUserId={data.user.id}
           accounts={data.mediaAccounts}
-          initialAccountId={selectedAccount?.id}
-          onChanged={onChanged}
-          onPreparePublish={onPreparePublish}
+          onOpenPublishRecovery={(accountId) => {
+            setPublishWorkloadAccountId(accountId);
+            requestAnimationFrame(() => document.getElementById('matrix-publish-workload')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+          }}
         />
       </Section>
+      <Box id="matrix-publish-workload" sx={{ scrollMarginTop: 88 }}>
+        <Section title="账号发布工作负载">
+          <PublishWorkloadPanel
+            token={token}
+            workspaceId={workspaceId}
+            accounts={data.mediaAccounts}
+            initialAccountId={publishWorkloadAccountId || selectedAccount?.id}
+            onChanged={onChanged}
+            onPreparePublish={onPreparePublish}
+          />
+        </Section>
+      </Box>
       {renderHistoryPanels()}
     </Stack>
   );

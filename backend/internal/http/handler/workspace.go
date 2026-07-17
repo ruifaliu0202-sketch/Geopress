@@ -30,6 +30,7 @@ import (
 	"geopress/backend/internal/integration/manual"
 	publishing "geopress/backend/internal/integration/publisher"
 	"geopress/backend/internal/integration/xiaohongshu"
+	"geopress/backend/internal/matrixalerts"
 	"geopress/backend/internal/mediaaccountops"
 	"geopress/backend/internal/model"
 	"geopress/backend/internal/service"
@@ -65,6 +66,7 @@ type WorkspaceHandler struct {
 	mediaAccountAssignments      []model.MediaAccountAssignment
 	mediaAccountBulkOperations   []model.MediaAccountBulkOperation
 	mediaAccountAuditLogs        []mediaaccountops.AuditLog
+	matrixAlertStore             matrixalerts.Store
 	publishResults               []model.PublishResultRecord
 	schedules                    []model.PublishSchedule
 	jobs                         []model.PublishJob
@@ -865,6 +867,15 @@ func NewWorkspaceHandlerWithError(db *database.DB, aiConfig *ai.RuntimeConfig) (
 			},
 		},
 	}
+	if db != nil && db.SQL() != nil {
+		h.matrixAlertStore = matrixalerts.NewPostgresStore(db)
+	} else {
+		memoryAlerts := matrixalerts.NewMemoryStore()
+		for _, member := range h.members {
+			memoryAlerts.AddMember(member.WorkspaceID, member.UserID)
+		}
+		h.matrixAlertStore = memoryAlerts
+	}
 
 	if !h.seedDatabase(context.Background()) {
 		return nil, fmt.Errorf("database seed failed")
@@ -1072,6 +1083,12 @@ func (h *WorkspaceHandler) Register(router gin.IRouter, auth gin.HandlerFunc) {
 	protected.GET("/media-account-matrix/workspace-members", h.ListMediaAccountOperationMembers)
 	protected.POST("/media-account-matrix/bulk-operations", h.ExecuteMediaAccountBulkOperation)
 	protected.GET("/media-account-matrix/audit-logs", h.ListMediaAccountOperationAudit)
+	protected.GET("/media-account-matrix/alerts", h.ListMatrixAlerts)
+	protected.GET("/media-account-matrix/alerts/:alertId", h.GetMatrixAlert)
+	protected.GET("/media-account-matrix/alerts/:alertId/events", h.ListMatrixAlertEvents)
+	protected.POST("/media-account-matrix/alerts/:alertId/acknowledge", h.AcknowledgeMatrixAlert)
+	protected.POST("/media-account-matrix/alerts/:alertId/assign", h.AssignMatrixAlert)
+	protected.POST("/media-account-matrix/alerts/:alertId/resolve", h.ResolveMatrixAlert)
 	protected.GET("/media-account-matrix", h.ListMediaAccountMatrix)
 	protected.GET("/media-account-matrix/publish-workload", h.ListMediaAccountPublishWorkload)
 	protected.GET("/media-account-matrix/:accountId", h.GetMediaAccountMatrixItem)
