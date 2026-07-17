@@ -71,12 +71,42 @@ func TestMediaAccountSyncExecutionPostgres(t *testing.T) {
 	insertAccount(account1)
 	insertAccount(account2)
 	job1 := enqueue("job1_"+suffix, account1, "key1", now.Add(-3*time.Second), 3)
+	if _, err = db.SQL().ExecContext(ctx, `UPDATE media_account_sync_jobs SET request_hash = '0123456789abcdef0123456789abcdef' WHERE id = $1`, job1.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, enqueueErr := db.EnqueueMediaAccountSyncJob(ctx, model.MediaAccountSyncJob{ID: "job1-conflict_" + suffix, WorkspaceID: workspaceID, MediaAccountID: account1, PlatformID: platformID, SyncType: "metrics", IdempotencyKey: "key1", RequestPayload: map[string]any{"source": "different"}, RequestedAt: now}); !errors.Is(enqueueErr, ErrMediaAccountSyncJobConflict) {
+		t.Fatalf("different request against legacy hash error=%v, want conflict", enqueueErr)
+	}
 	replay, enqueueErr := db.EnqueueMediaAccountSyncJob(ctx, model.MediaAccountSyncJob{ID: "job1-replay_" + suffix, WorkspaceID: workspaceID, MediaAccountID: account1, PlatformID: platformID, SyncType: "metrics", IdempotencyKey: "key1", RequestPayload: map[string]any{"source": "key1"}, RequestedAt: now})
 	if enqueueErr != nil || !replay.Reused || replay.Job.ID != job1.ID {
-		t.Fatalf("same request should reuse job=%#v err=%v", replay, enqueueErr)
+		t.Fatalf("same request should reuse legacy-hash job=%#v err=%v", replay, enqueueErr)
 	}
-	if _, enqueueErr = db.EnqueueMediaAccountSyncJob(ctx, model.MediaAccountSyncJob{ID: "job1-conflict_" + suffix, WorkspaceID: workspaceID, MediaAccountID: account1, PlatformID: platformID, SyncType: "metrics", IdempotencyKey: "key1", RequestPayload: map[string]any{"source": "different"}, RequestedAt: now}); !errors.Is(enqueueErr, ErrMediaAccountSyncJobConflict) {
-		t.Fatalf("different request hash error=%v, want conflict", enqueueErr)
+	if len(replay.Job.RequestHash) != 64 {
+		t.Fatalf("legacy request hash was not upgraded: %q", replay.Job.RequestHash)
+	}
+
+	accountTerminal := "acc_terminal_" + suffix
+	insertAccount(accountTerminal)
+	finishedAt := now.Add(-time.Second)
+	terminalJob := model.MediaAccountSyncJob{
+		ID: "job-terminal_" + suffix, WorkspaceID: workspaceID, MediaAccountID: accountTerminal, PlatformID: platformID,
+		SyncType: "full", Status: "failed", RequestedAt: now.Add(-2 * time.Second), StartedAt: timePtr(now.Add(-2 * time.Second)),
+		FinishedAt: &finishedAt, IdempotencyKey: "terminal-key", RequestPayload: map[string]any{"source": "manual-collector"},
+		ResultSummary: map[string]any{"status": "collector_failed"}, ErrorMessage: "collector failed", CreatedAt: now.Add(-2 * time.Second), UpdatedAt: finishedAt,
+	}
+	if err = db.SaveMediaAccountSyncTerminalResult(ctx, terminalJob); err != nil {
+		t.Fatalf("save terminal sync result: %v", err)
+	}
+	loadedTerminal, found, err := db.GetMediaAccountSyncJob(ctx, terminalJob.ID)
+	if err != nil || !found || loadedTerminal.Status != "failed" {
+		t.Fatalf("terminal result did not remain failed found=%v err=%v job=%#v", found, err, loadedTerminal)
+	}
+	var latestJobID, latestStatus, latestMessage string
+	if err = db.SQL().QueryRowContext(ctx, `SELECT last_sync_job_id, last_sync_status, last_sync_message FROM media_accounts WHERE id = $1`, accountTerminal).Scan(&latestJobID, &latestStatus, &latestMessage); err != nil {
+		t.Fatal(err)
+	}
+	if latestJobID != terminalJob.ID || latestStatus != "failed" || latestMessage != terminalJob.ErrorMessage {
+		t.Fatalf("account latest sync job=%q status=%q message=%q", latestJobID, latestStatus, latestMessage)
 	}
 	_ = enqueue("job2_"+suffix, account1, "key2", now.Add(-2*time.Second), 3)
 	_ = enqueue("job3_"+suffix, account2, "key3", now.Add(-time.Second), 3)
@@ -111,7 +141,7 @@ func TestMediaAccountSyncExecutionPostgres(t *testing.T) {
 	if claim1.ID != job1.ID || claim1.MediaAccountID != account1 || claim2.MediaAccountID != account2 {
 		t.Fatalf("concurrent claim assignment claim1=%#v claim2=%#v", claim1, claim2)
 	}
-	_, found, err := db.ClaimMediaAccountSyncJob(ctx, "worker-c", now, time.Minute)
+	_, found, err = db.ClaimMediaAccountSyncJob(ctx, "worker-c", now, time.Minute)
 	if err != nil || found {
 		t.Fatalf("same-account exclusion after concurrent claims found=%v err=%v", found, err)
 	}
@@ -272,5 +302,33 @@ func TestMediaAccountSyncExecutionPostgres(t *testing.T) {
 	}
 	if jobRiskStatus != "pending" || resultRiskStatus != "pending" {
 		t.Fatalf("pending content risk was not persisted job=%q result=%q", jobRiskStatus, resultRiskStatus)
+	}
+}
+
+func TestMediaAccountSyncLegacyRequestMatch(t *testing.T) {
+	payload := map[string]any{"source": "legacy", "filters": map[string]any{"days": float64(7)}}
+	canonical := MediaAccountSyncRequestHash("metrics", payload)
+	legacy := model.MediaAccountSyncJob{
+		SyncType: "metrics", RequestPayload: payload,
+		RequestHash: "0123456789abcdef0123456789abcdef",
+	}
+	if !mediaAccountSyncRequestMatches(legacy, canonical) {
+		t.Fatal("identical request did not match migrated 32-character hash")
+	}
+	mismatched := MediaAccountSyncRequestHash("metrics", map[string]any{"source": "different"})
+	if mediaAccountSyncRequestMatches(legacy, mismatched) {
+		t.Fatal("different request matched migrated 32-character hash")
+	}
+	legacy.RequestHash = "not-a-migration-hash"
+	if mediaAccountSyncRequestMatches(legacy, canonical) {
+		t.Fatal("non-migration hash used legacy compatibility")
+	}
+}
+
+func TestSaveMediaAccountSyncTerminalResultRejectsQueuedStatus(t *testing.T) {
+	var db *DB
+	err := db.SaveMediaAccountSyncTerminalResult(context.Background(), model.MediaAccountSyncJob{Status: "queued"})
+	if err == nil {
+		t.Fatal("queued job was accepted as a terminal result")
 	}
 }

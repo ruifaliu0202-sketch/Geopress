@@ -121,7 +121,7 @@ func main() {
 			"loginState":  result.LoginState,
 			"diagnostics": result.Diagnostics,
 		}
-		if _, saveErr := db.CreateMediaAccountSyncJob(ctx, job); saveErr != nil {
+		if saveErr := db.SaveMediaAccountSyncTerminalResult(ctx, job); saveErr != nil {
 			log.Fatalf("collector failed (%v), and sync job save failed: %v", collectErr, saveErr)
 		}
 		log.Fatalf("collect sohu metadata: %v", collectErr)

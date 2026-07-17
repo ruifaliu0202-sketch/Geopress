@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -428,6 +429,36 @@ func (db *DB) CreateMediaAccountSyncJob(ctx context.Context, item model.MediaAcc
 	return result.Job, err
 }
 
+// SaveMediaAccountSyncTerminalResult records a collector that already ran in
+// the caller process. It is intentionally separate from the API enqueue path.
+func (db *DB) SaveMediaAccountSyncTerminalResult(ctx context.Context, item model.MediaAccountSyncJob) error {
+	if !isMediaAccountSyncTerminalStatus(item.Status) {
+		return fmt.Errorf("media account sync terminal result has non-terminal status %q", item.Status)
+	}
+	if db == nil || db.conn == nil {
+		return nil
+	}
+	now := time.Now().UTC()
+	if item.FinishedAt == nil {
+		item.FinishedAt = &now
+	}
+	if item.UpdatedAt.IsZero() {
+		item.UpdatedAt = now
+	}
+	tx, err := db.conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err = saveMediaAccountSyncJobTx(ctx, tx, item); err != nil {
+		return err
+	}
+	if err = updateMediaAccountSyncStateTx(ctx, tx, item); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (db *DB) EnqueueMediaAccountSyncJob(ctx context.Context, item model.MediaAccountSyncJob) (MediaAccountSyncCreateResult, error) {
 	if db == nil || db.conn == nil {
 		return MediaAccountSyncCreateResult{Job: item}, nil
@@ -506,14 +537,46 @@ func (db *DB) EnqueueMediaAccountSyncJob(ctx context.Context, item model.MediaAc
 		if err != nil {
 			return MediaAccountSyncCreateResult{}, err
 		}
-		if result.Job.RequestHash != requestHash {
+		legacyHash := isLegacyMediaAccountSyncRequestHash(result.Job.RequestHash)
+		if !mediaAccountSyncRequestMatches(result.Job, requestHash) {
 			return MediaAccountSyncCreateResult{}, ErrMediaAccountSyncJobConflict
+		}
+		if legacyHash {
+			if _, err = tx.ExecContext(ctx, `UPDATE media_account_sync_jobs SET request_hash = $2 WHERE id = $1`, result.Job.ID, requestHash); err != nil {
+				return MediaAccountSyncCreateResult{}, err
+			}
+			result.Job.RequestHash = requestHash
 		}
 	}
 	if err = tx.Commit(); err != nil {
 		return MediaAccountSyncCreateResult{}, err
 	}
 	return result, nil
+}
+
+func isMediaAccountSyncTerminalStatus(status string) bool {
+	switch status {
+	case "completed", "failed", "unsupported", "pending_reconcile":
+		return true
+	default:
+		return false
+	}
+}
+
+func isLegacyMediaAccountSyncRequestHash(value string) bool {
+	if len(value) != 32 {
+		return false
+	}
+	_, err := hex.DecodeString(value)
+	return err == nil
+}
+
+func mediaAccountSyncRequestMatches(item model.MediaAccountSyncJob, requestHash string) bool {
+	if item.RequestHash == requestHash {
+		return true
+	}
+	return isLegacyMediaAccountSyncRequestHash(item.RequestHash) &&
+		MediaAccountSyncRequestHash(item.SyncType, item.RequestPayload) == requestHash
 }
 
 func (db *DB) SaveMediaAccountMetricsSyncResult(ctx context.Context, account model.MediaAccount, snapshot model.MediaAccountMetricSnapshot, job model.MediaAccountSyncJob) error {
@@ -785,6 +848,7 @@ func saveMediaAccountSyncJobTx(ctx context.Context, execer interface {
 	if idempotencyKey == "" {
 		idempotencyKey = fmt.Sprintf("%s:%s:%s", defaultString(item.SyncType, "metrics"), item.MediaAccountID, requestedAt.Format("20060102150405"))
 	}
+	requestHash := MediaAccountSyncRequestHash(item.SyncType, nonNilAnyMap(item.RequestPayload))
 
 	_, err = execer.ExecContext(ctx, `
 		INSERT INTO media_account_sync_jobs (
@@ -800,18 +864,20 @@ func saveMediaAccountSyncJobTx(ctx context.Context, execer interface {
 			finished_at,
 			idempotency_key,
 			request_payload,
+			request_hash,
 			result_summary,
 			error_message,
 			created_at,
 			updated_at
 		)
-		VALUES ($1, $2, $3, $4, nullif($5, ''), $6, $7, $8, $9, $10, $11, $12::jsonb, $13::jsonb, $14, $15, $16)
+		VALUES ($1, $2, $3, $4, nullif($5, ''), $6, $7, $8, $9, $10, $11, $12::jsonb, $13, $14::jsonb, $15, $16, $17)
 		ON CONFLICT (workspace_id, media_account_id, idempotency_key) DO UPDATE SET
 			sync_type = EXCLUDED.sync_type,
 			status = EXCLUDED.status,
 			started_at = EXCLUDED.started_at,
 			finished_at = EXCLUDED.finished_at,
 			request_payload = EXCLUDED.request_payload,
+			request_hash = EXCLUDED.request_hash,
 			result_summary = EXCLUDED.result_summary,
 			error_message = EXCLUDED.error_message,
 			updated_at = EXCLUDED.updated_at
@@ -827,6 +893,7 @@ func saveMediaAccountSyncJobTx(ctx context.Context, execer interface {
 		item.FinishedAt,
 		idempotencyKey,
 		string(requestPayload),
+		requestHash,
 		string(resultSummary),
 		item.ErrorMessage,
 		createdAt,
