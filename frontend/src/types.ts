@@ -1675,6 +1675,111 @@ export type MatrixReportSnapshot = {
   createdAt: string;
 };
 
+export type MatrixIntelligenceWatchType = 'hotspot' | 'competitor_account' | 'competitor_content' | 'industry_benchmark';
+export type MatrixIntelligenceCaptureMethod = 'manual_import' | 'partner_api' | 'public_feed';
+export type MatrixIntelligenceFreshness = 'fresh' | 'stale' | 'expired';
+export type MatrixIntelligenceConfidence = 'high' | 'medium' | 'low';
+
+export type MatrixIntelligenceWatchlist = {
+  id: string;
+  workspaceId: string;
+  name: string;
+  watchType: MatrixIntelligenceWatchType;
+  status: 'active' | 'paused';
+  createdByUserId?: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type MatrixIntelligenceTarget = {
+  id: string;
+  workspaceId: string;
+  watchlistId: string;
+  targetType: MatrixIntelligenceWatchType;
+  platformId?: string;
+  label: string;
+  externalReference: string;
+  status: 'active' | 'paused';
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type MatrixIntelligenceRun = {
+  id: string;
+  workspaceId: string;
+  watchlistId: string;
+  source: string;
+  captureMethod: MatrixIntelligenceCaptureMethod;
+  status: 'succeeded' | 'partial' | 'failed';
+  idempotencyKey: string;
+  observationCount: number;
+  resultSummary: Record<string, unknown>;
+  requestedByUserId?: string;
+  startedAt: string;
+  finishedAt: string;
+  createdAt: string;
+};
+
+export type MatrixIntelligenceObservation = {
+  id: string;
+  workspaceId: string;
+  watchlistId: string;
+  targetId: string;
+  collectionRunId: string;
+  source: string;
+  captureMethod: MatrixIntelligenceCaptureMethod;
+  platformId?: string;
+  metricKey: string;
+  metricUnit: string;
+  metricValue: number;
+  aggregationSemantics: 'point_in_time' | 'interval' | 'cumulative';
+  engagementRateBasis?: string;
+  windowFrom: string;
+  windowTo: string;
+  observedAt: string;
+  capturedAt: string;
+  freshness: MatrixIntelligenceFreshness;
+  freshnessEvaluatedAt: string;
+  confidence: MatrixIntelligenceConfidence;
+  evidence: Record<string, unknown>;
+  dedupeKey: string;
+  createdAt: string;
+};
+
+export type MatrixIntelligenceInsight = {
+  id: string;
+  workspaceId: string;
+  insightType: MatrixIntelligenceWatchType;
+  leftObservationId: string;
+  rightObservationId: string;
+  comparisonEligible: boolean;
+  comparisonScore?: number;
+  comparisonReasons: string[];
+  title: string;
+  summary: string;
+  evidenceIds: string[];
+  evaluatedAt: string;
+  createdByUserId?: string;
+  createdAt: string;
+  handoffReference: { insightId: string };
+};
+
+export type MatrixIntelligenceObservationInput = {
+  targetId: string;
+  platformId?: string;
+  metricKey: string;
+  metricUnit: string;
+  metricValue: number;
+  aggregationSemantics: 'point_in_time' | 'interval' | 'cumulative';
+  engagementRateBasis?: string;
+  windowFrom: string;
+  windowTo: string;
+  observedAt: string;
+  dedupeKey: string;
+  confidence: MatrixIntelligenceConfidence;
+  evidence: Record<string, string>;
+};
+
 export type PublishBatchTarget = {
   variantId: string;
   mediaAccountId: string;
