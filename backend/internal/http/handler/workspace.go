@@ -1073,7 +1073,9 @@ func (h *WorkspaceHandler) Register(router gin.IRouter, auth gin.HandlerFunc) {
 	protected.POST("/media-account-matrix/bulk-operations", h.ExecuteMediaAccountBulkOperation)
 	protected.GET("/media-account-matrix/audit-logs", h.ListMediaAccountOperationAudit)
 	protected.GET("/media-account-matrix", h.ListMediaAccountMatrix)
+	protected.GET("/media-account-matrix/publish-workload", h.ListMediaAccountPublishWorkload)
 	protected.GET("/media-account-matrix/:accountId", h.GetMediaAccountMatrixItem)
+	protected.GET("/media-account-matrix/:accountId/publish-workload", h.ListMediaAccountPublishWorkload)
 	protected.GET("/media-account-matrix/:accountId/metric-snapshots", h.ListMediaAccountMetricSnapshots)
 	protected.PATCH("/media-account-matrix/:accountId/profile", h.PatchMediaAccountProfile)
 	protected.GET("/content-metrics", h.ListContentMetrics)
@@ -4025,12 +4027,34 @@ func (h *WorkspaceHandler) ConfirmPublishJob(c *gin.Context) {
 	var updatedContent model.Content
 	var updatedVariant model.ContentVariant
 	var platformType string
+	var found bool
+	var idempotentReplay bool
+	var conflictCode string
+	var conflictStatus model.PublishJobStatus
 	now := time.Now().UTC()
 	h.mu.Lock()
 	for index := range h.jobs {
 		job := &h.jobs[index]
 		if job.WorkspaceID != workspaceID || job.ID != jobID {
 			continue
+		}
+		found = true
+		conflictStatus = job.Status
+		switch job.Status {
+		case model.PublishJobSucceeded:
+			if job.ExternalURL == externalURL {
+				updatedJob = *job
+				idempotentReplay = true
+			} else {
+				conflictCode = "publish_confirmation_url_conflict"
+			}
+		case model.PublishJobManual:
+			// Continue with the existing manual confirmation transaction below.
+		default:
+			conflictCode = "publish_confirmation_invalid_status"
+		}
+		if idempotentReplay || conflictCode != "" {
+			break
 		}
 
 		job.Status = model.PublishJobSucceeded
@@ -4061,8 +4085,20 @@ func (h *WorkspaceHandler) ConfirmPublishJob(c *gin.Context) {
 	}
 	h.mu.Unlock()
 
-	if updatedJob.ID == "" {
+	if !found {
 		c.JSON(http.StatusNotFound, gin.H{"error": "publish job not found"})
+		return
+	}
+	if conflictCode != "" {
+		c.JSON(http.StatusConflict, gin.H{
+			"code":   conflictCode,
+			"error":  "publish job cannot be confirmed from its current state",
+			"status": conflictStatus,
+		})
+		return
+	}
+	if idempotentReplay {
+		c.JSON(http.StatusOK, updatedJob)
 		return
 	}
 	publishResult := model.PublishResultRecord{

@@ -1465,6 +1465,45 @@ export type PublishJob = {
   packageDigest?: string;
 };
 
+export type MediaAccountPublishResult = {
+  id: string;
+  workspaceId: string;
+  jobId: string;
+  mediaAccountId: string;
+  status: string;
+  externalUrl: string;
+  externalId: string;
+  response: Record<string, unknown>;
+  errorMessage: string;
+  createdAt: string;
+};
+
+export type MediaAccountPublishWorkload = {
+  job: PublishJob;
+  schedule?: PublishSchedule;
+  content?: Content;
+  variant?: ContentVariant;
+  latestResult?: MediaAccountPublishResult;
+  latestRun?: PublishJobRun;
+};
+
+export type MediaAccountPublishWorkloadSummary = {
+  total: number;
+  queued: number;
+  running: number;
+  manualPending: number;
+  failed: number;
+  succeeded: number;
+  retrying: number;
+};
+
+export type MediaAccountPublishWorkloadPage = {
+  items: MediaAccountPublishWorkload[];
+  summary: MediaAccountPublishWorkloadSummary;
+  hasMore: boolean;
+  nextCursor?: string;
+};
+
 export type PublishBatchTarget = {
   variantId: string;
   mediaAccountId: string;

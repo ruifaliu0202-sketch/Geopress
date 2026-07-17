@@ -46,6 +46,7 @@ import type {
   MediaAccountBulkOperationPayload,
   MediaAccountBulkOperationResponse,
   MediaAccountMatrixItem,
+  MediaAccountPublishWorkloadPage,
   MediaAccountOperationAudit,
   MediaAccountMetricSnapshot,
   MetricHistoryResponse,
@@ -836,6 +837,22 @@ export async function fetchMediaAccountMatrixItem(
   accountId: string,
 ): Promise<MediaAccountMatrixItem> {
   return request<MediaAccountMatrixItem>(`/media-account-matrix/${accountId}`, token, workspaceId);
+}
+
+export async function fetchMediaAccountPublishWorkload(
+  token: string,
+  workspaceId: string,
+  params: { accountId?: string; status?: string; limit?: number; cursor?: string } = {},
+): Promise<MediaAccountPublishWorkloadPage> {
+  const query = new URLSearchParams();
+  if (params.status) query.set('status', params.status);
+  if (params.limit !== undefined) query.set('limit', String(params.limit));
+  if (params.cursor) query.set('cursor', params.cursor);
+  const suffix = query.toString() ? `?${query.toString()}` : '';
+  const path = params.accountId
+    ? `/media-account-matrix/${encodeURIComponent(params.accountId)}/publish-workload`
+    : '/media-account-matrix/publish-workload';
+  return request<MediaAccountPublishWorkloadPage>(`${path}${suffix}`, token, workspaceId);
 }
 
 export async function fetchMediaAccountMetricSnapshots(

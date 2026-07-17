@@ -54,6 +54,7 @@ import { AccountTrendPanel } from './AccountTrendPanel';
 import { AccountAssetsPanel } from './accountAssets';
 import { ContentMetricsPanel } from './ContentMetricsPanel';
 import { MatrixMetricFilters } from './MatrixMetricFilters';
+import { PublishWorkloadPanel } from './PublishWorkloadPanel';
 import { historyFromDate, selectContentSyncTarget } from './viewModel';
 
 export type MediaMatrixViewProps = {
@@ -63,6 +64,7 @@ export type MediaMatrixViewProps = {
   onChanged: () => void;
   onCreateMediaAccount: () => void;
   onLoginMediaAccount: (accountId: string) => void;
+  onPreparePublish: (contentId: string, accountId?: string) => void;
 };
 
 type AsyncState<T> = {
@@ -903,6 +905,7 @@ export function MediaMatrixView({
   onChanged,
   onCreateMediaAccount,
   onLoginMediaAccount,
+  onPreparePublish,
 }: MediaMatrixViewProps) {
   const [activeTab, setActiveTab] = useState<MatrixPlatformKey>(matrixOverviewKey);
   const [selectedAccountId, setSelectedAccountId] = useState('');
@@ -1475,6 +1478,16 @@ export function MediaMatrixView({
       ) : (
         renderPlatformTab()
       )}
+      <Section title="账号发布工作负载">
+        <PublishWorkloadPanel
+          token={token}
+          workspaceId={workspaceId}
+          accounts={data.mediaAccounts}
+          initialAccountId={selectedAccount?.id}
+          onChanged={onChanged}
+          onPreparePublish={onPreparePublish}
+        />
+      </Section>
       {renderHistoryPanels()}
     </Stack>
   );
