@@ -80,9 +80,9 @@ import {
   BrandComplianceView,
   CampaignsView,
   CreatorsView,
-  MediaMatrixView,
   SkillPackagesView,
 } from './productPages';
+import { MediaMatrixView } from './mediaMatrix';
 import { ContentDetailDrawer } from './ContentDetailDrawer';
 import type {
   Content,
@@ -1406,6 +1406,7 @@ export function ActiveView({
   currentWorkspace,
   openDialog,
   onChanged,
+  onCreateMediaAccount,
   onLoginMediaAccount,
   onPreparePublish,
 }: {
@@ -1416,6 +1417,7 @@ export function ActiveView({
   currentWorkspace: Workspace;
   openDialog: (dialog: DialogKey) => void;
   onChanged: () => void;
+  onCreateMediaAccount: () => void;
   onLoginMediaAccount: (accountId: string) => void;
   onPreparePublish: (contentId: string) => void;
 }) {
@@ -1435,7 +1437,16 @@ export function ActiveView({
     );
   }
   if (view === 'mediaMatrix') {
-    return <MediaMatrixView token={token} workspaceId={workspaceId} data={workspace} onChanged={onChanged} onLoginMediaAccount={onLoginMediaAccount} />;
+    return (
+      <MediaMatrixView
+        token={token}
+        workspaceId={workspaceId}
+        data={workspace}
+        onChanged={onChanged}
+        onCreateMediaAccount={onCreateMediaAccount}
+        onLoginMediaAccount={onLoginMediaAccount}
+      />
+    );
   }
   if (view === 'campaigns') {
     return <CampaignsView token={token} workspaceId={workspaceId} data={workspace} onChanged={onChanged} />;

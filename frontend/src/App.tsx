@@ -891,6 +891,7 @@ function App({
             currentWorkspace={currentWorkspace}
             openDialog={setDialog}
             onChanged={refresh}
+            onCreateMediaAccount={() => setDialog('mediaAccount')}
             onLoginMediaAccount={(accountId) => {
               setSelectedMediaAccountId(accountId);
               setDialog('mediaAccountLogin');
