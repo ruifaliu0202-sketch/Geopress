@@ -51,6 +51,7 @@ import {
   type MatrixPlatformKey,
 } from './model';
 import { AccountTrendPanel } from './AccountTrendPanel';
+import { AccountAssetsPanel } from './accountAssets';
 import { ContentMetricsPanel } from './ContentMetricsPanel';
 import { MatrixMetricFilters } from './MatrixMetricFilters';
 import { historyFromDate, selectContentSyncTarget } from './viewModel';
@@ -1165,6 +1166,15 @@ export function MediaMatrixView({
 
   const renderPlatformTab = () => (
     <Stack spacing={3}>
+      <Section title="账号组织与批量动作">
+        <AccountAssetsPanel
+          token={token}
+          workspaceId={workspaceId}
+          currentUserId={data.user.id}
+          accounts={data.mediaAccounts.filter((account) => account.platformId === activePlatform.key)}
+          onAccountsChange={() => onChanged()}
+        />
+      </Section>
       <Grid container spacing={2}>
         <MetricCard label={`${activePlatform.label}账号`} value={activeSummary.accountCount} helper="平台账号资产" />
         <MetricCard label="已连接" value={activeSummary.connectedCount} helper="账号授权状态正常" />

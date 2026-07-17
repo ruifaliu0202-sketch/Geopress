@@ -43,11 +43,16 @@ import type {
   KnowledgeTrash,
   LoginResponse,
   MediaAccount,
+  MediaAccountBulkOperationPayload,
+  MediaAccountBulkOperationResponse,
   MediaAccountMatrixItem,
+  MediaAccountOperationAudit,
   MediaAccountMetricSnapshot,
   MetricHistoryResponse,
   MediaAccountSyncJob,
   MediaPlatform,
+  PatchMediaAccountProfilePayload,
+  PatchMediaAccountProfileResponse,
   Overview,
   ConfirmPublishPayload,
   PreparePublishPayload,
@@ -67,6 +72,7 @@ import type {
   MediaAccountAuthActionPayload,
   MediaAccountAuthStatusResponse,
   StartMediaAccountAuthResponse,
+  WorkspaceMember,
   CreateCreatorCampaignBriefPayload,
   CreateCreatorOrderPayload,
   CreateCreatorOrderResponse,
@@ -575,6 +581,50 @@ export async function createMediaAccount(
     method: 'POST',
     body: JSON.stringify(payload),
   });
+}
+
+export async function fetchMediaAccountOperationAccounts(token: string, workspaceId: string): Promise<MediaAccount[]> {
+  const response = await request<ListResponse<MediaAccount>>('/media-account-matrix/accounts', token, workspaceId);
+  return response.items;
+}
+
+export async function fetchMediaAccountWorkspaceMembers(token: string, workspaceId: string): Promise<WorkspaceMember[]> {
+  const response = await request<ListResponse<WorkspaceMember>>('/media-account-matrix/workspace-members', token, workspaceId);
+  return response.items;
+}
+
+export async function patchMediaAccountProfile(
+  token: string,
+  workspaceId: string,
+  accountId: string,
+  payload: PatchMediaAccountProfilePayload,
+): Promise<PatchMediaAccountProfileResponse> {
+  return request<PatchMediaAccountProfileResponse>(`/media-account-matrix/${accountId}/profile`, token, workspaceId, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function executeMediaAccountBulkOperation(
+  token: string,
+  workspaceId: string,
+  payload: MediaAccountBulkOperationPayload,
+  idempotencyKey: string,
+): Promise<MediaAccountBulkOperationResponse> {
+  return request<MediaAccountBulkOperationResponse>('/media-account-matrix/bulk-operations', token, workspaceId, {
+    method: 'POST',
+    headers: { 'Idempotency-Key': idempotencyKey },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchMediaAccountOperationAudit(
+  token: string,
+  workspaceId: string,
+  limit = 50,
+): Promise<MediaAccountOperationAudit[]> {
+  const response = await request<ListResponse<MediaAccountOperationAudit>>(`/media-account-matrix/audit-logs?limit=${limit}`, token, workspaceId);
+  return response.items;
 }
 
 export async function deleteMediaAccount(token: string, workspaceId: string, accountId: string): Promise<void> {

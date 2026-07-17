@@ -633,8 +633,16 @@ export type MediaAccount = {
   credentialMeta?: Record<string, string>;
   status: string;
   accountGroup: string;
+  parentAccountId: string;
   ownershipType: string;
   operatingRole: string;
+  brand: string;
+  businessLine: string;
+  region: string;
+  store: string;
+  responsibleUserId: string;
+  responsibleUserName: string;
+  topologyVersion: number;
   persona: string;
   positioning: string;
   targetAudience: string;
@@ -652,6 +660,59 @@ export type MediaAccount = {
   matrixMetadata: Record<string, unknown>;
   expiresAt?: string;
   lastCheckedAt: string;
+};
+
+export type WorkspaceMember = {
+  userId: string;
+  workspaceId: string;
+  role: string;
+  name?: string;
+  email?: string;
+};
+
+export type MediaAccountAssignment = {
+  id: string;
+  workspaceId: string;
+  mediaAccountId: string;
+  parentAccountId: string;
+  accountGroup: string;
+  operatingRole: string;
+  brand: string;
+  businessLine: string;
+  region: string;
+  store: string;
+  responsibleUserId: string;
+  effectiveFrom: string;
+  effectiveTo?: string;
+  version: number;
+  changedByUserId: string;
+  bulkOperationId: string;
+  createdAt: string;
+};
+
+export type MediaAccountBulkOperation = {
+  id: string;
+  workspaceId: string;
+  userId: string;
+  idempotencyKey: string;
+  requestHash: string;
+  action: string;
+  targetIds: string[];
+  outcomes: Array<Record<string, unknown>>;
+  status: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type MediaAccountOperationAudit = {
+  id: string;
+  workspaceId: string;
+  actorId: string;
+  action: string;
+  resourceType: string;
+  resourceId: string;
+  metadata: Record<string, unknown>;
+  createdAt: string;
 };
 
 export type MediaAccountMetricSnapshot = {
@@ -2224,6 +2285,42 @@ export type CreateMediaAccountPayload = {
   authorizationScopes?: string[];
   syncEnabled?: boolean;
   matrixMetadata?: Record<string, unknown>;
+};
+
+export type PatchMediaAccountProfilePayload = {
+  version: number;
+  parentAccountId?: string;
+  accountGroup?: string;
+  operatingRole?: string;
+  brand?: string;
+  businessLine?: string;
+  region?: string;
+  store?: string;
+  responsibleUserId?: string;
+};
+
+export type PatchMediaAccountProfileResponse = {
+  account: MediaAccount;
+  assignment: MediaAccountAssignment;
+};
+
+export type MediaAccountBulkAction = 'assign_group' | 'assign_responsible' | 'set_sync_enabled' | 'request_sync';
+
+export type MediaAccountBulkOperationPayload = {
+  action: MediaAccountBulkAction;
+  targets: Array<{ accountId: string; version: number }>;
+  group?: string;
+  responsibleUserId?: string;
+  syncEnabled?: boolean;
+  syncType?: 'profile' | 'metrics' | 'full';
+};
+
+export type MediaAccountBulkOperationResponse = {
+  operation: MediaAccountBulkOperation;
+  accounts: MediaAccount[];
+  jobs?: MediaAccountSyncJob[];
+  replayed: boolean;
+  conflict: boolean;
 };
 
 export type CreateCreatorShortlistPayload = {

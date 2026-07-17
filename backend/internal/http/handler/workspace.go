@@ -30,6 +30,7 @@ import (
 	"geopress/backend/internal/integration/manual"
 	publishing "geopress/backend/internal/integration/publisher"
 	"geopress/backend/internal/integration/xiaohongshu"
+	"geopress/backend/internal/mediaaccountops"
 	"geopress/backend/internal/model"
 	"geopress/backend/internal/service"
 	"geopress/backend/internal/systemconfig"
@@ -61,6 +62,9 @@ type WorkspaceHandler struct {
 	contentMetrics               []model.ContentMetric
 	mediaAccountMetricSnapshots  []model.MediaAccountMetricSnapshot
 	mediaAccountSyncJobs         []model.MediaAccountSyncJob
+	mediaAccountAssignments      []model.MediaAccountAssignment
+	mediaAccountBulkOperations   []model.MediaAccountBulkOperation
+	mediaAccountAuditLogs        []mediaaccountops.AuditLog
 	publishResults               []model.PublishResultRecord
 	schedules                    []model.PublishSchedule
 	jobs                         []model.PublishJob
@@ -1064,9 +1068,14 @@ func (h *WorkspaceHandler) Register(router gin.IRouter, auth gin.HandlerFunc) {
 	protected.GET("/media-accounts", h.ListMediaAccounts)
 	protected.POST("/media-accounts", h.CreateMediaAccount)
 	protected.DELETE("/media-accounts/:accountId", h.DeleteMediaAccount)
+	protected.GET("/media-account-matrix/accounts", h.ListMediaAccountOperationAccounts)
+	protected.GET("/media-account-matrix/workspace-members", h.ListMediaAccountOperationMembers)
+	protected.POST("/media-account-matrix/bulk-operations", h.ExecuteMediaAccountBulkOperation)
+	protected.GET("/media-account-matrix/audit-logs", h.ListMediaAccountOperationAudit)
 	protected.GET("/media-account-matrix", h.ListMediaAccountMatrix)
 	protected.GET("/media-account-matrix/:accountId", h.GetMediaAccountMatrixItem)
 	protected.GET("/media-account-matrix/:accountId/metric-snapshots", h.ListMediaAccountMetricSnapshots)
+	protected.PATCH("/media-account-matrix/:accountId/profile", h.PatchMediaAccountProfile)
 	protected.GET("/content-metrics", h.ListContentMetrics)
 	protected.GET("/creation-performance", h.GetCreationPerformance)
 	protected.POST("/media-account-matrix/:accountId/sync-jobs", h.CreateMediaAccountSyncJob)

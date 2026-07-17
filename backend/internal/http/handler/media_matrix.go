@@ -10,6 +10,7 @@ import (
 
 	"geopress/backend/internal/database"
 	"geopress/backend/internal/http/middleware"
+	"geopress/backend/internal/mediaaccountops"
 	"geopress/backend/internal/mediametrics"
 	"geopress/backend/internal/model"
 
@@ -183,6 +184,10 @@ func (h *WorkspaceHandler) ListContentMetrics(c *gin.Context) {
 func (h *WorkspaceHandler) CreateMediaAccountSyncJob(c *gin.Context) {
 	workspaceID, ok := h.authorizedWorkspaceID(c)
 	if !ok {
+		return
+	}
+	if !mediaaccountops.CanBulkAction(h.workspaceRole(workspaceID, middleware.CurrentUserID(c)), mediaaccountops.ActionRequestSync) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "workspace role cannot request media account sync"})
 		return
 	}
 	accountID := strings.TrimSpace(c.Param("accountId"))
