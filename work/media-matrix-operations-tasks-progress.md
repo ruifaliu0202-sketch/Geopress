@@ -2,7 +2,7 @@
 
 | Node | Status | Owner | Branch / Worktree | Commit | Verification | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
-| T01 | pending | - | - | - | - | - |
+| T01 | in_progress | matrix-core-agent | `plan/media-matrix-core` / `/home/ruifa/Project/Geopress-matrix-core` | - | - | Platform-driven surface and feature boundary assigned. |
 | T02 | pending | - | - | - | - | - |
 | T03 | pending | - | - | - | - | - |
 | T04 | pending | - | - | - | - | - |
