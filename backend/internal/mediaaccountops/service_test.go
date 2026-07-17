@@ -2,6 +2,7 @@ package mediaaccountops
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 
 	"geopress/backend/internal/model"
@@ -47,6 +48,16 @@ func TestValidateBulkRequestRejectsAuthorizationAndInvalidTargets(t *testing.T) 
 	}
 	if err := ValidateBulkRequest(BulkRequest{Action: ActionRequestSync, SyncType: "full", Targets: []BulkTarget{{AccountID: "a", Version: 1}}}); err != nil {
 		t.Fatalf("valid sync request rejected: %v", err)
+	}
+	targets := make([]BulkTarget, MaxBulkTargets+1)
+	for index := range targets {
+		targets[index] = BulkTarget{AccountID: fmt.Sprintf("account-%d", index), Version: 1}
+	}
+	if err := ValidateBulkRequest(BulkRequest{Action: ActionRequestSync, SyncType: "full", Targets: targets[:MaxBulkTargets]}); err != nil {
+		t.Fatalf("bulk request at %d-target limit was rejected: %v", MaxBulkTargets, err)
+	}
+	if err := ValidateBulkRequest(BulkRequest{Action: ActionRequestSync, SyncType: "full", Targets: targets}); err == nil {
+		t.Fatalf("bulk request with %d targets was accepted", len(targets))
 	}
 }
 

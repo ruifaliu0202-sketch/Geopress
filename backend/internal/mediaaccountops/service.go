@@ -16,6 +16,7 @@ const (
 	ActionAssignResponsible = "assign_responsible"
 	ActionSetSyncEnabled    = "set_sync_enabled"
 	ActionRequestSync       = "request_sync"
+	MaxBulkTargets          = 100
 )
 
 var (
@@ -109,6 +110,9 @@ func ValidateBulkRequest(request BulkRequest) error {
 	}
 	if len(request.Targets) == 0 {
 		return errors.New("targets are required")
+	}
+	if len(request.Targets) > MaxBulkTargets {
+		return fmt.Errorf("targets must not exceed %d accounts", MaxBulkTargets)
 	}
 	seen := make(map[string]struct{}, len(request.Targets))
 	for _, target := range request.Targets {

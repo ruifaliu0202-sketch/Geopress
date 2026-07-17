@@ -3,6 +3,7 @@ package handler
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -146,5 +147,21 @@ func TestMediaAccountBulkAtomicIdempotentAndAuditSanitized(t *testing.T) {
 	audit := operationRequest(router, http.MethodGet, "/api/media-account-matrix/audit-logs", "demo-token", "wks_acme", "", "")
 	if audit.Code != http.StatusOK || strings.Contains(strings.ToLower(audit.Body.String()), "credential") || strings.Contains(strings.ToLower(audit.Body.String()), "token") || strings.Contains(strings.ToLower(audit.Body.String()), "phonenumber") {
 		t.Fatalf("audit response status=%d body=%s", audit.Code, audit.Body.String())
+	}
+}
+
+func TestMediaAccountBulkRejectsMoreThanOneHundredTargets(t *testing.T) {
+	router, _ := testWorkspaceRouterWithHandler()
+	targets := make([]mediaaccountops.BulkTarget, mediaaccountops.MaxBulkTargets+1)
+	for index := range targets {
+		targets[index] = mediaaccountops.BulkTarget{AccountID: fmt.Sprintf("account-%d", index), Version: 1}
+	}
+	payload, err := json.Marshal(mediaaccountops.BulkRequest{Action: mediaaccountops.ActionRequestSync, SyncType: "full", Targets: targets})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := operationRequest(router, http.MethodPost, "/api/media-account-matrix/bulk-operations", "demo-token", "wks_acme", string(payload), "too-many-targets")
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "100") {
+		t.Fatalf("oversized bulk status=%d body=%s", rec.Code, rec.Body.String())
 	}
 }
