@@ -17,13 +17,14 @@ The root agent owns the approved plan, canonical progress ledger, worktree creat
 ## Contract And Migration Allocation
 
 - T02 owns migration `0034` for sync execution leases/retries.
-- T04 owns migration `0035` for topology, assignments, and bulk-operation audit evidence.
-- T06 owns migration `0036` for matrix alerts.
-- T07 owns migration `0037` for saved matrix reports.
-- T08 owns migration `0038` for engagement inbox storage.
-- T09 owns migration `0039` for leads and follow-ups.
-- T10 owns migration `0040` for commercial metric events.
-- T11 owns migration `0041` for watchlists and intelligence observations.
+- T03 owns migration `0035` for stable historical metric pagination indexes.
+- T04 owns migration `0036` for topology, assignments, and bulk-operation audit evidence.
+- T06 owns migration `0037` for matrix alerts.
+- T07 owns migration `0038` for saved matrix reports.
+- T08 owns migration `0039` for engagement inbox storage.
+- T09 owns migration `0040` for leads and follow-ups.
+- T10 owns migration `0041` for commercial metric events.
+- T11 owns migration `0042` for watchlists and intelligence observations.
 
 Parallel growth branches must place feature-specific Go models, repositories, handlers, frontend API/types, and UI under focused files or packages. Central router, workspace snapshot, navigation, and matrix registry edits must remain minimal so the root can integrate them deliberately.
 
