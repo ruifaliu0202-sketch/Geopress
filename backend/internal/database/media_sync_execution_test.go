@@ -28,7 +28,7 @@ func TestMediaAccountSyncExecutionPostgres(t *testing.T) {
 	if _, err = db.SQL().ExecContext(ctx, `INSERT INTO workspaces (id, name, type) VALUES ($1, 'Sync Test', 'personal')`, workspaceID); err != nil {
 		t.Fatalf("insert workspace: %v", err)
 	}
-	if _, err = db.SQL().ExecContext(ctx, `INSERT INTO media_platforms (id, name, type) VALUES ($1, 'Sync Test', 'xiaohongshu')`, platformID); err != nil {
+	if _, err = db.SQL().ExecContext(ctx, `INSERT INTO media_platforms (id, name, type) VALUES ($1, 'Sync Test', $2)`, platformID, "sync_"+suffix); err != nil {
 		t.Fatalf("insert platform: %v", err)
 	}
 	t.Cleanup(func() {
@@ -168,6 +168,10 @@ func TestMediaAccountSyncExecutionPostgres(t *testing.T) {
 	var currentName string
 	if err = db.SQL().QueryRowContext(ctx, `SELECT name FROM media_accounts WHERE id = $1`, account1).Scan(&currentName); err != nil || currentName == changedName {
 		t.Fatalf("stale worker changed account name=%q err=%v", currentName, err)
+	}
+	claim3.LeaseToken = "replacement-token"
+	if err = db.FinishMediaAccountSyncJob(ctx, claim3, MediaAccountSyncOutcome{Status: "completed", Summary: map[string]any{"fencingVerified": true}}, false, now); err != nil {
+		t.Fatalf("complete replacement-token claim: %v", err)
 	}
 
 	account3 := "acc3_" + suffix

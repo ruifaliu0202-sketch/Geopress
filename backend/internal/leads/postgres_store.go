@@ -255,8 +255,8 @@ func (s *PostgresStore) AddContact(ctx context.Context, w, user, id string, inpu
 	if !NormalizeKind(input.Kind) || !NormalizeContactStatus(input.ContactStatus) {
 		return ContactPoint{}, ErrInvalid
 	}
-	channels, _ := json.Marshal(input.PermittedChannels)
-	purposes, _ := json.Marshal(input.PermittedPurposes)
+	channels, _ := json.Marshal(nonNilStrings(input.PermittedChannels))
+	purposes, _ := json.Marshal(nonNilStrings(input.PermittedPurposes))
 	contactID := fmt.Sprintf("contact_%d", now.UnixNano())
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -275,6 +275,14 @@ func (s *PostgresStore) AddContact(ctx context.Context, w, user, id string, inpu
 	}
 	return ContactPoint{ID: contactID, Kind: input.Kind, MaskedValue: input.MaskedValue, ConsentStatus: input.ConsentStatus, ContactStatus: input.ContactStatus, PermittedChannels: input.PermittedChannels, PermittedPurposes: input.PermittedPurposes, ConsentEvidence: input.ConsentEvidence, ConsentExpiresAt: input.ConsentExpiresAt, Version: 1}, nil
 }
+
+func nonNilStrings(values []string) []string {
+	if values == nil {
+		return []string{}
+	}
+	return values
+}
+
 func (s *PostgresStore) AddFollowUp(ctx context.Context, w, user, id string, input FollowUpInput, now time.Time) (FollowUp, error) {
 	if input.FollowUpType == "" || input.DueAt.IsZero() || input.IdempotencyKey == "" {
 		return FollowUp{}, ErrInvalid

@@ -98,7 +98,7 @@ func (s *PostgresStore) Import(ctx context.Context, run CollectionRun, observati
 		return ImportResult{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	lockKey := run.WorkspaceID + "\x00" + run.Source + "\x00" + run.IdempotencyKey
+	lockKey := advisoryLockKey(run.WorkspaceID, run.Source, run.IdempotencyKey)
 	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, lockKey); err != nil {
 		return ImportResult{}, err
 	}
@@ -121,7 +121,7 @@ func (s *PostgresStore) Import(ctx context.Context, run CollectionRun, observati
 	}
 	observationLockKeys := make([]string, 0, len(observations))
 	for _, item := range observations {
-		observationLockKeys = append(observationLockKeys, item.WorkspaceID+"\x00"+item.TargetID+"\x00"+item.DedupeKey)
+		observationLockKeys = append(observationLockKeys, advisoryLockKey(item.WorkspaceID, item.TargetID, item.DedupeKey))
 	}
 	sort.Strings(observationLockKeys)
 	// 多批次可能包含相同目标，固定加锁顺序可避免反向导入形成死锁。
@@ -157,6 +157,11 @@ func (s *PostgresStore) Import(ctx context.Context, run CollectionRun, observati
 		return ImportResult{}, err
 	}
 	return ImportResult{Run: run, Observations: observations}, nil
+}
+
+func advisoryLockKey(parts ...string) string {
+	raw, _ := json.Marshal(parts)
+	return string(raw)
 }
 
 func (s *PostgresStore) ListObservations(ctx context.Context, workspaceID string, filter ObservationFilter) ([]Observation, error) {
