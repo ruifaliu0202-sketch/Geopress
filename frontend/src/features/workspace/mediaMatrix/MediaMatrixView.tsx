@@ -59,6 +59,8 @@ import { MatrixAnalyticsPanel } from './MatrixAnalyticsPanel';
 import { MatrixIntelligencePanel } from './MatrixIntelligencePanel';
 import { PublishWorkloadPanel } from './PublishWorkloadPanel';
 import { MatrixCommercialPanel } from './commercial';
+import { EngagementInboxPanel } from './engagement';
+import { LeadsPanel } from './leads';
 import { historyFromDate, selectContentSyncTarget } from './viewModel';
 
 export type MediaMatrixViewProps = {
@@ -1514,6 +1516,18 @@ export function MediaMatrixView({
             requestAnimationFrame(() => document.getElementById('matrix-publish-workload')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
           }}
         />
+      </Section>
+      <Section title="互动收件箱">
+        <EngagementInboxPanel
+          token={token}
+          workspaceId={workspaceId}
+          currentUserId={data.user.id}
+          accounts={data.mediaAccounts}
+          platforms={data.mediaPlatforms}
+        />
+      </Section>
+      <Section title="线索与跟进">
+        <LeadsPanel token={token} workspaceId={workspaceId} currentUserId={data.user.id} />
       </Section>
       <Box id="matrix-publish-workload" sx={{ scrollMarginTop: 88 }}>
         <Section title="账号发布工作负载">

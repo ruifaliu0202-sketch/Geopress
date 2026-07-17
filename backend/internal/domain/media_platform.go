@@ -3,23 +3,29 @@ package domain
 type ConnectorCapability string
 
 const (
-	ConnectorCapabilityAuthorization     ConnectorCapability = "authorization"
-	ConnectorCapabilityProfileSync       ConnectorCapability = "profile_sync"
-	ConnectorCapabilityContentPublish    ConnectorCapability = "content_publish"
-	ConnectorCapabilityMetricIngestion   ConnectorCapability = "metric_ingestion"
-	ConnectorCapabilityCommentIngestion  ConnectorCapability = "comment_ingestion"
-	ConnectorCapabilityManualPublish     ConnectorCapability = "manual_publish"
-	ConnectorCapabilityManualMetricInput ConnectorCapability = "manual_metric_input"
+	ConnectorCapabilityAuthorization          ConnectorCapability = "authorization"
+	ConnectorCapabilityProfileSync            ConnectorCapability = "profile_sync"
+	ConnectorCapabilityContentPublish         ConnectorCapability = "content_publish"
+	ConnectorCapabilityMetricIngestion        ConnectorCapability = "metric_ingestion"
+	ConnectorCapabilityCommentIngestion       ConnectorCapability = "comment_ingestion"
+	ConnectorCapabilityDirectMessageIngestion ConnectorCapability = "direct_message_ingestion"
+	ConnectorCapabilityCommentReply           ConnectorCapability = "comment_reply"
+	ConnectorCapabilityDirectMessageReply     ConnectorCapability = "direct_message_reply"
+	ConnectorCapabilityManualPublish          ConnectorCapability = "manual_publish"
+	ConnectorCapabilityManualMetricInput      ConnectorCapability = "manual_metric_input"
 )
 
 var supportedConnectorCapabilities = map[ConnectorCapability]bool{
-	ConnectorCapabilityAuthorization:     true,
-	ConnectorCapabilityProfileSync:       true,
-	ConnectorCapabilityContentPublish:    true,
-	ConnectorCapabilityMetricIngestion:   true,
-	ConnectorCapabilityCommentIngestion:  true,
-	ConnectorCapabilityManualPublish:     true,
-	ConnectorCapabilityManualMetricInput: true,
+	ConnectorCapabilityAuthorization:          true,
+	ConnectorCapabilityProfileSync:            true,
+	ConnectorCapabilityContentPublish:         true,
+	ConnectorCapabilityMetricIngestion:        true,
+	ConnectorCapabilityCommentIngestion:       true,
+	ConnectorCapabilityDirectMessageIngestion: true,
+	ConnectorCapabilityCommentReply:           true,
+	ConnectorCapabilityDirectMessageReply:     true,
+	ConnectorCapabilityManualPublish:          true,
+	ConnectorCapabilityManualMetricInput:      true,
 }
 
 type ConnectorCapabilityMode string
