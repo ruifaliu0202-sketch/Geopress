@@ -6,14 +6,15 @@ import CloseIcon from '@mui/icons-material/Close';
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import DoneAllIcon from '@mui/icons-material/DoneAll';
 import SendIcon from '@mui/icons-material/Send';
+import PersonAddAltOutlinedIcon from '@mui/icons-material/PersonAddAltOutlined';
 import type { WorkspaceMember } from '../../../../types';
 import { confirmManualEngagementReply, createEngagementReply, markEngagementRead, patchEngagementConversation } from './api';
 import { deliveryStatusLabel, engagementChannelLabel, engagementStatusLabel, engagementStatusOptions, pendingManualReply } from './model';
 import type { EngagementDetail, EngagementStatus } from './types';
 
-export function EngagementDetailDrawer({ detail, token, workspaceId, members, canMutate, loading, error, onClose, onChanged }: {
+export function EngagementDetailDrawer({ detail, token, workspaceId, members, canMutate, loading, error, onClose, onChanged, onCreateLead }: {
   detail: EngagementDetail | null; token: string; workspaceId: string; members: WorkspaceMember[]; canMutate: boolean;
-  loading: boolean; error: string | null; onClose: () => void; onChanged: () => Promise<void>;
+  loading: boolean; error: string | null; onClose: () => void; onChanged: () => Promise<void>; onCreateLead?: () => Promise<void>;
 }) {
   const [status, setStatus] = useState<EngagementStatus>('open');
   const [assignee, setAssignee] = useState('');
@@ -48,7 +49,7 @@ export function EngagementDetailDrawer({ detail, token, workspaceId, members, ca
             <FormControl size="small" fullWidth><InputLabel>负责人</InputLabel><Select label="负责人" value={assignee} onChange={(event) => setAssignee(String(event.target.value))}><MenuItem value="">未分配</MenuItem>{members.map((member) => <MenuItem key={member.userId} value={member.userId}>{member.name || member.email || member.userId}</MenuItem>)}</Select></FormControl>
           </Stack>
           <TextField size="small" label="标签" value={tags} onChange={(event) => setTags(event.target.value)} />
-          <Stack direction="row" spacing={1}><Button variant="outlined" disabled={busy} onClick={() => void act(() => patchEngagementConversation(token, workspaceId, conversation.id, { expectedVersion: conversation.version, status, assignedUserId: assignee, tags: tags.split(',').map((item) => item.trim()).filter(Boolean) }))}>保存处理状态</Button><Button startIcon={<DoneAllIcon />} disabled={busy || conversation.unreadCount === 0} onClick={() => void act(() => markEngagementRead(token, workspaceId, conversation.id, conversation.lastSequence))}>标为已读</Button></Stack>
+          <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap><Button variant="outlined" disabled={busy} onClick={() => void act(() => patchEngagementConversation(token, workspaceId, conversation.id, { expectedVersion: conversation.version, status, assignedUserId: assignee, tags: tags.split(',').map((item) => item.trim()).filter(Boolean) }))}>保存处理状态</Button><Button startIcon={<DoneAllIcon />} disabled={busy || conversation.unreadCount === 0} onClick={() => void act(() => markEngagementRead(token, workspaceId, conversation.id, conversation.lastSequence))}>标为已读</Button>{onCreateLead && <Button startIcon={<PersonAddAltOutlinedIcon />} disabled={busy} onClick={() => void act(onCreateLead)}>创建线索</Button>}</Stack>
         </Stack>}
         <Divider />
         <Stack spacing={1.25}>{detail.messages.map((message) => {

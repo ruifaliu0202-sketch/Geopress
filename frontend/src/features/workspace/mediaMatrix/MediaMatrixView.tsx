@@ -58,6 +58,7 @@ import { MatrixAlertsPanel } from './MatrixAlertsPanel';
 import { MatrixAnalyticsPanel } from './MatrixAnalyticsPanel';
 import { PublishWorkloadPanel } from './PublishWorkloadPanel';
 import { EngagementInboxPanel } from './engagement';
+import { LeadsPanel } from './leads';
 import { historyFromDate, selectContentSyncTarget } from './viewModel';
 
 export type MediaMatrixViewProps = {
@@ -1511,6 +1512,9 @@ export function MediaMatrixView({
           accounts={data.mediaAccounts}
           platforms={data.mediaPlatforms}
         />
+      </Section>
+      <Section title="线索与跟进">
+        <LeadsPanel token={token} workspaceId={workspaceId} currentUserId={data.user.id} />
       </Section>
       <Box id="matrix-publish-workload" sx={{ scrollMarginTop: 88 }}>
         <Section title="账号发布工作负载">

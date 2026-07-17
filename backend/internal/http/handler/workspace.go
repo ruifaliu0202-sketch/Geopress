@@ -31,6 +31,7 @@ import (
 	"geopress/backend/internal/integration/manual"
 	publishing "geopress/backend/internal/integration/publisher"
 	"geopress/backend/internal/integration/xiaohongshu"
+	"geopress/backend/internal/leads"
 	"geopress/backend/internal/matrixalerts"
 	"geopress/backend/internal/matrixanalysis"
 	"geopress/backend/internal/mediaaccountops"
@@ -71,6 +72,7 @@ type WorkspaceHandler struct {
 	matrixAlertStore             matrixalerts.Store
 	matrixAnalysisStore          matrixanalysis.Store
 	engagementService            *engagement.Service
+	leadsService                 *leads.Service
 	publishResults               []model.PublishResultRecord
 	schedules                    []model.PublishSchedule
 	jobs                         []model.PublishJob
@@ -874,6 +876,7 @@ func NewWorkspaceHandlerWithError(db *database.DB, aiConfig *ai.RuntimeConfig) (
 	if db != nil && db.SQL() != nil {
 		h.matrixAlertStore = matrixalerts.NewPostgresStore(db)
 		h.engagementService = engagement.NewService(engagement.NewPostgresStore(db.SQL()), engagement.NewDefaultRegistry())
+		h.leadsService = leads.NewService(leads.NewPostgresStore(db.SQL()))
 	} else {
 		memoryAlerts := matrixalerts.NewMemoryStore()
 		for _, member := range h.members {
@@ -881,6 +884,7 @@ func NewWorkspaceHandlerWithError(db *database.DB, aiConfig *ai.RuntimeConfig) (
 		}
 		h.matrixAlertStore = memoryAlerts
 		h.engagementService = engagement.NewService(engagement.NewMemoryStore(), engagement.NewDefaultRegistry())
+		h.leadsService = leads.NewService(leads.NewMemoryStore())
 	}
 	h.matrixAnalysisStore = matrixanalysis.EnsureStore(db, h.matrixAnalysisInputLocked())
 
@@ -1104,6 +1108,7 @@ func (h *WorkspaceHandler) Register(router gin.IRouter, auth gin.HandlerFunc) {
 	protected.GET("/media-account-matrix/report-snapshots", h.ListMatrixReportSnapshots)
 	protected.POST("/media-account-matrix/report-definitions/:definitionId/snapshots", h.GenerateMatrixReportSnapshot)
 	h.registerEngagementRoutes(protected)
+	h.registerLeadRoutes(protected)
 	protected.GET("/media-account-matrix", h.ListMediaAccountMatrix)
 	protected.GET("/media-account-matrix/publish-workload", h.ListMediaAccountPublishWorkload)
 	protected.GET("/media-account-matrix/:accountId", h.GetMediaAccountMatrixItem)

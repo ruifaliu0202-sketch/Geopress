@@ -7,6 +7,7 @@ import VisibilityOutlinedIcon from '@mui/icons-material/VisibilityOutlined';
 import { fetchMediaAccountWorkspaceMembers } from '../../../../api';
 import type { MediaAccount, MediaPlatform, WorkspaceMember } from '../../../../types';
 import { fetchEngagementConversations, fetchEngagementDetail } from './api';
+import { deriveLead } from '../leads/api';
 import { EngagementDetailDrawer } from './EngagementDetailDrawer';
 import { EngagementImportDialog } from './EngagementImportDialog';
 import { canOperateEngagement, engagementChannelLabel, engagementStatusLabel, engagementStatusOptions } from './model';
@@ -59,6 +60,19 @@ export function EngagementInboxPanel({ token, workspaceId, currentUserId, accoun
   const role = members.find((member) => member.userId === currentUserId)?.role;
   const canMutate = canOperateEngagement(role);
   const filteredAccounts = accounts.filter((account) => !platformId || account.platformId === platformId);
+  const createLeadFromDetail = async () => {
+    if (!detail) return;
+    const inbound = [...detail.messages].reverse().find((message) => message.direction === 'inbound');
+    await deriveLead(token, workspaceId, {
+      sourceType: inbound ? 'engagement_message' : 'engagement_conversation',
+      conversationId: detail.conversation.id,
+      messageId: inbound?.id,
+      title: detail.conversation.externalConversationId || '互动线索',
+      displayName: detail.participants.find((participant) => participant.role === 'external')?.displayName
+        || detail.participants.find((participant) => participant.role === 'unknown')?.displayName,
+    });
+    await refreshDetail();
+  };
 
   return <Stack spacing={2}>
     <Stack direction={{ xs: 'column', lg: 'row' }} spacing={1.5} justifyContent="space-between" alignItems={{ xs: 'stretch', lg: 'center' }}>
@@ -81,7 +95,7 @@ export function EngagementInboxPanel({ token, workspaceId, currentUserId, accoun
         <TableCell align="right"><Button size="small" startIcon={<VisibilityOutlinedIcon />} onClick={() => void openDetail(item.id)}>详情</Button></TableCell>
       </TableRow>)}</TableBody></Table></TableContainer>}
     {page.hasMore && <Button variant="outlined" disabled={loadingMore} onClick={() => void load(page.nextCursor, true)} sx={{ alignSelf: 'center' }}>{loadingMore ? '加载中' : '加载更多'}</Button>}
-    <EngagementDetailDrawer detail={detail} token={token} workspaceId={workspaceId} members={members} canMutate={canMutate} loading={detailLoading} error={detailError} onClose={() => setDetail(null)} onChanged={refreshDetail} />
+    <EngagementDetailDrawer detail={detail} token={token} workspaceId={workspaceId} members={members} canMutate={canMutate} loading={detailLoading} error={detailError} onClose={() => setDetail(null)} onChanged={refreshDetail} onCreateLead={canMutate ? createLeadFromDetail : undefined} />
     <EngagementImportDialog open={importOpen} token={token} workspaceId={workspaceId} accounts={accounts} onClose={() => setImportOpen(false)} onImported={() => { void load(); }} />
   </Stack>;
 }

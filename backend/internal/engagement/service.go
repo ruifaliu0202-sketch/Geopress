@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"geopress/backend/internal/domain"
+	"geopress/backend/internal/mediaaccountops"
 )
 
 type Service struct {
@@ -34,7 +35,7 @@ func CanRead(role string) bool {
 }
 
 func CanMutate(role string) bool {
-	return domain.WorkspaceRole(role).CanManageWorkspace()
+	return mediaaccountops.CanMutate(role)
 }
 
 func (s *Service) List(ctx context.Context, role string, query Query) (Page, error) {
