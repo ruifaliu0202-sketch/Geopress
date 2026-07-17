@@ -2,8 +2,8 @@
 
 | Node | Status | Owner | Branch / Worktree | Commit | Verification | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
-| T01 | in_progress | matrix-core-agent | `plan/media-matrix-core` / `/home/ruifa/Project/Geopress-matrix-core` | - | - | Platform-driven surface and feature boundary assigned. |
-| T02 | pending | - | - | - | - | - |
+| T01 | completed | matrix-core-agent | `plan/media-matrix-core` / `/home/ruifa/Project/Geopress-matrix-core` | `f848b29` | `npm run lint`; `npm run build`; `git diff --check` | Root accepted platform-ID routing, existing bind-dialog wiring, and feature extraction. |
+| T02 | in_progress | matrix-core-agent | `plan/media-matrix-core` / `/home/ruifa/Project/Geopress-matrix-core` | - | - | Durable sync state machine, worker, collectors, and migration `0034` assigned. |
 | T03 | pending | - | - | - | - | - |
 | T04 | pending | - | - | - | - | - |
 | T05 | pending | - | - | - | - | - |
