@@ -35,6 +35,14 @@ The root agent owns the approved plan, canonical progress ledger, worktree creat
 - T07 derives deltas only from comparable observed endpoints, selects one latest cumulative content point per publication before aggregation, keeps exposure and view separate, and never averages engagement rates with different bases.
 - Matrix CSV export uses structured encoding, prevents spreadsheet formula injection, and excludes credentials, sessions, dynamic headers, and full raw evidence.
 
+## P2 Integration Gates
+
+- T08 owns a separate engagement domain and connector capability contract. Production platform ingestion and reply capabilities default to disabled until an observed adapter exists; unsupported replies terminate explicitly or use a recorded `manual_required` handoff. Conversation/message deduplication, per-user unread state, checkpoint advancement, and reply command fencing are durable and tenant-scoped.
+- T09 creates leads only from an explicit operator action. Interaction, form, and link source events remain immutable lineage evidence; stage transitions, ownership, follow-ups, contact constraints, and conversion evidence are backend-enforced. Raw email or phone values require a runtime CRM data key outside `system_secrets`; without it, only masked/platform identities are accepted.
+- T10 uses an immutable commercial event ledger. Planned, accrued, realized, and proxy values remain separate; payable creator settlements are not treated as paid. Fact confidence and attribution confidence remain distinct, allocation links are not confused with lineage links, and ROI is returned only for comparable currency and sufficient observed evidence.
+- T11 stores watchlists, external targets, observations, and insights outside owned media-account and metric tables. Comparisons require compatible unit, semantic, window, aggregation, and rate basis; stale or low-confidence observations remain evidence and do not produce rankings. Campaign/Create handoff carries only a saved insight and its evidence IDs.
+- T08-T11 mutations reuse T04 workspace-role guards. Growth features keep feature-local models, repositories, handlers, API clients, and UI; central router, Runtime, Matrix registry, and navigation edits remain minimal and are integrated by the root agent.
+
 Parallel growth branches must place feature-specific Go models, repositories, handlers, frontend API/types, and UI under focused files or packages. Central router, workspace snapshot, navigation, and matrix registry edits must remain minimal so the root can integrate them deliberately.
 
 ## Acceptance
