@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Box,
@@ -26,9 +26,14 @@ import AddIcon from '@mui/icons-material/Add';
 import AutorenewIcon from '@mui/icons-material/Autorenew';
 import LoginOutlinedIcon from '@mui/icons-material/LoginOutlined';
 import VisibilityOutlinedIcon from '@mui/icons-material/VisibilityOutlined';
-import { fetchContentMetrics, fetchMediaAccountMatrix, requestMediaAccountSync } from '../../../api';
+import {
+  fetchContentMetricPage,
+  fetchMediaAccountMatrix,
+  fetchMediaAccountMetricSnapshotPage,
+  requestMediaAccountSync,
+} from '../../../api';
 import { InfoRow, MetricCard, Section } from '../../../components/common';
-import type { ContentMetric, MediaAccountMatrixItem, WorkspaceData } from '../../../types';
+import type { ContentMetric, MediaAccountMatrixItem, MediaAccountMetricSnapshot, MetricHistoryPageInfo, WorkspaceData } from '../../../types';
 import {
   accountName,
   connectMethodLabel,
@@ -45,6 +50,10 @@ import {
   type MatrixPlatformConfig,
   type MatrixPlatformKey,
 } from './model';
+import { AccountTrendPanel } from './AccountTrendPanel';
+import { ContentMetricsPanel } from './ContentMetricsPanel';
+import { MatrixMetricFilters } from './MatrixMetricFilters';
+import { historyFromDate, selectContentSyncTarget } from './viewModel';
 
 export type MediaMatrixViewProps = {
   token: string;
@@ -397,13 +406,21 @@ function matrixPublishBackflowViews(
   data: WorkspaceData,
   platformConfigs: MatrixPlatformConfig[],
 ): MatrixPublishBackflowView[] {
-  return metrics.map((item) => {
+  // 历史行可能是 lifetime cumulative，同一发布对象只取最新快照用于概览，不能跨日期求和。
+  const seen = new Set<string>();
+  const latestMetrics = metrics.filter((item) => {
+    const key = item.publishJobId || `${item.mediaAccountId}:${item.externalContentId || item.contentId}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  return latestMetrics.map((item) => {
     const account = accounts.find((candidate) => candidate.id === item.mediaAccountId);
     const platform = data.mediaPlatforms.find((candidate) => candidate.id === item.platformId);
     const platformKey = account?.platformKey || platformKeyForId(item.platformId);
     const platformConfig = platformConfigByKey(platformConfigs, platformKey);
     const publishJob = data.publishJobs.find((job) => job.id === item.publishJobId);
-    const readCount = item.viewCount || item.impressionCount;
+    const readCount = item.viewCount;
     return {
       id: item.id,
       platformId: item.platformId,
@@ -890,32 +907,92 @@ export function MediaMatrixView({
   const [selectedAccountId, setSelectedAccountId] = useState('');
   const [groupFilter, setGroupFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [rangeDays, setRangeDays] = useState<7 | 30 | 90>(30);
+  const [metricPlatformId, setMetricPlatformId] = useState('');
+  const [metricAccountId, setMetricAccountId] = useState('');
+  const [metricContentId, setMetricContentId] = useState('');
   const [matrixState, setMatrixState] = useState<AsyncState<MediaAccountMatrixItem[]>>({ ...emptyState, items: [] });
   const [contentMetricState, setContentMetricState] = useState<AsyncState<ContentMetric[]>>({ ...emptyState, items: [] });
+  const [accountMetricState, setAccountMetricState] = useState<AsyncState<MediaAccountMetricSnapshot[]>>({ ...emptyState, items: [] });
+  const [contentPageInfo, setContentPageInfo] = useState<MetricHistoryPageInfo>({ limit: 100, hasMore: false });
+  const [accountFreshness, setAccountFreshness] = useState<'fresh' | 'stale' | 'expired' | 'missing'>('missing');
+  const [contentFreshness, setContentFreshness] = useState<'fresh' | 'stale' | 'expired' | 'missing'>('missing');
+  const [loadingMoreMetrics, setLoadingMoreMetrics] = useState(false);
+  const contentRequestGeneration = useRef(0);
+  const accountRequestGeneration = useRef(0);
   const [syncingId, setSyncingId] = useState('');
   const [syncError, setSyncError] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
+  const loadMatrix = useCallback(async () => {
     setMatrixState((current) => ({ ...current, loading: true, error: null }));
-    setContentMetricState((current) => ({ ...current, loading: true, error: null }));
     try {
-      const [matrixItems, contentMetrics] = await Promise.all([
-        fetchMediaAccountMatrix(token, workspaceId),
-        fetchContentMetrics(token, workspaceId, { limit: 200 }),
-      ]);
+      const matrixItems = await fetchMediaAccountMatrix(token, workspaceId);
       setMatrixState({ items: matrixItems, loading: false, error: null });
-      setContentMetricState({ items: contentMetrics, loading: false, error: null });
       setSelectedAccountId((current) => current || matrixItems[0]?.account.id || data.mediaAccounts[0]?.id || '');
     } catch (err) {
       const message = errorMessage(err, '媒体矩阵加载失败');
       setMatrixState((current) => ({ ...current, loading: false, error: message }));
-      setContentMetricState((current) => ({ ...current, loading: false, error: message }));
     }
   }, [data.mediaAccounts, token, workspaceId]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    void loadMatrix();
+  }, [loadMatrix]);
+
+  const loadContentHistory = useCallback(async (cursor = '', append = false) => {
+    const generation = ++contentRequestGeneration.current;
+    if (append) setLoadingMoreMetrics(true);
+    else setContentMetricState((current) => ({ ...current, loading: true, error: null }));
+    try {
+      const response = await fetchContentMetricPage(token, workspaceId, {
+        platformId: metricPlatformId || undefined,
+        mediaAccountId: metricAccountId || undefined,
+        contentId: metricContentId || undefined,
+        from: historyFromDate(rangeDays),
+        limit: 100,
+        cursor: cursor || undefined,
+      });
+      if (generation !== contentRequestGeneration.current) return;
+      setContentMetricState((current) => ({ items: append ? [...current.items, ...response.items] : response.items, loading: false, error: null }));
+      setContentPageInfo(response.pageInfo);
+      setContentFreshness(response.latestFreshnessStatus);
+    } catch (err) {
+      if (generation !== contentRequestGeneration.current) return;
+      setContentMetricState((current) => ({ ...current, loading: false, error: errorMessage(err, '内容指标加载失败') }));
+    } finally {
+      if (generation === contentRequestGeneration.current) setLoadingMoreMetrics(false);
+    }
+  }, [metricAccountId, metricContentId, metricPlatformId, rangeDays, token, workspaceId]);
+
+  useEffect(() => {
+    void loadContentHistory();
+  }, [loadContentHistory]);
+
+  const loadAccountHistory = useCallback(async () => {
+    const generation = ++accountRequestGeneration.current;
+    if (!selectedAccountId) {
+      setAccountMetricState({ ...emptyState, items: [] });
+      setAccountFreshness('missing');
+      return;
+    }
+    setAccountMetricState((current) => ({ ...current, loading: true, error: null }));
+    try {
+      const response = await fetchMediaAccountMetricSnapshotPage(token, workspaceId, selectedAccountId, {
+        from: historyFromDate(rangeDays),
+        limit: 90,
+      });
+      if (generation !== accountRequestGeneration.current) return;
+      setAccountMetricState({ items: response.items, loading: false, error: null });
+      setAccountFreshness(response.latestFreshnessStatus);
+    } catch (err) {
+      if (generation !== accountRequestGeneration.current) return;
+      setAccountMetricState((current) => ({ ...current, loading: false, error: errorMessage(err, '账号趋势加载失败') }));
+    }
+  }, [rangeDays, selectedAccountId, token, workspaceId]);
+
+  useEffect(() => {
+    void loadAccountHistory();
+  }, [loadAccountHistory]);
 
   const matrixItems = useMemo(
     () => (matrixState.items.length > 0 ? matrixState.items : fallbackMatrixItems(data)),
@@ -972,22 +1049,39 @@ export function MediaMatrixView({
     const statusOK = statusFilter === 'all' || account.status === statusFilter;
     return groupOK && statusOK;
   });
-  const selectedAccount =
-    platformAccounts.find((account) => account.id === selectedAccountId) ??
-    platformAccounts[0] ??
-    accounts.find((account) => account.id === selectedAccountId) ??
-    accounts[0];
+  const selectableAccounts = activeTab === matrixOverviewKey ? accounts : platformAccounts;
+  const selectedAccount = selectableAccounts.find((account) => account.id === selectedAccountId) ?? selectableAccounts[0];
 
-  const runSync = async (accountId: string, syncType: 'metrics' | 'content_metrics' | 'full' = 'full') => {
+  useEffect(() => {
+    if (activeTab === matrixOverviewKey) return;
+    if (platformAccounts.some((account) => account.id === selectedAccountId)) return;
+    const nextAccountId = platformAccounts[0]?.id ?? '';
+    if (selectedAccountId !== nextAccountId) setSelectedAccountId(nextAccountId);
+  }, [activeTab, platformAccounts, selectedAccountId]);
+
+  const contentSyncTarget = selectContentSyncTarget({
+    jobs: data.publishJobs,
+    metrics: contentMetricState.items,
+    accounts: data.mediaAccounts,
+    platformId: metricPlatformId || undefined,
+    accountId: metricAccountId || undefined,
+    contentId: metricContentId || undefined,
+  });
+
+  const runSync = async (
+    accountId: string,
+    syncType: 'metrics' | 'content_metrics' | 'full' = 'full',
+    requestPayload: Record<string, unknown> = {},
+  ) => {
     setSyncingId(accountId);
     setSyncError(null);
     try {
       await requestMediaAccountSync(token, workspaceId, accountId, {
         syncType,
-        idempotencyKey: `${syncType}:${accountId}:${new Date().toISOString().slice(0, 16)}`,
-        requestPayload: { requestedFrom: 'media_matrix_page' },
+        idempotencyKey: `${syncType}:${accountId}:${String(requestPayload.publishJobId ?? '')}:${Date.now()}`,
+        requestPayload: { requestedFrom: 'media_matrix_page', ...requestPayload },
       });
-      await load();
+      await Promise.all([loadMatrix(), loadContentHistory(), loadAccountHistory()]);
       onChanged();
     } catch (err) {
       setSyncError(errorMessage(err, '同步任务创建失败'));
@@ -999,12 +1093,75 @@ export function MediaMatrixView({
   const selectTab = (value: MatrixPlatformKey) => {
     setActiveTab(value);
     if (value !== matrixOverviewKey) {
+      setMetricPlatformId(value);
+      setMetricAccountId('');
+      setMetricContentId('');
       const first = accounts.find((account) => account.platformKey === value);
-      if (first) {
-        setSelectedAccountId(first.id);
-      }
+      setSelectedAccountId(first?.id ?? '');
+    } else {
+      setMetricPlatformId('');
     }
   };
+
+  const renderHistoryPanels = () => (
+    <>
+      <Section title="历史指标筛选">
+        <MatrixMetricFilters
+          rangeDays={rangeDays}
+          platformId={metricPlatformId}
+          accountId={metricAccountId}
+          contentId={metricContentId}
+          platforms={platformConfigs.map((platform) => ({ id: platform.key, label: platform.label }))}
+          accounts={accounts.filter((account) => !metricPlatformId || account.platformId === metricPlatformId).map((account) => ({ id: account.id, label: account.name }))}
+          contents={data.contents.map((content) => ({ id: content.id, label: content.title || content.id }))}
+          onRangeChange={setRangeDays}
+          onPlatformChange={(value) => {
+            setMetricPlatformId(value);
+            setMetricAccountId('');
+            if (value) setActiveTab(value);
+            else setActiveTab(matrixOverviewKey);
+          }}
+          onAccountChange={(value) => {
+            setMetricAccountId(value);
+            if (value) setSelectedAccountId(value);
+          }}
+          onContentChange={setMetricContentId}
+        />
+      </Section>
+      <Section title={selectedAccount ? `${selectedAccount.name}账号趋势` : '账号趋势'}>
+        <AccountTrendPanel
+          accountName={selectedAccount?.name ?? ''}
+          items={accountMetricState.items}
+          loading={accountMetricState.loading}
+          error={accountMetricState.error}
+          freshnessStatus={accountFreshness}
+          onSync={() => selectedAccount && void runSync(selectedAccount.id, 'full')}
+          syncing={Boolean(selectedAccount && syncingId === selectedAccount.id)}
+        />
+      </Section>
+      <Section title="内容指标历史">
+        <ContentMetricsPanel
+          items={contentMetricState.items}
+          pageInfo={contentPageInfo}
+          loading={contentMetricState.loading}
+          loadingMore={loadingMoreMetrics}
+          error={contentMetricState.error}
+          freshnessStatus={contentFreshness}
+          accountName={(id) => accountName(data.mediaAccounts, id)}
+          platformName={(id) => platformName(data.mediaPlatforms, id)}
+          contentName={(id) => contentName(data.contents, id)}
+          onLoadMore={() => void loadContentHistory(contentPageInfo.nextCursor, true)}
+          onSync={() => contentSyncTarget && void runSync(contentSyncTarget.mediaAccountId, 'content_metrics', {
+            publishJobId: contentSyncTarget.publishJobId,
+            contentId: contentSyncTarget.contentId,
+            externalContentId: contentSyncTarget.externalContentId,
+            externalUrl: contentSyncTarget.externalUrl,
+          })}
+          canSync={Boolean(contentSyncTarget)}
+        />
+      </Section>
+    </>
+  );
 
   const renderPlatformTab = () => (
     <Stack spacing={3}>
@@ -1104,7 +1261,10 @@ export function MediaMatrixView({
                       key={account.id}
                       hover
                       selected={account.id === selectedAccountId}
-                      onClick={() => setSelectedAccountId(account.id)}
+                      onClick={() => {
+                        setSelectedAccountId(account.id);
+                        setMetricAccountId(account.id);
+                      }}
                       sx={{ cursor: 'pointer' }}
                     >
                     <TableCell sx={{ minWidth: 190 }}>
@@ -1238,57 +1398,6 @@ export function MediaMatrixView({
         )}
       </Grid>
 
-      <Grid container spacing={2}>
-        <Grid size={{ xs: 12 }}>
-          <Section title="发布任务回流 / 单篇内容数据">
-            {contentMetricState.loading ? (
-              <LoadingRow label="正在加载发布回流数据" />
-            ) : platformContentRows.length === 0 ? (
-              <EmptyText>当前平台暂无单篇发布数据</EmptyText>
-            ) : (
-              <ProductTable minWidth={900}>
-                <TableHead>
-                  <TableRow>
-                    <TableCell>内容</TableCell>
-                    <TableCell>账号</TableCell>
-                    <TableCell>状态</TableCell>
-                    <TableCell>阅读</TableCell>
-                    <TableCell>互动</TableCell>
-                    <TableCell>采集时间</TableCell>
-                    <TableCell>外部链接</TableCell>
-                  </TableRow>
-                </TableHead>
-                <TableBody>
-                  {platformContentRows.map((item) => (
-                    <TableRow key={item.id} hover>
-                      <TableCell sx={{ minWidth: 220 }}>
-                        <Typography fontWeight={700} sx={secondaryTextSx}>
-                          {item.contentTitle}
-                        </Typography>
-                        <Typography variant="body2" color="text.secondary">
-                          {item.sourceLabel}
-                        </Typography>
-                      </TableCell>
-                      <TableCell sx={{ minWidth: 140 }}>{item.accountName}</TableCell>
-                      <TableCell>
-                        <Chip size="small" label={matrixStatusLabel(item.status)} color={matrixStatusColor(item.status)} />
-                      </TableCell>
-                      <TableCell>{compactNumber(item.readCount)}</TableCell>
-                      <TableCell>{(item.likeCount + item.commentCount).toLocaleString()}</TableCell>
-                      <TableCell>{item.capturedAt}</TableCell>
-                      <TableCell sx={{ minWidth: 220 }}>
-                        <Typography variant="body2" sx={wrappingTextSx}>
-                          {item.externalUrl || '-'}
-                        </Typography>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </ProductTable>
-            )}
-          </Section>
-        </Grid>
-      </Grid>
     </Stack>
   );
 
@@ -1356,6 +1465,7 @@ export function MediaMatrixView({
       ) : (
         renderPlatformTab()
       )}
+      {renderHistoryPanels()}
     </Stack>
   );
 }

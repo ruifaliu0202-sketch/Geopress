@@ -291,49 +291,85 @@ type MediaAccount struct {
 }
 
 type MediaAccountMetricSnapshot struct {
-	ID                 string         `json:"id"`
-	WorkspaceID        string         `json:"workspaceId"`
-	MediaAccountID     string         `json:"mediaAccountId"`
-	PlatformID         string         `json:"platformId"`
-	Source             string         `json:"source"`
-	CapturedAt         time.Time      `json:"capturedAt"`
-	FollowerCount      int            `json:"followerCount"`
-	FollowingCount     int            `json:"followingCount"`
-	ContentCount       int            `json:"contentCount"`
-	TotalLikeCount     int            `json:"totalLikeCount"`
-	TotalFavoriteCount int            `json:"totalFavoriteCount"`
-	TotalCommentCount  int            `json:"totalCommentCount"`
-	TotalShareCount    int            `json:"totalShareCount"`
-	EngagementRate     float64        `json:"engagementRate"`
-	AudienceSignals    map[string]any `json:"audienceSignals"`
-	Profile            map[string]any `json:"profile"`
-	RawMetrics         map[string]any `json:"rawMetrics"`
-	FreshnessStatus    string         `json:"freshnessStatus"`
-	CreatedAt          time.Time      `json:"createdAt"`
+	ID                 string                    `json:"id"`
+	WorkspaceID        string                    `json:"workspaceId"`
+	MediaAccountID     string                    `json:"mediaAccountId"`
+	PlatformID         string                    `json:"platformId"`
+	Source             string                    `json:"source"`
+	CapturedAt         time.Time                 `json:"capturedAt"`
+	FollowerCount      int                       `json:"followerCount"`
+	FollowingCount     int                       `json:"followingCount"`
+	ContentCount       int                       `json:"contentCount"`
+	TotalLikeCount     int                       `json:"totalLikeCount"`
+	TotalFavoriteCount int                       `json:"totalFavoriteCount"`
+	TotalCommentCount  int                       `json:"totalCommentCount"`
+	TotalShareCount    int                       `json:"totalShareCount"`
+	EngagementRate     float64                   `json:"engagementRate"`
+	AudienceSignals    map[string]any            `json:"audienceSignals"`
+	Profile            map[string]any            `json:"profile"`
+	RawMetrics         map[string]any            `json:"rawMetrics"`
+	FreshnessStatus    string                    `json:"freshnessStatus"`
+	CreatedAt          time.Time                 `json:"createdAt"`
+	NormalizedMetrics  *NormalizedAccountMetrics `json:"normalizedMetrics,omitempty"`
 }
 
 type ContentMetric struct {
-	ID                  string         `json:"id"`
-	WorkspaceID         string         `json:"workspaceId"`
-	ContentID           string         `json:"contentId"`
-	PublishJobID        string         `json:"publishJobId"`
-	MediaAccountID      string         `json:"mediaAccountId"`
-	PlatformID          string         `json:"platformId"`
-	ExternalContentID   string         `json:"externalContentId"`
-	ExternalURL         string         `json:"externalUrl"`
-	MetricDate          string         `json:"metricDate"`
-	CapturedAt          time.Time      `json:"capturedAt"`
-	ImpressionCount     int            `json:"impressionCount"`
-	ViewCount           int            `json:"viewCount"`
-	LikeCount           int            `json:"likeCount"`
-	CommentCount        int            `json:"commentCount"`
-	ShareCount          int            `json:"shareCount"`
-	FavoriteCount       int            `json:"favoriteCount"`
-	ClickCount          int            `json:"clickCount"`
-	EngagementRate      float64        `json:"engagementRate"`
-	AttributionMetadata map[string]any `json:"attributionMetadata"`
-	RawMetrics          map[string]any `json:"rawMetrics"`
-	CreatedAt           time.Time      `json:"createdAt"`
+	ID                  string                    `json:"id"`
+	WorkspaceID         string                    `json:"workspaceId"`
+	ContentID           string                    `json:"contentId"`
+	PublishJobID        string                    `json:"publishJobId"`
+	MediaAccountID      string                    `json:"mediaAccountId"`
+	PlatformID          string                    `json:"platformId"`
+	ExternalContentID   string                    `json:"externalContentId"`
+	ExternalURL         string                    `json:"externalUrl"`
+	MetricDate          string                    `json:"metricDate"`
+	CapturedAt          time.Time                 `json:"capturedAt"`
+	ImpressionCount     int                       `json:"impressionCount"`
+	ViewCount           int                       `json:"viewCount"`
+	LikeCount           int                       `json:"likeCount"`
+	CommentCount        int                       `json:"commentCount"`
+	ShareCount          int                       `json:"shareCount"`
+	FavoriteCount       int                       `json:"favoriteCount"`
+	ClickCount          int                       `json:"clickCount"`
+	EngagementRate      float64                   `json:"engagementRate"`
+	AttributionMetadata map[string]any            `json:"attributionMetadata"`
+	RawMetrics          map[string]any            `json:"rawMetrics"`
+	CreatedAt           time.Time                 `json:"createdAt"`
+	NormalizedMetrics   *NormalizedContentMetrics `json:"normalizedMetrics,omitempty"`
+}
+
+type NormalizedMetricValue struct {
+	Value           *float64 `json:"value"`
+	Status          string   `json:"status"`
+	Reason          string   `json:"reason,omitempty"`
+	SourceKey       string   `json:"sourceKey,omitempty"`
+	AggregationMode string   `json:"aggregationMode"`
+	Basis           string   `json:"basis,omitempty"`
+}
+
+type NormalizedAccountMetrics struct {
+	FollowerCount          NormalizedMetricValue `json:"followerCount"`
+	FollowingCount         NormalizedMetricValue `json:"followingCount"`
+	ContentCount           NormalizedMetricValue `json:"contentCount"`
+	TotalLikeCount         NormalizedMetricValue `json:"totalLikeCount"`
+	TotalFavoriteCount     NormalizedMetricValue `json:"totalFavoriteCount"`
+	TotalCommentCount      NormalizedMetricValue `json:"totalCommentCount"`
+	TotalShareCount        NormalizedMetricValue `json:"totalShareCount"`
+	LikedAndFavoritedCount NormalizedMetricValue `json:"likedAndFavoritedCount"`
+	EngagementRate         NormalizedMetricValue `json:"engagementRate"`
+}
+
+type NormalizedContentMetrics struct {
+	ImpressionCount        NormalizedMetricValue `json:"impressionCount"`
+	ViewCount              NormalizedMetricValue `json:"viewCount"`
+	LikeCount              NormalizedMetricValue `json:"likeCount"`
+	CommentCount           NormalizedMetricValue `json:"commentCount"`
+	ShareCount             NormalizedMetricValue `json:"shareCount"`
+	FavoriteCount          NormalizedMetricValue `json:"favoriteCount"`
+	ClickCount             NormalizedMetricValue `json:"clickCount"`
+	EngagementCount        NormalizedMetricValue `json:"engagementCount"`
+	EngagementCompleteness string                `json:"engagementCompleteness"`
+	EngagementRate         NormalizedMetricValue `json:"engagementRate"`
 }
 
 type MediaAccountSyncJob struct {

@@ -45,6 +45,7 @@ import type {
   MediaAccount,
   MediaAccountMatrixItem,
   MediaAccountMetricSnapshot,
+  MetricHistoryResponse,
   MediaAccountSyncJob,
   MediaPlatform,
   Overview,
@@ -793,12 +794,27 @@ export async function fetchMediaAccountMetricSnapshots(
   accountId: string,
   limit = 90,
 ): Promise<MediaAccountMetricSnapshot[]> {
-  const response = await request<ListResponse<MediaAccountMetricSnapshot>>(
-    `/media-account-matrix/${accountId}/metric-snapshots?limit=${limit}`,
+  const response = await fetchMediaAccountMetricSnapshotPage(token, workspaceId, accountId, { limit });
+  return response.items;
+}
+
+export async function fetchMediaAccountMetricSnapshotPage(
+  token: string,
+  workspaceId: string,
+  accountId: string,
+  params: { from?: string; to?: string; limit?: number; cursor?: string } = {},
+): Promise<MetricHistoryResponse<MediaAccountMetricSnapshot>> {
+  const query = new URLSearchParams();
+  if (params.from) query.set('from', params.from);
+  if (params.to) query.set('to', params.to);
+  if (params.limit !== undefined) query.set('limit', String(params.limit));
+  if (params.cursor) query.set('cursor', params.cursor);
+  const suffix = query.toString() ? `?${query.toString()}` : '';
+  return request<MetricHistoryResponse<MediaAccountMetricSnapshot>>(
+    `/media-account-matrix/${accountId}/metric-snapshots${suffix}`,
     token,
     workspaceId,
   );
-  return response.items;
 }
 
 export async function fetchContentMetrics(
@@ -806,19 +822,39 @@ export async function fetchContentMetrics(
   workspaceId: string,
   params: { mediaAccountId?: string; contentId?: string; limit?: number } = {},
 ): Promise<ContentMetric[]> {
+  const response = await fetchContentMetricPage(token, workspaceId, params);
+  return response.items;
+}
+
+export async function fetchContentMetricPage(
+  token: string,
+  workspaceId: string,
+  params: { platformId?: string; mediaAccountId?: string; contentId?: string; from?: string; to?: string; limit?: number; cursor?: string } = {},
+): Promise<MetricHistoryResponse<ContentMetric>> {
   const query = new URLSearchParams();
+  if (params.platformId) {
+    query.set('platformId', params.platformId);
+  }
   if (params.mediaAccountId) {
     query.set('mediaAccountId', params.mediaAccountId);
   }
   if (params.contentId) {
     query.set('contentId', params.contentId);
   }
-  if (params.limit) {
+  if (params.from) {
+    query.set('from', params.from);
+  }
+  if (params.to) {
+    query.set('to', params.to);
+  }
+  if (params.limit !== undefined) {
     query.set('limit', String(params.limit));
   }
+  if (params.cursor) {
+    query.set('cursor', params.cursor);
+  }
   const suffix = query.toString() ? `?${query.toString()}` : '';
-  const response = await request<ListResponse<ContentMetric>>(`/content-metrics${suffix}`, token, workspaceId);
-  return response.items;
+  return request<MetricHistoryResponse<ContentMetric>>(`/content-metrics${suffix}`, token, workspaceId);
 }
 
 export async function fetchCreationPerformance(

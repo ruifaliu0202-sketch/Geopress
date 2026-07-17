@@ -59,6 +59,7 @@ type WorkspaceHandler struct {
 	contents                     []model.Content
 	contentVariants              []model.ContentVariant
 	contentMetrics               []model.ContentMetric
+	mediaAccountMetricSnapshots  []model.MediaAccountMetricSnapshot
 	mediaAccountSyncJobs         []model.MediaAccountSyncJob
 	publishResults               []model.PublishResultRecord
 	schedules                    []model.PublishSchedule
