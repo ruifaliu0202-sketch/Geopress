@@ -1,9 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { selectContentSyncTarget } from '../src/features/workspace/mediaMatrix/viewModel.ts';
+import { historyFromDate, selectContentSyncTarget } from '../src/features/workspace/mediaMatrix/viewModel.ts';
 
 const account = { id: 'account-1', platformId: 'platform-1' };
+
+test('historyFromDate includes today in the requested calendar-day window', () => {
+  for (const [days, offset] of [[7, 6], [30, 29], [90, 89]]) {
+    const expected = new Date();
+    expected.setUTCDate(expected.getUTCDate() - offset);
+    assert.equal(historyFromDate(days), expected.toISOString().slice(0, 10));
+  }
+});
 
 test('selectContentSyncTarget prefers a succeeded job with external identity', () => {
   const target = selectContentSyncTarget({

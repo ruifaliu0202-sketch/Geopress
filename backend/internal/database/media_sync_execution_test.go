@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -302,6 +303,64 @@ func TestMediaAccountSyncExecutionPostgres(t *testing.T) {
 	}
 	if jobRiskStatus != "pending" || resultRiskStatus != "pending" {
 		t.Fatalf("pending content risk was not persisted job=%q result=%q", jobRiskStatus, resultRiskStatus)
+	}
+
+	// A later profile sync may report a healthy account, but the active publish
+	// risk marker is authoritative until a dedicated recovery operation clears it.
+	profileJob := enqueue("job-profile-risk_"+suffix, account5, "key-profile-risk", now.Add(13*time.Second), 3)
+	profileClaim, found, err := db.ClaimMediaAccountSyncJob(ctx, "worker-profile-risk", now.Add(14*time.Second), time.Minute)
+	if err != nil || !found || profileClaim.ID != profileJob.ID {
+		t.Fatalf("profile risk job claim found=%v err=%v job=%#v", found, err, profileClaim)
+	}
+	healthyStatus, healthyNotes := "healthy", "collector reports healthy"
+	if err = db.CompleteMediaAccountSyncAccount(ctx, profileClaim, MediaAccountSyncAccountPatch{HealthStatus: &healthyStatus, HealthNotes: &healthyNotes}, nil, map[string]any{"profile": true}, now.Add(15*time.Second)); err != nil {
+		t.Fatalf("complete profile sync with active risk: %v", err)
+	}
+	var protectedNotes string
+	if err = db.SQL().QueryRowContext(ctx, `SELECT health_status, health_notes, credentials->>'publishRiskStatus' FROM media_accounts WHERE id = $1`, account5).Scan(&accountHealth, &protectedNotes, &accountRisk); err != nil {
+		t.Fatal(err)
+	}
+	if accountHealth != "restricted" || accountRisk != "restricted" || !strings.Contains(protectedNotes, "发布能力受限") {
+		t.Fatalf("profile sync cleared active publish risk health=%q notes=%q risk=%q", accountHealth, protectedNotes, accountRisk)
+	}
+
+	// Keep the compatibility path covered as well: legacy metric collectors pass
+	// a fully materialized account model through patchMediaAccountSyncAccountTx.
+	legacyTx, err := db.SQL().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyAccount := model.MediaAccount{
+		ID: account5, WorkspaceID: workspaceID, PlatformID: platformID, Name: "legacy collector",
+		Status: "connected", HealthStatus: "healthy", HealthNotes: "legacy healthy",
+		SyncEnabled: true, CredentialMeta: map[string]string{"publishRiskStatus": "restricted"},
+		MatrixMetadata: map[string]any{}, LastCheckedAt: now.Add(16 * time.Second),
+	}
+	if err = patchMediaAccountSyncAccountTx(ctx, legacyTx, legacyAccount); err != nil {
+		_ = legacyTx.Rollback()
+		t.Fatalf("legacy account patch with active risk: %v", err)
+	}
+	if err = legacyTx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.SQL().QueryRowContext(ctx, `SELECT health_status, health_notes, credentials->>'publishRiskStatus' FROM media_accounts WHERE id = $1`, account5).Scan(&accountHealth, &protectedNotes, &accountRisk); err != nil {
+		t.Fatal(err)
+	}
+	if accountHealth != "restricted" || accountRisk != "restricted" || !strings.Contains(protectedNotes, "发布能力受限") {
+		t.Fatalf("legacy sync cleared active publish risk health=%q notes=%q risk=%q", accountHealth, protectedNotes, accountRisk)
+	}
+}
+
+func TestProtectActivePublishRiskHealth(t *testing.T) {
+	protected := protectActivePublishRiskHealth(model.MediaAccount{
+		CredentialMeta: map[string]string{"publishRiskStatus": "RESTRICTED"}, HealthStatus: "healthy",
+	})
+	if protected.HealthStatus != "restricted" || !strings.Contains(protected.HealthNotes, "发布能力受限") {
+		t.Fatalf("active publish risk was not protected: %#v", protected)
+	}
+	healthy := protectActivePublishRiskHealth(model.MediaAccount{CredentialMeta: map[string]string{"publishRiskStatus": "cleared"}, HealthStatus: "healthy", HealthNotes: "ok"})
+	if healthy.HealthStatus != "healthy" || healthy.HealthNotes != "ok" {
+		t.Fatalf("non-restricted account was changed: %#v", healthy)
 	}
 }
 

@@ -27,20 +27,39 @@ type syncJobRowScanner interface {
 	Scan(...any) error
 }
 
+const activePublishRiskHealthNote = "平台后续观察确认账号发布能力受限，自动发布已暂停。"
+
+func protectActivePublishRiskHealth(account model.MediaAccount) model.MediaAccount {
+	if strings.EqualFold(strings.TrimSpace(account.CredentialMeta["publishRiskStatus"]), "restricted") {
+		account.HealthStatus = "restricted"
+		if strings.TrimSpace(account.HealthNotes) == "" {
+			account.HealthNotes = activePublishRiskHealthNote
+		}
+	}
+	return account
+}
+
 func patchMediaAccountSyncAccountTx(ctx context.Context, tx *sql.Tx, account model.MediaAccount) error {
+	account = protectActivePublishRiskHealth(account)
 	metadata, err := json.Marshal(nonNilAnyMap(account.MatrixMetadata))
 	if err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `
 		UPDATE media_accounts
-		SET name = $3, external_id = $4, status = $5, health_status = $6, health_notes = $7,
+		SET name = $3, external_id = $4, status = $5,
+			health_status = CASE WHEN LOWER(COALESCE(credentials->>'publishRiskStatus', '')) = 'restricted' THEN 'restricted' ELSE $6 END,
+			health_notes = CASE
+				WHEN LOWER(COALESCE(credentials->>'publishRiskStatus', '')) = 'restricted'
+					THEN COALESCE(NULLIF(health_notes, ''), $14)
+				ELSE $7
+			END,
 			sync_enabled = $8, last_profile_synced_at = $9, last_metrics_synced_at = $10,
 			last_checked_at = $11, matrix_metadata = matrix_metadata || $12::jsonb, updated_at = $13
 		WHERE workspace_id = $1 AND id = $2
 	`, account.WorkspaceID, account.ID, account.Name, account.ExternalID, account.Status, account.HealthStatus,
 		account.HealthNotes, account.SyncEnabled, account.LastProfileSyncedAt, account.LastMetricsSyncedAt,
-		account.LastCheckedAt, string(metadata), time.Now().UTC())
+		account.LastCheckedAt, string(metadata), time.Now().UTC(), activePublishRiskHealthNote)
 	return err
 }
 
@@ -263,14 +282,22 @@ func (db *DB) CompleteMediaAccountSyncAccount(ctx context.Context, job model.Med
 	_, err = tx.ExecContext(ctx, `
 		UPDATE media_accounts
 		SET name = COALESCE($3, name), external_id = COALESCE($4, external_id), status = COALESCE($5, status),
-			health_status = COALESCE($6, health_status), health_notes = COALESCE($7, health_notes),
+			health_status = CASE
+				WHEN LOWER(COALESCE(credentials->>'publishRiskStatus', '')) = 'restricted' THEN 'restricted'
+				ELSE COALESCE($6, health_status)
+			END,
+			health_notes = CASE
+				WHEN LOWER(COALESCE(credentials->>'publishRiskStatus', '')) = 'restricted'
+					THEN COALESCE(NULLIF(health_notes, ''), $14)
+				ELSE COALESCE($7, health_notes)
+			END,
 			sync_enabled = COALESCE($8, sync_enabled), last_profile_synced_at = COALESCE($9, last_profile_synced_at),
 			last_metrics_synced_at = COALESCE($10, last_metrics_synced_at), last_checked_at = COALESCE($11, last_checked_at),
 			matrix_metadata = matrix_metadata || $12::jsonb, updated_at = $13
 		WHERE workspace_id = $1 AND id = $2
 	`, locked.WorkspaceID, locked.MediaAccountID, patch.Name, patch.ExternalID, patch.Status, patch.HealthStatus,
 		patch.HealthNotes, patch.SyncEnabled, patch.LastProfileSyncedAt, patch.LastMetricsSyncedAt, patch.LastCheckedAt,
-		string(metadata), now)
+		string(metadata), now, activePublishRiskHealthNote)
 	if err != nil {
 		return err
 	}

@@ -64,7 +64,7 @@ export function accountMetricValue(
 
 export function historyFromDate(days: 7 | 30 | 90) {
   const date = new Date();
-  date.setUTCDate(date.getUTCDate() - days);
+  date.setUTCDate(date.getUTCDate() - days + 1);
   return date.toISOString().slice(0, 10);
 }
 

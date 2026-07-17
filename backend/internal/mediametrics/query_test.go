@@ -42,6 +42,25 @@ func TestMetricHistoryQueryValidationAndCursorFilterDigest(t *testing.T) {
 	}
 }
 
+func TestDefaultHistoryWindowIncludesToday(t *testing.T) {
+	now := time.Date(2026, 7, 17, 12, 0, 0, 0, time.UTC)
+	content, err := ParseContentQuery(url.Values{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if content.FromDate != "2026-04-19" || content.ToDate != "2026-07-17" {
+		t.Fatalf("default content window=%s..%s, want 2026-04-19..2026-07-17", content.FromDate, content.ToDate)
+	}
+	snapshot, err := ParseSnapshotQuery(url.Values{}, "account-1", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantFrom := time.Date(2026, 4, 19, 0, 0, 0, 0, time.UTC)
+	if !snapshot.From.Equal(wantFrom) || snapshot.To.Format("2006-01-02") != "2026-07-17" {
+		t.Fatalf("default snapshot window=%s..%s, want %s..2026-07-17", snapshot.From, snapshot.To, wantFrom)
+	}
+}
+
 func TestStableInMemoryContentPaginationIncludesDateBoundaries(t *testing.T) {
 	now := time.Date(2026, 7, 17, 12, 0, 0, 0, time.UTC)
 	query, err := ParseContentQuery(url.Values{"from": {"2026-07-10"}, "to": {"2026-07-17"}, "limit": {"2"}}, now)

@@ -148,7 +148,7 @@ func parseTimeWindow(rawFrom, rawTo string, evaluatedAt time.Time) (time.Time, t
 			return time.Time{}, time.Time{}, err
 		}
 	}
-	from := time.Date(to.Year(), to.Month(), to.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, -DefaultHistoryDays)
+	from := time.Date(to.Year(), to.Month(), to.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, -DefaultHistoryDays+1)
 	if strings.TrimSpace(rawFrom) != "" {
 		from, err = parseBoundary(rawFrom, false)
 		if err != nil {
